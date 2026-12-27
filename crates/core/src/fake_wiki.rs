@@ -140,6 +140,10 @@ struct State {
     label_watchers: HashMap<String, Vec<String>>,
     long_tasks: HashMap<String, Value>,
     jobs: HashMap<String, convert::Job>,
+    /// How many have to be in before any of them gets done.
+    jobs_first: usize,
+    /// How many it worked on at the same time, at most.
+    most_jobs: usize,
     converts: HashMap<String, String>,
     on_convert: Option<convert::Look>,
     /// By account, what it can't do, such as `update` or `create comment`.
@@ -215,6 +219,8 @@ impl FakeWiki {
             label_watchers: HashMap::new(),
             long_tasks: HashMap::new(),
             jobs: HashMap::new(),
+            jobs_first: 0,
+            most_jobs: 0,
             converts: HashMap::new(),
             on_convert: None,
             forbidden: Vec::new(),

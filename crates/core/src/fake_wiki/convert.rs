@@ -9,6 +9,8 @@ pub struct Job {
     html: String,
     /// Whether someone asked for it before. The first time it isn't done.
     asked: bool,
+    /// Whether someone got the result.
+    is_given: bool,
 }
 
 /// Looks at a text that came in.
@@ -18,6 +20,16 @@ impl FakeWiki {
     /// What a macro with this key becomes. Without this it is its key.
     pub fn converts(&self, key: &str, html: &str) {
         self.state().converts.insert(key.into(), html.into());
+    }
+
+    /// Nothing gets done before this many came in, however long that takes.
+    pub fn converts_after(&self, count: usize) {
+        self.state().jobs_first = count;
+    }
+
+    /// How many texts it worked on at the same time, at most.
+    pub fn most_converts(&self) -> usize {
+        self.state().most_jobs
     }
 
     /// Looks at every text that comes in to be worked out.
@@ -56,7 +68,14 @@ impl State {
                 });
                 let html = html.collect();
                 let id = format!("{}__{page}", self.jobs.len());
-                self.jobs.insert(id.clone(), Job { html, asked: false });
+                let job = Job {
+                    html,
+                    asked: false,
+                    is_given: false,
+                };
+                self.jobs.insert(id.clone(), job);
+                let now = self.jobs.values().filter(|it| !it.is_given).count();
+                self.most_jobs = self.most_jobs.max(now);
                 (200, json!({"asyncId": id}))
             }
             ("GET", ["v1", "contentbody", "convert", "async", id]) => {
@@ -64,6 +83,7 @@ impl State {
                     let why = "User must be authenticated to get non anonymous conversion job.";
                     return Some(ask.nobody(401, "AuthenticationRequiredException", why));
                 }
+                let is_held = self.jobs.len() < self.jobs_first;
                 let Some(job) = self.jobs.get_mut(*id) else {
                     let why = r"ID must match pattern: ^[\w-:]*_-{0,1}\w*_{0,1}\w*$";
                     let (status, mut answer) = ask.bad(why);
@@ -71,14 +91,17 @@ impl State {
                     answer["data"]["valid"] = true.into();
                     return Some((status, answer));
                 };
-                match std::mem::replace(&mut job.asked, true) {
-                    false => (200, json!({"status": "WORKING"})),
-                    true => (
-                        200,
-                        json!({"status": "COMPLETED", "representation": "export_view",
-                            "value": job.html}),
-                    ),
+                // Also after the last one came in, everyone looks once more. One too many has that
+                // time to show up.
+                if is_held || !std::mem::replace(&mut job.asked, true) {
+                    return Some((200, json!({"status": "WORKING"})));
                 }
+                job.is_given = true;
+                (
+                    200,
+                    json!({"status": "COMPLETED", "representation": "export_view",
+                        "value": job.html}),
+                )
             }
             _ => return None,
         })

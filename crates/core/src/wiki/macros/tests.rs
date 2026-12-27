@@ -1,4 +1,10 @@
-use std::{cmp::Reverse, collections::BTreeSet, path::PathBuf, time::Instant};
+use std::{
+    cmp::Reverse,
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Condvar, Mutex},
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
@@ -1548,21 +1554,48 @@ fn a_page_that_confluence_does_not_have() {
     assert!(it.wiki.requests().is_empty());
 }
 
+/// A copy for one of several that ask at once. Each waits after its first look in it, so all of them
+/// looked before one can ask Confluence.
+struct Together<'a> {
+    store: Store,
+    /// How many still have to look, until this one did.
+    to_look: Option<&'a (Mutex<usize>, Condvar)>,
+}
+
+impl Reach for Together<'_> {
+    fn with<T>(
+        &mut self,
+        act: impl FnOnce(&mut Store) -> Result<T, StoreError>,
+    ) -> Result<T, NoResult> {
+        let result = act(&mut self.store);
+        if let Some((count, changed)) = self.to_look.take() {
+            let mut count = count.lock().unwrap();
+            *count -= 1;
+            changed.notify_all();
+            // Only to end a test that would never end.
+            let long = Duration::from_secs(5 * 60);
+            let waited = changed.wait_timeout_while(count, long, |count| *count > 0);
+            assert!(!waited.unwrap().1.timed_out(), "not everyone looked first");
+        }
+        Ok(result?)
+    }
+}
+
 impl Asking {
     /// Converts all of these at the same time.
     fn at_once(&self, nodes: &[Value]) {
-        // Whoever comes after the first answer is too late to be at the same time.
-        let start = std::sync::Barrier::new(nodes.len());
-        let open = |_| Store::open(&self.copy.path, &self.copy.key).unwrap();
-        let stores: Vec<Store> = nodes.iter().map(open).collect();
-        let (start, converter) = (&start, &self.converter);
-        let (page, at) = (self.page, self.copy.now.at);
+        let to_look = (Mutex::new(nodes.len()), Condvar::new());
+        let open = |_| Together {
+            store: Store::open(&self.copy.path, &self.copy.key).unwrap(),
+            to_look: Some(&to_look),
+        };
+        let copies: Vec<Together> = nodes.iter().map(open).collect();
+        let (converter, page, at) = (&self.converter, self.page, self.copy.now.at);
         std::thread::scope(|scope| {
-            for (node, mut store) in nodes.iter().zip(stores) {
+            for (node, mut copy) in nodes.iter().zip(copies) {
                 scope.spawn(move || {
                     let (it, text) = (read(node), in_doc(json!([node])));
-                    start.wait();
-                    converter.convert(&it, page, &text, &mut store, at).unwrap();
+                    converter.convert(&it, page, &text, &mut copy, at).unwrap();
                 });
             }
         });
@@ -1572,31 +1605,17 @@ impl Asking {
         let all = self.wiki.requests();
         all.iter().filter(|it| it.starts_with("POST")).count()
     }
-
-    /// How many Confluence worked on at the same time, at most.
-    fn most_at_once(&self) -> usize {
-        let (mut now, mut most) = (0_usize, 0);
-        let mut looked = BTreeSet::new();
-        for line in self.wiki.requests() {
-            if line.starts_with("POST") {
-                now += 1;
-            } else if !looked.insert(line) {
-                // The second look has the result.
-                now -= 1;
-            }
-            most = most.max(now);
-        }
-        most
-    }
 }
 
 /// Two of the same macro at once get each other's choices from Confluence.
+// ponytail: on a busy computer this can miss a second one that comes after the first is done, some
+// 300 ms later. It never fails without a reason.
 #[test]
 fn one_of_a_kind_at_a_time() {
     let it = asking();
     let report = |width| node("global-reports", &[("width", width)]);
     it.at_once(&["10%", "20%", "30%"].map(report));
-    assert_eq!((it.posts(), it.most_at_once()), (3, 1));
+    assert_eq!((it.posts(), it.wiki.most_converts()), (3, 1));
 }
 
 /// Also not when one of them is in the body of another macro.
@@ -1607,15 +1626,17 @@ fn one_of_a_kind_in_a_body() {
     let excerpt = with_body(node("excerpt", &[]), json!([paragraph("x"), report("20%")]));
     let align = with_body(node("align", &[]), json!([excerpt]));
     it.at_once(&[align, report("10%")]);
-    assert_eq!((it.posts(), it.most_at_once()), (2, 1));
+    assert_eq!((it.posts(), it.wiki.most_converts()), (2, 1));
 }
 
 #[test]
 fn four_at_once() {
     let it = asking();
+    // With fewer at once nothing gets done, and it ends with `TooLong`.
+    it.wiki.converts_after(4);
     let nodes: Vec<Value> = (0..6).map(|at| node(&format!("macro-{at}"), &[])).collect();
     it.at_once(&nodes);
-    assert_eq!((it.posts(), it.most_at_once()), (6, 4));
+    assert_eq!((it.posts(), it.wiki.most_converts()), (6, 4));
 }
 
 /// Who waited for the same macro gets its answer. Who asks later gets a new one.
@@ -1660,10 +1681,7 @@ fn confluence_takes_too_long() {
     let mut it = asking();
     let node = node("global-reports", &[]);
     it.convert(&node).unwrap();
-    let hurried = it
-        .converter
-        .clone()
-        .with_patience(std::time::Duration::ZERO);
+    let hurried = it.converter.clone().with_patience(Duration::ZERO);
     let calm = std::mem::replace(&mut it.converter, hurried);
     assert!(matches!(it.convert(&node), Err(NoResult::TooLong)));
     assert!(it.kept(&node).is_some());

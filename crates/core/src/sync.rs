@@ -42,7 +42,7 @@ pub(crate) const IDS_PAGE: u32 = 5000;
 /// Above this many work items, someone chooses which spaces to copy.
 pub const LARGE_SITE: u64 = 50_000;
 
-const CHANGES_FOCUSED: Duration = Duration::from_secs(15);
+pub(crate) const CHANGES_FOCUSED: Duration = Duration::from_secs(15);
 const CHANGES_IN_BACKGROUND: Duration = Duration::from_secs(60);
 const IDS_EVERY: Duration = Duration::from_secs(10 * 60);
 const REFERENCES_EVERY: Duration = Duration::from_secs(60 * 60);

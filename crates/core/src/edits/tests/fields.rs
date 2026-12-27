@@ -10,6 +10,7 @@ use crate::{
     jql::{Names, parse},
     model::{RefKind, Reference},
     search::{self, FoundIn},
+    sync::CHANGES_FOCUSED,
 };
 
 const PICKER: &str = "com.atlassian.jira.plugin.system.customfieldtypes";
@@ -949,7 +950,7 @@ fn changes_come_before_more_edits() {
             field(&format!("customfield_{number}"), Value::Null, json!("x")),
         );
     }
-    s.syncer.send_at_most = Duration::from_millis(1);
+    s.syncer.send_at_most = Duration::ZERO;
     s.syncer.round().unwrap();
     assert!(s.syncer.more_to_send);
     for _ in 0..3 {
@@ -960,8 +961,8 @@ fn changes_come_before_more_edits() {
         assert!(requests.iter().any(|line| line.starts_with("PUT")));
     }
     // Jira can't give the changes, and the edits still go.
-    s.syncer.send_at_most = Duration::from_secs(20);
-    s.syncer.sending = Duration::from_secs(20);
+    let hour = Duration::from_secs(60 * 60);
+    (s.syncer.send_at_most, s.syncer.sending) = (hour, hour);
     s.fake.break_path(Some(("/search/jql", 500)));
     assert!(s.syncer.round().is_err());
     assert!(s.syncer.round().is_err());
@@ -1195,39 +1196,47 @@ fn estimates() {
 
 #[test]
 fn leaves_time_for_changes() {
+    const EDITS: usize = 10;
     let mut s = setup();
-    for number in 1..=60 {
+    for number in 1..=EDITS {
         let change = field(&format!("customfield_{number}"), Value::Null, json!("x"));
-        s.add(1 + number % 3, change);
+        s.add(1 + number as u64 % 3, change);
     }
     // Then one goes each time, on a fast computer too.
     s.syncer.send_at_most = Duration::ZERO;
-    s.changed();
     let app = Store::open(&s.path, &s.key).unwrap();
-    let (events, fake) = (s.events.clone(), s.fake.clone());
     let sync = SyncHandle::start(s.syncer);
-    let (start, mut last, mut longest, mut rounds) =
-        (Instant::now(), Instant::now(), Duration::ZERO, 0);
-    while !app.edits().unwrap().is_empty() {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "it stopped sending"
-        );
-        while let Ok(event) = events.try_recv() {
-            if matches!(event, SyncEvent::Synced { .. }) {
-                (longest, last, rounds) = (longest.max(last.elapsed()), Instant::now(), rounds + 1);
+    let (mut left, mut last, mut shortest) = (EDITS, Instant::now(), Duration::MAX);
+    while left > 0 {
+        let now = app.edits().unwrap().len();
+        if now < left {
+            // Nothing is known about the wait for the first one.
+            if left < EDITS {
+                shortest = shortest.min(last.elapsed());
             }
+            (left, last) = (now, Instant::now());
         }
+        // Only to end a test that would never end.
+        assert!(last.elapsed() < CHANGES_FOCUSED * 20, "it stopped sending");
         std::thread::sleep(Duration::from_millis(2));
     }
     sync.stop();
+    // On a busy computer some take long, but not all of them. Half, because this can see one late,
+    // and then the next seems to come sooner.
     assert!(
-        rounds > 2,
-        "changes came in {rounds} times in {:?}",
-        start.elapsed()
+        shortest < CHANGES_FOCUSED / 2,
+        "it rests after each edit, as it does without them"
     );
-    assert!(longest < Duration::from_secs(5), "{longest:?}");
-    assert_eq!(fake.writes().len(), 60);
+    assert_eq!(s.fake.writes().len(), EDITS);
+    // Between every two edits, it asked what changed in Jira.
+    let mut asked = true;
+    for line in s.fake.requests() {
+        if line.starts_with("PUT") {
+            assert!(asked, "two edits in a row, the second is {line}");
+            asked = false;
+        }
+        asked |= line.contains("/search/jql") && line.contains("updated >= ");
+    }
 }
 
 /// A form keeps the names, for when Jira refuses it, and goes to Jira by id.

@@ -286,7 +286,7 @@ Permissions, from `GET /rest/api/3/mypermissions?projectId=&permissions=`: `CREA
 | `field_that_is_gone` | 400 for a field that isn't on the screen any more gives `Refused` with Jira's reason, and the stored form is asked again |
 | `moved_to_a_service_space` | a comment waits while someone moves the work item to a service space: the look before sending sees that, nothing is sent, and it is `Refused` with "Jira would show this comment to the customer" |
 | `estimate` | a scrum board uses the `estimation` address, a team-managed board a normal field |
-| `leaves_time_for_changes` | many more waiting edits than fit in the time for sending: changes from Jira come in between, and all edits arrive once. With 60 edits and 0.2 seconds in place of 20 |
+| `leaves_time_for_changes` | many more waiting edits than fit in the time for sending: sync asks for the changes from Jira between every two edits, and all edits arrive once. With 10 edits and no time at all in place of 20 seconds |
 
 - [x] **Step 3: Write the failing tests for the questions:** `each_field_kind` per `schema`; `people_for_a_new_one` (`assignable` with `project`, `mentionable` with `projectKey`); `empty_sprints` (a future sprint without work items is offered; `GET /rest/agile/1.0/board/{id}/sprint?state=active,future` for each board of the space, also team-managed ones; a board that has no sprints gives 400 and counts as none, and one sprint on two boards shows once); `levels` (`GET /rest/api/3/classification-levels`, stored for a day, and an error gives no levels).
 
