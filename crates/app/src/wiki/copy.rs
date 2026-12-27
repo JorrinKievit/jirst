@@ -244,6 +244,18 @@ impl Shell {
         }
         self.tell_pages(&event, cx);
         self.tell_tree(&event, cx);
+        let has_other_pages = matches!(
+            event,
+            WikiEvent::Tree(_)
+                | WikiEvent::Changed(_)
+                | WikiEvent::Gone(_)
+                | WikiEvent::Spaces
+                | WikiEvent::People
+                | WikiEvent::Made { .. }
+        );
+        if has_other_pages {
+            self.panel.update(cx, |panel, cx| panel.forget_pages(cx));
+        }
         if event == WikiEvent::Edits {
             self.tell_refused(cx);
             self.read_wiki_edits(cx);

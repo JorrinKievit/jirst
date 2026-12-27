@@ -16,7 +16,7 @@ pub mod copy;
 pub mod create;
 pub mod database;
 mod details;
-mod drafts;
+pub mod drafts;
 pub mod edit;
 mod edit_bar;
 mod edit_link;
@@ -30,12 +30,14 @@ mod header;
 pub mod home;
 pub mod hover;
 mod inline;
+mod jira_work;
 pub mod keys;
 pub mod labels;
 pub mod links;
 pub(crate) mod macro_browser;
 pub mod macro_form;
 mod macros;
+pub mod make_item;
 mod media;
 mod missing_page;
 mod move_dialog;
@@ -92,6 +94,8 @@ mod home_tests;
 mod live_tests;
 #[cfg(test)]
 mod macro_form_tests;
+#[cfg(test)]
+mod make_item_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]

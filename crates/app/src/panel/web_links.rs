@@ -1,7 +1,8 @@
 //! Links to addresses outside the site.
 
+use chrono::Utc;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, SharedString,
+    AnyElement, Context, IntoElement, SharedString, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     component::{
@@ -17,8 +18,12 @@ use gpui_kit::{
 use jirst_core::{adf::is_safe_link, edits::WebLink, permalink};
 use serde_json::Value;
 
-use super::{Open, Panel, REST, part, related::pressable};
-use crate::{shell::Shell, theme::ActiveRoles};
+use super::{Open, Panel, REST, part, related::pressable, when};
+use crate::{
+    shell::Shell,
+    theme::ActiveRoles,
+    wiki::links::{How, Link, look_of, with_shell},
+};
 
 pub(super) fn render(panel: &Panel, open: &Open, cx: &mut Context<Panel>) -> Option<AnyElement> {
     let content = open.content.as_ref()?;
@@ -47,15 +52,30 @@ impl Panel {
     fn web_link(&self, link: &WebLink, may_link: bool, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.roles().text_muted;
         let (url, hint) = (link.url.clone(), SharedString::from(link.url.clone()));
-        // A page that was linked by its address alone has a name all the same.
-        let title = Some(link).filter(|it| it.title == it.url);
-        let title = title.and_then(|it| self.sources.title(&it.url));
+        let page = self.sources.page(&link.url);
+        // A page can have another title by now, and one that was linked by its address alone has a
+        // name all the same.
+        let has_name = page.is_none() && link.title != link.url;
+        let title = (!has_name).then(|| self.sources.title(&link.url)).flatten();
         let title = title.map_or_else(|| link.title.clone(), |it| it.text);
-        let label = format!("{title}, opens in the browser");
+        let about = page.as_ref().map(|it| {
+            let at = it.content.changed().map(|at| when(at, Utc::now()));
+            let parts = [it.by.clone(), at].into_iter().flatten();
+            parts.collect::<Vec<_>>().join(", ")
+        });
+        let label = match &about {
+            Some(about) => format!("{title}, {about}, opens in the side panel"),
+            None => format!("{title}, opens in the browser"),
+        };
+        let icon = page
+            .as_ref()
+            .map(|it| look_of(it.content.kind, it.content.live).0);
         let host = link.url.split("://").nth(1).unwrap_or(&link.url);
         let host = host.split(['/', '?', '#']).next().unwrap_or(host);
         // Without a name, the address is there already.
         let host = (title != link.url).then(|| host.to_string());
+        let host = about.filter(|it| !it.is_empty()).or(host);
+        let (is_page, shell) = (page.is_some(), self.shell.clone());
         let line = pressable(SharedString::from(format!("web-link-{}", link.id)), cx)
             .aria_label(label)
             .test_support()
@@ -65,13 +85,20 @@ impl Panel {
             .gap_2()
             .text_sm()
             .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-            .on_click(move |_, _, cx| {
-                if is_safe_link(&url) {
+            .on_click(move |_, window, cx| {
+                if is_page {
+                    let link = Link::new(url.clone().into(), false);
+                    let open =
+                        move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                            shell.follow_link(&link, How::Side, window, cx);
+                        };
+                    with_shell(&shell, open, window, cx);
+                } else if is_safe_link(&url) {
                     cx.open_url(&url);
                 }
             })
             .child(
-                Icon::new(IconName::Globe)
+                Icon::new(icon.unwrap_or(IconName::Globe))
                     .size_3p5()
                     .flex_shrink_0()
                     .text_color(muted),
@@ -131,6 +158,10 @@ impl Panel {
             let Some(id) = permalink::read(&url, &self.sources.site).page() else {
                 continue;
             };
+            // Sync keeps the copy up to date.
+            if self.sources.page(&url).is_some() {
+                continue;
+            }
             let id = id.to_string();
             if !open.asked_pages.insert(id.clone()) {
                 continue;

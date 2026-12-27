@@ -1151,6 +1151,7 @@ impl Shell {
             // A list of a backlog can hold every status.
             backlog: spot.list.map(|_| settings.id.clone()),
             column: spot.list.is_none().then_some(spot.column),
+            page: None,
         };
         Some((start, form, status))
     }

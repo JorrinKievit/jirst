@@ -89,7 +89,7 @@ impl Store {
     ///
     /// A cell or entry of a database that someone has to look at doesn't hold up the others. But a
     /// new entry waits while nobody knows whether the one before it arrived: two with the same words
-    /// can't be told apart.
+    /// can't be told apart. A link to a work item that has no place doesn't hold up the page either.
     pub(crate) fn next_edit(
         &self,
         now: DateTime<Utc>,
@@ -110,7 +110,8 @@ impl Store {
                        AND NOT (step IN ('add entries', 'change entries')
                            AND it.step IN ('add entries', 'change entries')
                            AND (state IN ('refused', 'conflict') OR state = 'unsure'
-                               AND NOT (step = 'add entries' AND it.step = 'add entries')))))
+                               AND NOT (step = 'add entries' AND it.step = 'add entries')))
+                       AND (step <> 'link items' OR state IN ('waiting', 'sending'))))
                    AND NOT (step IN ('create', 'make') AND EXISTS (SELECT 1 FROM content AS new
                        JOIN content AS above ON above.id = new.parent AND above.status = 'draft'
                        JOIN edit AS first ON first.content = above.id AND first.step IN ('publish', 'make')

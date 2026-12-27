@@ -12,6 +12,7 @@ pub mod files;
 pub mod find;
 pub mod home;
 pub mod import;
+pub mod jira;
 pub mod layers;
 pub mod links;
 pub mod live;

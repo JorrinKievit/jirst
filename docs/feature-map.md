@@ -344,8 +344,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F278 | Export to PDF, Word, HTML and Markdown | 8 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/export-content-to-word-pdf-html-and-xml/) |
 | F279 | Import Word, HTML and Markdown | 8 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/import-content-into-confluence-cloud/) |
 | F280 | Notifications about pages | 8 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/view-your-notifications/) |
-| F281 | Create work items from a page | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/use-jira-and-confluence-together/) |
-| F282 | Jira work of a page | 8 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/use-jira-and-confluence-together/) |
+| F281 | Create work items from a page | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-jira-and-confluence-together/) |
+| F282 | Jira work of a page | 8 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-jira-and-confluence-together/) |
 
 ## Confluence: stays in the browser
 

@@ -87,7 +87,7 @@ impl Set {
 
 impl WikiEdit {
     /// What it becomes, for a change that is one of these.
-    pub(super) fn to(&self) -> &Value {
+    pub(in crate::wiki) fn to(&self) -> &Value {
         &self.data["to"]
     }
 
@@ -394,7 +394,7 @@ pub(super) fn lay_text(edits: &[WikiEdit], on: &mut Text) {
 impl WikiSyncer {
     /// Sends the request of a change. The new API says "not found" for what isn't allowed too, so
     /// that is looked up.
-    pub(super) fn change(
+    pub(in crate::wiki) fn change(
         &mut self,
         edit: &WikiEdit,
         method: Method,

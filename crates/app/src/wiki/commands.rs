@@ -22,6 +22,7 @@ pub const COMMANDS: &[fn(&Shell, &App) -> Vec<Command>] = &[
     page_files::commands,
     details::commands,
     inline::commands,
+    super::make_item::commands,
     versions::commands,
     database::commands,
     actions::commands,

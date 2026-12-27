@@ -44,6 +44,7 @@ use jirst_core::{
     store::StoreError,
     wiki::{
         Asked, WikiAsk, WikiEvent, cql,
+        jira::{macros_in, work_of},
         links::link_to,
         macros::{
             self, Contents, Converter, Kept, LabelList, NoResult, Out, Pages, People, Reused,
@@ -57,6 +58,7 @@ use url::Url;
 pub(crate) use self::chart::{ChartPart, chart_in_editor};
 use super::{
     copy::{Away, WikiCopy},
+    jira_work::{self, Found},
     rows::Rows,
 };
 use crate::{
@@ -791,6 +793,29 @@ impl PageMacros {
     /// The page is closed. The views hold what holds them.
     pub fn close(&self) {
         self.seats.borrow_mut().clear();
+    }
+
+    /// The work items that have to do with this page, or which copy can't be read. `None` while
+    /// there is no text, and while those of Jira aren't read.
+    pub fn work_items(&self, cx: &App) -> Option<Task<Result<Found, &'static str>>> {
+        let works = self.works.read(cx);
+        let index = works.area.read(cx).index_outside_plans().cloned()?;
+        let (job, copy, doc) = (works.job(), works.work.clone(), works.doc.clone()?);
+        Some(cx.background_spawn(async move {
+            let out = job.copy.read(|store| {
+                let around = macros::Around::new(job.page, Some(&doc), store, &job.now, &job.site);
+                let all = macros_in(&doc).into_iter();
+                all.map(|it| macros::work_out(&it, &around)).collect()
+            });
+            // A copy that is closed says nothing about the page.
+            let out: Vec<Out> = out.ok().flatten().ok_or(UNREAD)?;
+            let away = jira::Away { copy, index };
+            let found = away.read(|here, _| {
+                let all = work_of(job.page, &doc, &out, here, &job.site)?;
+                jira_work::read(all, here, &job.site)
+            });
+            found.map_err(|_| UNREAD_JIRA)
+        }))
     }
 
     pub fn hear(&self, event: &WikiEvent, cx: &mut App) {

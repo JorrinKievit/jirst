@@ -25,6 +25,7 @@ pub const KEYS: &[Keys] = &[
     edit::KEYS,
     page_files::KEYS,
     inline::KEYS,
+    super::make_item::KEYS,
     comparison::KEYS,
     create::KEYS,
     watching::KEYS,

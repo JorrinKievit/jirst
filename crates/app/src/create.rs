@@ -45,6 +45,7 @@ use jirst_core::{
     model::{RefKind, Reference, WorkItem},
     site::SiteUrl,
     store::Store,
+    wiki::jira::FromPage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -61,6 +62,7 @@ use crate::{
     shortcuts::PasteFiles,
     theme::{ActiveRoles, dim},
     ui::{name as cut_off, problem, time_until_drawn, web_link},
+    wiki::make_item::Origin,
 };
 
 /// What is in the dialog while it isn't created, as [`Draft`].
@@ -137,6 +139,8 @@ pub struct Start {
     pub column: Option<String>,
     /// The id of the board, when it has a place on the backlog of that.
     pub backlog: Option<String>,
+    /// The words of a page that it is made from. It never goes into a plan.
+    pub page: Option<Origin>,
 }
 
 /// What is filled in, in a way that can be stored.
@@ -164,6 +168,8 @@ struct Draft {
     /// The id of the plan that it goes into, instead of Jira.
     #[serde(default)]
     plan: Option<String>,
+    #[serde(default)]
+    page: Option<Origin>,
 }
 
 enum State {
@@ -193,6 +199,7 @@ pub struct CreateForm {
     /// What nobody filled in themselves.
     start: Map<String, Value>,
     start_files: Vec<String>,
+    start_page: Option<Origin>,
     /// While someone drags files over the window, whether they are over the dialog.
     files_over: Option<bool>,
     /// Or else it's in the bar.
@@ -390,7 +397,9 @@ impl Shell {
             then: start.then,
             column: start.column,
             backlog: start.backlog,
-            plan: self.plan_now(),
+            // The page is for everyone, and a plan only for this person.
+            plan: self.plan_now().filter(|_| start.page.is_none()),
+            page: start.page,
             ..Draft::default()
         };
         self.start_create(draft, start.fields, window, cx);
@@ -595,17 +604,32 @@ impl Shell {
         then: Vec<Step>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        // Jira would refuse it later, when what follows it waits for it.
-        let summary = new.fields.get("summary").and_then(Value::as_str);
-        if summary.is_some_and(|it| it.chars().count() > LONGEST) {
-            return Err(format!("a summary has at most {LONGEST} characters"));
+        self.add_all_new(plan, vec![(id, new)], &then, cx)
+    }
+
+    /// Several, all or none. What follows goes for each.
+    fn add_all_new(
+        &mut self,
+        plan: Option<String>,
+        new: Vec<(u64, NewItem)>,
+        then: &[Step],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut steps = Vec::new();
+        for (id, new) in new {
+            // Jira would refuse it later, when what follows it waits for it.
+            let summary = new.fields.get("summary").and_then(Value::as_str);
+            if summary.is_some_and(|it| it.chars().count() > LONGEST) {
+                return Err(format!("a summary has at most {LONGEST} characters"));
+            }
+            let at = steps.len();
+            steps.push(Step {
+                item: id,
+                change: Change::Create(new),
+                after: Vec::new(),
+            });
+            steps.extend(then.iter().map(|step| for_new(step.clone(), id, at)));
         }
-        let mut steps = vec![Step {
-            item: id,
-            change: Change::Create(new),
-            after: Vec::new(),
-        }];
-        steps.extend(then.into_iter().map(|step| for_new(step, id)));
         if let Some(plan) = plan {
             return self.steps_to(&plan, steps, cx);
         }
@@ -789,8 +813,9 @@ impl Shell {
     }
 }
 
-/// A step of [`Start::then`] for this new work item, behind the one that creates it.
-fn for_new(step: Step, id: u64) -> Step {
+/// A step of [`Start::then`] for this new work item, behind the one that creates it, which is at
+/// this place.
+fn for_new(step: Step, id: u64, place: usize) -> Step {
     let mut change = step.change;
     match &mut change {
         Change::Link { other, .. } | Change::Unlink { other, .. } if other.id == 0 => {
@@ -809,7 +834,7 @@ fn for_new(step: Step, id: u64) -> Step {
     Step {
         item: if step.item == 0 { id } else { step.item },
         change,
-        after: step.after.iter().map(|at| at + 1).collect(),
+        after: step.after.iter().map(|at| at + place + 1).collect(),
     }
 }
 
@@ -822,6 +847,7 @@ impl CreateForm {
     ) -> CreateForm {
         CreateForm {
             shell,
+            start_page: draft.page.clone(),
             draft,
             start,
             start_files: Vec::new(),
@@ -869,7 +895,7 @@ impl CreateForm {
         value.as_str().unwrap_or_default().trim().into()
     }
 
-    fn json(&self) -> String {
+    pub(crate) fn json(&self) -> String {
         // It holds only what came out of JSON.
         serde_json::to_string(&self.draft).unwrap_or_default()
     }
@@ -891,17 +917,19 @@ impl CreateForm {
 
     /// After [`CreateForm::collect`].
     fn is_worth_keeping(&self) -> bool {
-        !self.is_open || self.draft.fields != self.start || self.has_other_files()
+        !self.is_open || self.is_other()
     }
 
-    fn has_other_files(&self) -> bool {
-        self.draft.files != self.start_files
+    /// Someone changed something, also the ticks of the rows of a page.
+    fn is_other(&self) -> bool {
+        self.draft.fields != self.start
+            || self.draft.files != self.start_files
+            || self.draft.page != self.start_page
     }
 
     fn is_filled_in(&self, cx: &App) -> bool {
         let mut rows = self.rows.iter();
-        let is_other = self.draft.fields != self.start || self.has_other_files();
-        is_other || rows.any(|row| row.editor.read(cx).is_changed(cx))
+        self.is_other() || rows.any(|row| row.editor.read(cx).is_changed(cx))
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
@@ -1259,6 +1287,10 @@ impl CreateForm {
             let same = same.map(|at| old.swap_remove(at));
             let is_unread =
                 (same.as_ref()).is_some_and(|row| row.editor.read(cx).value(cx).is_err());
+            // Each row of the page has its own.
+            if field.id == "summary" && self.is_each() {
+                continue;
+            }
             if !(self.is_fixed(field) || has_value || is_unread || is_named || self.all_fields)
                 && !self.chosen.contains(&field.id)
             {
@@ -1383,6 +1415,10 @@ impl CreateForm {
         if !self.can_send() {
             return;
         }
+        if self.made_from().is_empty() {
+            self.problem = Some("Tick at least one row".into());
+            return cx.notify();
+        }
         let mut wrong = None;
         for row in &self.rows {
             if !row.editor.update(cx, |editor, cx| editor.check(cx)) {
@@ -1416,7 +1452,7 @@ impl CreateForm {
         }
         self.collect(cx);
         match self.save_new(fields, cx) {
-            Ok(id) => self.is_sent(id, window, cx),
+            Ok(ids) => self.is_sent(&ids, window, cx),
             Err(reason) => {
                 self.problem = Some(reason.into());
                 cx.notify();
@@ -1424,7 +1460,24 @@ impl CreateForm {
         }
     }
 
-    fn save_new(&self, fields: Map<String, Value>, cx: &mut Context<Self>) -> Result<u64, String> {
+    fn is_each(&self) -> bool {
+        self.draft.page.as_ref().is_some_and(|it| it.is_each)
+    }
+
+    /// A summary for each work item that it makes, or `None` for the one in the field.
+    fn made_from(&self) -> Vec<Option<(FromPage, String)>> {
+        match self.draft.page.as_ref().filter(|it| it.is_each) {
+            Some(page) => page.ticked().map(Some).collect(),
+            None => vec![None],
+        }
+    }
+
+    /// Gives the ids, from top to bottom.
+    fn save_new(
+        &self,
+        fields: Map<String, Value>,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<u64>, String> {
         const CLOSING: &str = "Jirst is closing";
         let (Some(shell), Some(form)) = (self.shell.upgrade(), &self.form) else {
             return Err(CLOSING.into());
@@ -1447,6 +1500,13 @@ impl CreateForm {
         if files.iter().any(|id| is_gone(&id)) {
             return Err("An attachment isn't there any more. Remove it first".into());
         }
+        let parts = self.made_from();
+        if parts.len() > 1 && !files.is_empty() {
+            return Err(
+                "Attachments go along with one work item, not with several. Remove them first"
+                    .into(),
+            );
+        }
         let draft = self.draft.clone();
         let is_subtask = self.place_is_subtask(cx).unwrap_or_default();
         shell.update(cx, |shell, cx| {
@@ -1460,7 +1520,9 @@ impl CreateForm {
                 chosen,
             };
             if let Some(id) = draft.item {
-                return shell.change_new(id, new, &draft.files, cx).map(|()| id);
+                return shell
+                    .change_new(id, new, &draft.files, cx)
+                    .map(|()| vec![id]);
             }
             let mut then = draft.then;
             // The one it goes next to can be discarded meanwhile, such as the one before it with
@@ -1481,10 +1543,32 @@ impl CreateForm {
             if !is_subtask {
                 then.extend(shell.sprint_after(&draft.fields, form, cx));
             }
-            let id = new_id();
-            shell.add_new_to(draft.plan, id, new, then, cx)?;
+            let mut links = Vec::new();
+            let all = parts.into_iter().map(|part| {
+                let (id, mut new) = (new_id(), new.clone());
+                let whole = draft.page.as_ref().map(|it| it.from.clone());
+                let from = match part {
+                    Some((from, summary)) => {
+                        new.fields.insert("summary".into(), json!(summary));
+                        Some(from)
+                    }
+                    None => whole,
+                };
+                links.extend(from.map(|from| (id, from)));
+                (id, new)
+            });
+            let all: Vec<_> = all.collect();
+            let ids: Vec<u64> = all.iter().map(|it| it.0).collect();
+            if let Some(page) = &draft.page {
+                then.extend(shell.link_to_page(page, &draft.space));
+            }
+            shell.expect_links(&links)?;
+            if let Err(why) = shell.add_all_new(draft.plan, all, &then, cx) {
+                shell.forget_links(&ids);
+                return Err(why);
+            }
             shell.used_type(&draft.space, work_type, cx);
-            Ok(id)
+            Ok(ids)
         })
     }
 
@@ -1530,9 +1614,22 @@ impl CreateForm {
     }
 
     /// It is saved, so the dialog closes or makes room for the next one.
-    fn is_sent(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn is_sent(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        // There is always one, and only a page gives more.
+        let Some(id) = ids.first().copied() else {
+            return;
+        };
+        let part = self.made_from().into_iter().next().flatten();
+        let summary = part.map_or_else(|| self.summary(cx), |it| it.1);
+        let from_page = self.draft.page.take().map(|_| match ids.len() {
+            1 => "Its link comes on the page once Jira has it",
+            _ => "Their links come on the page once Jira has them",
+        });
         if self.draft.another && self.draft.item.is_none() {
-            let created = format!("Created '{}'", shortened(&self.summary(cx)));
+            let created = match ids.len() {
+                1 => format!("Created '{}'", shortened(&summary)),
+                count => format!("Created {count} work items"),
+            };
             let shell = self.shell.upgrade();
             let more = shell.as_ref().and_then(|shell| {
                 let (column, backlog) = (&self.draft.column, &self.draft.backlog);
@@ -1540,6 +1637,7 @@ impl CreateForm {
                     .read(cx)
                     .not_in_place(id, column.as_deref(), backlog.as_deref(), cx)
             });
+            let more = more.or(from_page.map(String::from));
             if let Some(shell) = shell {
                 self.next_goes_below(id, shell.read(cx).board_area.read(cx));
             }
@@ -1555,6 +1653,7 @@ impl CreateForm {
             self.start = self.draft.fields.clone();
             self.draft.files.clear();
             self.start_files.clear();
+            self.start_page = None;
             self.problem = None;
             self.wants_summary = true;
             self.show_rows(window, cx);
@@ -1566,11 +1665,17 @@ impl CreateForm {
         let is_change = self.draft.item.is_some();
         let (column, backlog) = (self.draft.column.take(), self.draft.backlog.take());
         let plan = self.draft.plan.take();
+        let count = ids.len();
         let _ = self.shell.update(cx, |shell, cx| {
             shell.forget_create(cx);
             if !is_change {
                 let more = shell.not_in_place(id, column.as_deref(), backlog.as_deref(), cx);
+                let more = more.or(from_page.map(String::from));
                 match plan {
+                    _ if count > 1 => {
+                        let more = more.unwrap_or_default();
+                        shell.inform(format!("Created {count} work items. {more}"), cx);
+                    }
                     // Its row says so. It has no page to open.
                     Some(_) => shell.inform("Created in the plan".into(), cx),
                     None => shell.say_created(id, more, cx),
@@ -1678,6 +1783,49 @@ impl Shell {
         })?;
         self.edited(id, None, cx);
         Ok(())
+    }
+}
+
+impl CreateForm {
+    /// The choice between the selected words and every row around them, with those rows.
+    fn page_rows(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let page = self.draft.page.as_ref().filter(|it| it.rows.len() > 1)?;
+        let each = Checkbox::new("for-each-row")
+            .label(page.each_label())
+            .checked(page.is_each)
+            .on_click(cx.listener(|this, is_on: &bool, window, cx| {
+                this.collect(cx);
+                if let Some(page) = &mut this.draft.page {
+                    page.is_each = *is_on;
+                }
+                this.problem = None;
+                this.show_rows(window, cx);
+                this.save_soon(cx);
+            }));
+        let rows = page.rows.iter().enumerate().filter(|_| page.is_each);
+        let rows = rows.map(|(at, (line, is_on))| {
+            let label = match line.has_item {
+                true => format!("{} (has a work item already)", line.summary),
+                false => line.summary.clone(),
+            };
+            let tick = Checkbox::new(("page-row", at)).label(label).checked(*is_on);
+            tick.on_click(cx.listener(move |this, is_on: &bool, _, cx| {
+                let rows = this.draft.page.as_mut().map(|it| &mut it.rows);
+                if let Some(row) = rows.and_then(|it| it.get_mut(at)) {
+                    row.1 = *is_on;
+                }
+                this.problem = None;
+                this.save_soon(cx);
+                cx.notify();
+            }))
+        });
+        let rows: Vec<_> = rows.collect();
+        let list = (!rows.is_empty()).then(|| {
+            let list = v_flex().id("page-rows").role(Role::List).test_support();
+            list.pl_6().gap_2().children(rows)
+        });
+        let all = v_flex().pb_4().gap_2().child(each).children(list);
+        Some(all.into_any_element())
     }
 }
 
@@ -1939,6 +2087,7 @@ impl CreateForm {
                     .p_1()
                     // The scrollbar is beside the fields.
                     .pr_4()
+                    .children(self.page_rows(cx))
                     .child(form::v_form().children(rows).children(files))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll);
@@ -2038,7 +2187,10 @@ impl Render for CreateForm {
             }));
         let send = Button::new("create-item")
             .primary()
-            .label("Create")
+            .label(match self.made_from().len() {
+                count if self.is_each() && count > 0 => format!("Create {count}"),
+                _ => "Create".into(),
+            })
             .disabled(!self.can_send())
             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
         if !cx.has_active_drag() {
@@ -2081,6 +2233,11 @@ impl Render for CreateForm {
             .child(selectors)
             .children(self.draft.plan.is_some().then(|| {
                 let text = "It goes into the plan. Jira gets it when you save it there.";
+                div().mx_neg_3().child(note(text, cx))
+            }))
+            .children(self.draft.page.as_ref().map(|page| {
+                let title = &page.title;
+                let text = format!("Made from “{title}”. That page gets a link behind the words.");
                 div().mx_neg_3().child(note(text, cx))
             }))
             .children(misfits)

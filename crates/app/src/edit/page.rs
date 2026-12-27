@@ -19,6 +19,13 @@ use jirst_core::{
     api::ApiError,
     ask::{Page, Questions},
     edits::Change,
+    site::SiteUrl,
+    store::StoreError,
+    wiki::{
+        Store,
+        find::{Known, quick},
+        links::link_to,
+    },
 };
 
 use super::{What, ask, assignee::REST, note, why};
@@ -26,13 +33,21 @@ use crate::{
     shell::Shell,
     theme::ActiveRoles,
     ui::{enter_bar, name},
+    wiki::{copy::WikiCopy, page::has_text},
 };
+
+/// More rows don't help someone who can type a word more.
+const MOST: usize = 50;
 
 type Choose = Rc<dyn Fn(Page, &mut Window, &mut App)>;
 
 /// The pages that Confluence found.
 pub struct Pages {
     questions: Option<Arc<dyn Questions>>,
+    copy: WikiCopy,
+    site: SiteUrl,
+    /// Every title in the copy, read once.
+    known: Option<Arc<Known>>,
     query: String,
     found: Vec<Page>,
     note: Option<SharedString>,
@@ -47,7 +62,33 @@ impl Pages {
     fn ask(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
         self.is_asking = true;
         let (questions, query) = (self.questions.clone(), self.query.clone());
+        let (site, known, typed) = (self.site.clone(), self.known.clone(), query.clone());
+        let read = move |store: &Store| {
+            let known = match known {
+                Some(known) => known,
+                None => Arc::new(Known::read(store)?),
+            };
+            let pages = in_copy(store, &known, &typed, &site)?;
+            Ok((known, pages))
+        };
+        let reading = self.copy.read_soon(read, cx);
         self.asking = cx.spawn_in(window, async move |list, cx| {
+            // What the copy doesn't have, Confluence can.
+            if let Ok(Some((known, found))) = reading.await {
+                let has_any = !found.is_empty();
+                let _ = list.update_in(cx, |list, window, cx| {
+                    let pages = list.delegate_mut();
+                    pages.known = Some(known);
+                    if has_any {
+                        (pages.is_asking, pages.note, pages.found) = (false, None, found);
+                        list.set_selected_index(Some(IndexPath::default()), window, cx);
+                        cx.notify();
+                    }
+                });
+                if has_any {
+                    return;
+                }
+            }
             cx.background_executor().timer(REST).await;
             let Ok(asking) = cx.update(|_, cx| ask(questions, move |it| it.find_pages(&query), cx))
             else {
@@ -69,6 +110,28 @@ impl Pages {
             });
         });
     }
+}
+
+/// The pages and blog posts in the copy that fit, or without words the ones that someone opened
+/// last.
+fn in_copy(
+    store: &Store,
+    known: &Known,
+    typed: &str,
+    site: &SiteUrl,
+) -> Result<Vec<Page>, StoreError> {
+    let found = quick(store, known, typed, MOST)?.content.into_iter();
+    let pages = found.filter_map(|(id, _)| {
+        let content = known.get(id).filter(|it| has_text(it.kind))?;
+        let space = known.space(content.space)?;
+        Some(Page {
+            id: id.to_string(),
+            title: content.title.clone(),
+            space: space.name.clone(),
+            url: link_to(site, &space.key, content, None, None)?.into(),
+        })
+    });
+    Ok(pages.collect())
 }
 
 impl ListDelegate for Pages {
@@ -205,9 +268,16 @@ impl Shell {
             });
         });
         let questions = self.editing.questions.clone();
+        let (copy, site) = (
+            self.wiki.copy.clone(),
+            self.session().credentials.site.clone(),
+        );
         let list = cx.new(|cx| {
             let pages = Pages {
                 questions,
+                copy,
+                site,
+                known: None,
                 query: String::new(),
                 found: Vec::new(),
                 note: None,

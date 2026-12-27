@@ -78,6 +78,7 @@ use jirst_core::{
     site::SiteUrl,
     store::{Store, StoreError, Viewed},
     sync::SyncEvent,
+    wiki::{self, Life},
 };
 use serde_json::{Value, json};
 
@@ -99,6 +100,7 @@ use crate::{
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, name, scroll_to},
     wiki::links::{How, Link, with_shell},
+    wiki::{copy::WikiCopy, drafts::untitled},
 };
 use attachments::{Attachment, Looks, Transfer};
 use children::Adding;
@@ -211,17 +213,74 @@ struct Sources {
     known: Rc<RefCell<HashMap<String, Option<Rc<Source>>>>>,
     /// What links into the site go to, by address.
     titles: Rc<RefCell<HashMap<String, Option<Title>>>>,
+    wiki: WikiCopy,
+    /// What the copy of Confluence has behind an address.
+    content: Rc<RefCell<HashMap<String, Option<PageAbout>>>>,
     /// What Confluence said about pages, by id. The local copy hears it a moment later.
     pages: Rc<RefCell<HashMap<String, Option<String>>>>,
 }
 
+/// A page that a work item links to.
+#[derive(Clone)]
+struct PageAbout {
+    content: wiki::Content,
+    /// Who changed it last.
+    by: Option<String>,
+}
+
+impl PageAbout {
+    fn read(url: &str, site: &SiteUrl, store: &wiki::Store) -> Result<Option<Self>, StoreError> {
+        let id = match permalink::read(url, site) {
+            SiteLink::Content { id, .. } => Some(id),
+            SiteLink::ByTitle {
+                space,
+                title,
+                posted,
+                ..
+            } => {
+                let mut spaces = store.spaces()?.into_iter();
+                let space = spaces.find(|it| it.key.eq_ignore_ascii_case(&space));
+                match space {
+                    Some(space) => store.find_title(space.id, &title, posted)?,
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+        let content = id.map(|id| store.content(id)).transpose()?.flatten();
+        let Some(content) = content.filter(|it| it.status != Life::Trashed) else {
+            return Ok(None);
+        };
+        let by = content.changed_by.as_ref().map(|id| store.person(id));
+        Ok(Some(PageAbout {
+            by: by.transpose()?.flatten(),
+            content,
+        }))
+    }
+}
+
 impl Sources {
+    /// What the copy of Confluence knows about the page at this address.
+    fn page(&self, url: &str) -> Option<PageAbout> {
+        if let Some(known) = self.content.borrow().get(url) {
+            return known.clone();
+        }
+        let read = |store: &wiki::Store| PageAbout::read(url, &self.site, store);
+        let found = self.wiki.read(read).ok().flatten().flatten();
+        self.content.borrow_mut().insert(url.into(), found.clone());
+        found
+    }
+
     /// What to show instead of an address: a work item in the local copy, or a page of this site.
     fn title(&self, url: &str) -> Option<Title> {
         if let Some(known) = self.titles.borrow().get(url) {
             return known.clone();
         }
         let find = || {
+            if let Some(page) = self.page(url) {
+                let text = untitled(&page.content.title).to_string();
+                return Some(Title { text, status: None });
+            }
             let store = self.copy.store.borrow();
             let store = store.as_ref()?;
             let link = permalink::read(url, &self.site);
@@ -465,6 +524,7 @@ impl Panel {
         shell: WeakEntity<Shell>,
         board_area: Entity<BoardArea>,
         questions: Option<Arc<dyn Questions>>,
+        wiki: WikiCopy,
         cx: &mut Context<Self>,
     ) -> Panel {
         let setting = |name: &str| {
@@ -499,6 +559,8 @@ impl Panel {
             site: session.credentials.site.clone(),
             known: Rc::default(),
             titles: Rc::default(),
+            wiki,
+            content: Rc::default(),
             pages: Rc::default(),
         };
         Panel {
@@ -553,6 +615,18 @@ impl Panel {
         if !was.is_empty() || !titles.is_empty() {
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub fn known_pages(&self) -> usize {
+        self.sources.content.borrow().len()
+    }
+
+    /// The copy of Confluence has other pages, or other titles.
+    pub fn forget_pages(&self, cx: &mut Context<Self>) {
+        self.sources.content.borrow_mut().clear();
+        self.sources.titles.borrow_mut().clear();
+        cx.notify();
     }
 
     /// Shows a work item, as someone chose it outside the panel.
@@ -688,6 +762,7 @@ impl Panel {
         let panel = cx.weak_entity();
         self.sources.known.borrow_mut().clear();
         self.sources.titles.borrow_mut().clear();
+        self.sources.content.borrow_mut().clear();
         let sources = self.sources.clone();
         let titles = self.sources.clone();
         let around = Around {

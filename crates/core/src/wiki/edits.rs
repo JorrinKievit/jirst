@@ -70,6 +70,7 @@ pub(super) use self::{
 use super::{
     Content, LayerKind, Space, Store, Text,
     databases::edits::{Add, Change, take_theirs},
+    jira::LinkItems,
     publish::{Publish, cancel},
     store::{drop_new, edits as rows, layers, put_content, read_text},
     sync::{Halt, WikiSyncer},
@@ -96,6 +97,7 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (WIDTH, &title_extras::TitleExtra(WIDTH)),
     (COVER, &title_extras::TitleExtra(COVER)),
     (TICK, &tasks::Tick),
+    (LINK_ITEMS, &LinkItems),
     (RESTRICT, &restrictions::Restrict),
     (CLASSIFICATION, &classification::Classification),
     (MOVE, &move_content::Move),
@@ -159,6 +161,8 @@ const EMOJI: &str = "emoji";
 const WIDTH: &str = "width";
 const COVER: &str = "cover";
 pub(super) const TICK: &str = "tick";
+/// Links to work items behind the words that they were made from. See `jira.rs`.
+pub const LINK_ITEMS: &str = "link items";
 pub(super) const RESTRICT: &str = "restrict";
 const CLASSIFICATION: &str = "classification";
 pub(super) const MOVE: &str = "move";
@@ -400,6 +404,8 @@ pub enum Why {
     NotOnThisSite,
     /// The words that a new comment is about. See [`Store::put_below`].
     WordsGone,
+    /// The words that a work item is made from. The page doesn't get a link to it.
+    PlaceGone,
     /// The comment that this is about.
     CommentGone,
     /// Someone answered the comment that this person deletes.
@@ -465,6 +471,10 @@ impl fmt::Display for Why {
             }
             Why::NotOnThisSite => "On this site, entries can only be changed in the browser",
             Why::WordsGone => "The words that this comment is about aren't on the page any more",
+            Why::PlaceGone => {
+                "The words that it was made from aren't on the page any more, or are there more \
+                 than once"
+            }
             Why::CommentGone => "This comment is gone, or you can't see it any more",
             Why::HasReplies => "Someone answered this comment, so it wasn't deleted",
             Why::VersionGone => "Someone deleted this version",

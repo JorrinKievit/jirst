@@ -35,7 +35,7 @@ use jirst_core::{
             states::{self, Choices},
             tasks, tree, watch,
         },
-        edits::{Audience, NotNow, Undo, Weighing, Why, WikiEdit, WikiState},
+        edits::{Audience, LINK_ITEMS, NotNow, Undo, Weighing, Why, WikiEdit, WikiState},
         macros::Reach,
     },
 };
@@ -44,7 +44,7 @@ use url::Url;
 use super::{
     edit::NOT_NOW,
     links::{How, with_shell},
-    owner,
+    make_item, owner,
     page::{PageView, Where, has_text},
     page_labels, restrict,
     screens::WikiScreen,
@@ -805,6 +805,23 @@ impl Shell {
                 self.notify(said, cx);
                 continue;
             }
+            let links = edit.item_links();
+            if !links.is_empty() {
+                let shell = cx.weak_entity();
+                let said = said.action(move |_, _, cx| {
+                    let (shell, links) = (shell.clone(), links.join("\n"));
+                    Button::new("copy-item-links")
+                        .label("Copy")
+                        .on_click(cx.listener(move |note, _, window, cx| {
+                            note.dismiss(window, cx);
+                            let _ = shell.update(cx, |shell, cx| {
+                                shell.copy_text(links.clone(), "Copied".into(), cx);
+                            });
+                        }))
+                });
+                self.notify(said, cx);
+                continue;
+            }
             let is_nowhere = matches!(&*edit.step, "restore" | "purge") && trash.is_none();
             let is_space = SPACE_STEPS.contains(&&*edit.step)
                 || SETTING_STEPS.contains(&&*edit.step) && trash.is_none();
@@ -1072,6 +1089,7 @@ pub fn what(edit: &WikiEdit) -> Option<String> {
         "role" => "The change of who can use this space".into(),
         "theme" => "The new theme of this space".into(),
         "new level" => "The new classification of new pages".into(),
+        LINK_ITEMS => make_item::named(edit),
         _ => return tree_menu::what(edit).map(String::from),
     })
 }
@@ -1127,6 +1145,8 @@ pub fn words_of(edit: &WikiEdit) -> String {
         WikiState::Refused(why) if edit.step == "archive" && stayed > 1 => {
             format!("{stayed} pages weren't archived: {why}")
         }
+        // The work item itself is in Jira.
+        WikiState::Refused(why) if edit.step == LINK_ITEMS => make_item::not_linked(edit, why),
         WikiState::Refused(why) => format!("{what} didn't arrive: {why}"),
         WikiState::Asks => format!("{what} waits for you, because more people could see it"),
         WikiState::Conflict => match edit.data["theirs"].as_str() {
@@ -1204,6 +1224,20 @@ pub fn refusals(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> 
             .label("Undo")
             .accessibility_label(format!("Undo: {what}"))
             .on_click(on(|it, id| plainly(it.drop_edit(id))));
+        let links = edit.item_links();
+        let copy = (!links.is_empty()).then(|| {
+            Button::new(("copy-links", id as u64))
+                .small()
+                .label("Copy")
+                .accessibility_label(format!("Copy {what}"))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    let links = links.join("\n");
+                    let copy = |shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+                        shell.copy_text(links, "Copied".into(), cx);
+                    };
+                    page.with_shell(copy, window, cx);
+                }))
+        });
         h_flex()
             .id(("refused", id as u64))
             .role(Role::Note)
@@ -1224,7 +1258,7 @@ pub fn refusals(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> 
                     .text_color(roles.warning),
             )
             .child(div().flex_1().min_w(px(200.)).child(text))
-            .child(h_flex().gap_2().child(undo).child(again))
+            .child(h_flex().gap_2().child(undo).children(copy).child(again))
     });
     let lines: Vec<_> = lines.collect();
     let all = v_flex().pt_4().gap_2().children(lines);

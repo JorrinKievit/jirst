@@ -685,3 +685,57 @@ fn no_weeks(cx: &mut TestAppContext) {
     settle(&mut app);
     assert!(has_label(&mut app, "Can't reach Confluence."));
 }
+
+/// Work items in the text, and nothing about one that this person can't see.
+#[gpui_kit::test]
+fn work_you_cant_see(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    resize(&mut app, 1600., 900.);
+    let card =
+        |key: &str| json!({"type": "inlineCard", "attrs": {"url": format!("{SITE}/browse/{key}")}});
+    let line = json!({"type": "paragraph", "content": [card("AB-3"), card("SECRET-1")]});
+    wiki(&mut app, |store| {
+        store
+            .put_text(2, &text("Long page", vec![line], 1))
+            .unwrap();
+    });
+    let page = format!("{SITE}/wiki/spaces/HR/pages/2/Long");
+    crate::board::tests::store(&mut app, |store| {
+        let link = json!({"id": 5, "object": {"url": page, "title": "Page"}});
+        store.save_web_links(4, &[link]).unwrap();
+    });
+    go(&mut app, 2);
+    let _seen = answer(&mut app, Ok((1, 1)), Ok(vec![]));
+    click_id(&mut app, "page-details");
+    settle(&mut app);
+    let all = labels_of(&mut app, "jira-work", 5);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(
+        all[0].starts_with("AB-3 Work item 3, x, Unassigned"),
+        "{all:?}"
+    );
+    assert!(all[1].ends_with("Unassigned, links here"), "{all:?}");
+    assert!(!all.concat().contains("SECRET"));
+}
+
+/// Not knowing isn't the same as having no work items.
+#[gpui_kit::test]
+fn jira_work_that_cant_be_read(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    resize(&mut app, 1600., 900.);
+    wiki(&mut app, |store| {
+        store.put_content(&[content(5, "No text yet")]).unwrap();
+    });
+    go(&mut app, 5);
+    click_id(&mut app, "page-details");
+    settle(&mut app);
+    assert!(!is_on_screen(&mut app, "jira-work-note"));
+    go(&mut app, 2);
+    with(&mut app, |shell, _, _| shell.wiki.copy.close());
+    click_id(&mut app, "page-details");
+    settle(&mut app);
+    assert!(has_label(
+        &mut app,
+        "Jirst couldn't read its copy of Confluence."
+    ));
+}

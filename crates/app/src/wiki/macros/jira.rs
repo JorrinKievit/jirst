@@ -69,6 +69,19 @@ impl Away {
         asked: &[&WorkAsked],
         site: &SiteUrl,
     ) -> Result<Vec<Option<Found>>, StoreError> {
+        self.read(|here, known| {
+            let one = |it: &&WorkAsked| {
+                let work = it.answer(here, site)?;
+                Ok(work.map(|it| (it, known.clone())))
+            };
+            asked.iter().map(one).collect()
+        })
+    }
+
+    pub fn read<T>(
+        self,
+        act: impl FnOnce(Here, &Arc<Known>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         let Away { copy, index } = self;
         let read = || {
             let store = Store::open(&copy.path, &copy.key)?;
@@ -89,11 +102,7 @@ impl Away {
                 refused: &refused,
                 shared: &shared,
             };
-            let one = |it: &&WorkAsked| {
-                let work = it.answer(here, site)?;
-                Ok(work.map(|it| (it, known.clone())))
-            };
-            asked.iter().map(one).collect()
+            act(here, &known)
         };
         // Closed: nobody looks at it any more.
         copy.reader.read(read).unwrap_or(Err(StoreError::Damaged))

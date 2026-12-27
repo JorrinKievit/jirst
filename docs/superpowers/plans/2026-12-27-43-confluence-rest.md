@@ -272,12 +272,32 @@ Tests: `parts` (a page without headings is one part), `part_that_is_too_long` (s
 **Behaviour**
 - **Make a work item** from selected words in a page: the create dialog of Jira with the words as summary and a link to the page. When it has its key, a link to it is put behind the words, as a normal publish. Several at once from the rows of a table or a list, with a look at them first.
 - When the page can't be changed (no right, conflict): the work item is there, and a message says that the link isn't, with "Copy".
-- The link goes through `send_text` with a merge into the published text. A draft of yours on that page isn't published by it, and follows through `follow` of C07.
+- The link has a step of its own, `link items`. It looks at the published text, puts the link in and saves that. A draft of yours on that page isn't published by it, and follows.
 - **Jira work of a page**, **with C25** in the details and **with C24** also what is in its macros: work items in its text, in its macros, and work items that link to it, from both copies, with status and who has it.
 - Pages linked to a work item show their title, who and when, and open in the side panel. `edit/page.rs` searches the copy.
 - Mentions of a page in comments and descriptions show the title from the copy.
 
-**Help** (`use-jira-and-confluence-together`, `insert-the-jira-issues-macro`). Left out: suggestions by Rovo, reports by blueprint (their pages come from a template).
+**Decided while building**
+- The work item goes to Jira first. Until it has its key, the words that get the link are in a setting of the Jira copy, `app.links_in_pages`, because taking over a real id changes the temporary ones in every setting in the same transaction. The link is remembered before the work item is saved, so a crash in between leaves a line that is thrown away, and never a work item without its link.
+- Jirst gives the links to the queue of Confluence when Jira made one, after each sync and when it starts, and then forgets them. Doing that twice is harmless: an address that is in the queue or on the page already is skipped.
+- Work items made together are one new version of the page, so twenty rows send one mail to who watches it. One that Jira refused doesn't hold up the others.
+- The link is a card directly behind the words, without a space. A card has no letters, so the places of comments and of other links stay right.
+- Someone published in between: it looks again and puts the link in the new text. Words that are gone, or that nobody can tell apart any more, become a refused edit of their own, and the other links go on. A refused link doesn't hold up what you publish later.
+- "Several" is a choice in the create dialog and not a dialog of its own, so the space, the work type and required fields work the same. It takes the innermost table or list around the words: of a table the column where the selection starts, without rows of only header cells. Rows that have a work item already start without a tick, also when it is in another cell, in one that goes on from the row above, or when its link still waits or was refused. "Undo" of a refused link forgets that. Selecting several rows ticks only those. At most 100 at once. A summary can't be changed there.
+- A work item from a page never goes into a plan, and gets a web link to the page when you may link in that space.
+- The details name the work items of the page. Of web links Jirst only knows those of work items that someone opened, so it says that there can be more.
+- The list of pages to link asks Confluence only when the copy has nothing that fits.
+
+**Help** (`use-jira-and-confluence-together`, `insert-the-jira-issues-macro`), read sentence by sentence. Everything that isn't below is there, also from earlier blocks.
+
+| Left out | Why |
+|---|---|
+| Suggestions, summaries and descriptions by Rovo | No API |
+| Reports by blueprint | Their pages come from a template |
+| Making a work item while editing a page | A draft would have a link without a key until Jira answers. Publish first, or make it with C and paste its address |
+| Linking new work items to the epic of the page | The epic is a field in the dialog. Nothing on the page says which one it is |
+| Sprints in the work of a page | Jira gives the pages of a sprint to nobody but its own screens |
+| The number of work items that you can't see | Jirst says nothing about those |
 
 Tests: `offline_both` (first the work item, then the link with its real key), `page_changed_meanwhile`, `own_draft_on_that_page` (not published, no conflict), `no_right_on_the_page`, `required_fields`, `twenty_rows`, `work_you_cant_see` (nothing about it), `keyboard`.
 

@@ -333,6 +333,7 @@ impl Shell {
             window.refresh();
         };
         self.in_window(act, cx);
+        self.link_made_items(cx);
         cx.notify();
     }
 

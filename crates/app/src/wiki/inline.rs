@@ -38,6 +38,7 @@ use super::{
     comments::{NOT_HERE, Talks, comments, counted},
     details::WIDTH,
     keys::Keys,
+    make_item,
     page::{PageView, has_text},
     rows::Rows,
     side::Side,
@@ -107,7 +108,7 @@ pub const KEYS: Keys = Keys {
 };
 
 impl Shell {
-    fn in_comments(
+    pub(super) fn in_comments(
         &mut self,
         act: impl FnOnce(&mut PageView, &mut Window, &mut Context<PageView>) + 'static,
         window: &mut Window,
@@ -817,10 +818,11 @@ fn placed(
 /// The button above the words that someone selected.
 pub fn on_selection(page: &PageView, cx: &mut Context<PageView>) -> Option<AnyElement> {
     let talks = &page.talks;
-    // With an unfinished one, it goes back to that and says so.
-    if !page.can_have_comments() || !talks.may_write {
+    // With an unfinished comment, "Comment" goes back to that and says so.
+    if !page.can_have_comments() {
         return None;
     }
+    let may_write = talks.may_write;
     let (this, reader) = (cx.weak_entity(), page.reader.clone());
     let words = reader.clone();
     let draw = move |view: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
@@ -828,22 +830,27 @@ pub fn on_selection(page: &PageView, cx: &mut Context<PageView>) -> Option<AnyEl
         if at.bottom() < view.top() || at.top() > view.bottom() {
             return None;
         }
-        let keys = shortcuts::spoken("secondary-alt-c");
-        let button = Button::new("comment-on-words")
-            .small()
-            .icon(IconName::MessageSquare)
-            .label("Comment")
-            .tooltip(format!("Comment on these words ({keys})"))
-            .on_click(move |_, _, cx| {
-                let _ = this.update(cx, |page, cx| page.comment_on_words(cx));
-            });
-        let button = div()
+        let make = make_item::button(&this);
+        let comment = may_write.then(|| {
+            let keys = shortcuts::spoken("secondary-alt-c");
+            Button::new("comment-on-words")
+                .small()
+                .icon(IconName::MessageSquare)
+                .label("Comment")
+                .tooltip(format!("Comment on these words ({keys})"))
+                .on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |page, cx| page.comment_on_words(cx));
+                })
+        });
+        let button = h_flex()
+            .gap_1()
             .occlude()
             .rounded(cx.theme().radius)
             .bg(cx.roles().menu)
             .shadow(lifted_shadow(cx))
             .keep_text_selection("keeps-selection")
-            .child(button);
+            .children(comment)
+            .child(make);
         Some(h_flex().child(button).into_any_element())
     };
     let place = move |view: Bounds<Pixels>, size: gpui_kit::Size<Pixels>, cx: &App| {
@@ -855,7 +862,7 @@ pub fn on_selection(page: &PageView, cx: &mut Context<PageView>) -> Option<AnyEl
         } else {
             above
         };
-        let left = at.left().min(view.right() - px(120.)).max(view.left());
+        let left = at.left().min(view.right() - px(280.)).max(view.left());
         point(left, top)
     };
     Some(placed(draw, place).into_any_element())

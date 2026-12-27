@@ -18,7 +18,7 @@ use jirst_core::{
     store::StoreError,
     wiki::{
         LayerKind, Store,
-        edits::{Why, WikiEdit, WikiState},
+        edits::{LINK_ITEMS, Why, WikiEdit, WikiState},
     },
 };
 
@@ -28,6 +28,7 @@ use super::{
     drafts::untitled,
     edit::{as_plain, as_words},
     links::How,
+    make_item,
     page::Where,
 };
 use crate::{
@@ -87,7 +88,12 @@ pub fn read(store: &Store) -> Result<Vec<Row>, StoreError> {
             },
         };
         let before = rows.iter().map(|it| &it.edit);
-        let mut before = before.filter(|it| it.content == edit.content && !it.goes_beside());
+        // A link that stopped holds up nothing.
+        let is_over = |it: &WikiEdit| {
+            it.step == LINK_ITEMS && !matches!(it.state, WikiState::Waiting | WikiState::Sending)
+        };
+        let mut before =
+            before.filter(|it| it.content == edit.content && !it.goes_beside() && !is_over(it));
         rows.push(Row {
             is_behind: edit.content != 0 && !edit.goes_beside() && before.next().is_some(),
             is_page: page.is_some(),
@@ -142,6 +148,7 @@ fn what(edit: &WikiEdit) -> String {
         "restore" => "Bring this back",
         "purge" => "Delete this for good",
         "archive" => "Archive this",
+        "link items" => return format!("Add {}", make_item::named(edit)),
         _ => return actions::what(edit).unwrap_or_else(|| "A change".into()),
     };
     words.into()
@@ -192,6 +199,9 @@ fn written(store: &Store, edit: &WikiEdit) -> Result<Option<String>, StoreError>
         let mine = layers.find(|it| it.kind == LayerKind::Publish);
         return Ok(mine.map(|it| as_words(&it.text)));
     }
+    if edit.step == LINK_ITEMS {
+        return Ok(Some(edit.item_links().join("\n")));
+    }
     Ok(edit.data.get("doc").map(as_plain))
 }
 
@@ -213,7 +223,7 @@ fn asks_first(edit: &WikiEdit) -> Option<&'static str> {
 }
 
 fn has_words(edit: &WikiEdit) -> bool {
-    ["publish", "create", "comment", "edit comment"].contains(&&*edit.step)
+    ["publish", "create", "comment", "edit comment", LINK_ITEMS].contains(&&*edit.step)
 }
 
 impl Shell {
@@ -320,7 +330,13 @@ impl Shell {
     fn copy_waiting(&mut self, edit: &WikiEdit, cx: &mut Context<Self>) {
         let words = self.wiki.copy.read(|store| written(store, edit));
         match words.ok().flatten().flatten() {
-            Some(words) => self.copy_text(words, "Copied your text".into(), cx),
+            Some(words) => {
+                let said = match edit.step == LINK_ITEMS {
+                    true => "Copied",
+                    false => "Copied your text",
+                };
+                self.copy_text(words, said.into(), cx);
+            }
             None => self.say("Jirst can't read this text now".into(), cx),
         }
     }
@@ -344,8 +360,14 @@ impl Shell {
         let mut all = Vec::new();
         if has_words(edit) && row.needs_me() {
             all.push(
-                button("copy-wiki-edit", "Copy text")
-                    .on_click(on(|shell, row, _, cx| shell.copy_waiting(&row.edit, cx))),
+                button(
+                    "copy-wiki-edit",
+                    match edit.step == LINK_ITEMS {
+                        true => "Copy",
+                        false => "Copy text",
+                    },
+                )
+                .on_click(on(|shell, row, _, cx| shell.copy_waiting(&row.edit, cx))),
             );
         }
         if row.is_asked_there() {

@@ -650,6 +650,8 @@ impl Shell {
             shell: shell.clone(),
             _following: cx.observe(&whole, |_, _, cx| cx.notify()),
         });
+        let wiki_sync = sync.as_ref().and_then(|it| it.wiki());
+        let wiki = wiki::Wiki::new(&session, &copy, wiki_sync, cx);
         let panel = cx.new(|cx| {
             let (session, copy) = (session.clone(), copy.clone());
             Panel::new(
@@ -658,6 +660,7 @@ impl Shell {
                 shell,
                 board_area.clone(),
                 questions.clone(),
+                wiki.copy.clone(),
                 cx,
             )
         });
@@ -678,8 +681,6 @@ impl Shell {
             );
         // Closing the window drops everything in it, with what someone was still typing.
         let quitting = cx.on_release(|shell, cx| shell.save_typed(cx));
-        let wiki_sync = sync.as_ref().and_then(|it| it.wiki());
-        let wiki = wiki::Wiki::new(&session, &copy, wiki_sync, cx);
         let mut shell = Shell {
             session,
             wiki,
@@ -754,6 +755,7 @@ impl Shell {
         shell.read_edits(cx);
         shell.tell_stopped_files(cx);
         shell.read_wiki_edits(cx);
+        shell.link_made_items(cx);
         shell.read_waiting(cx);
         shell.send_waiting(cx);
         shell.read_releasing(cx);
@@ -2233,6 +2235,8 @@ impl Shell {
             }
             SyncEvent::Synced { at } => {
                 self.synced_at = Some(at);
+                // Such as after someone discarded one that the others waited for.
+                self.link_made_items(cx);
                 Status::Synced { at }
             }
             SyncEvent::Waiting { until } => Status::Waiting { until },

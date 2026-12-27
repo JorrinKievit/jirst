@@ -6,7 +6,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Role,
-    ScrollHandle, SharedString, Task, Window,
+    ScrollHandle, SharedString, Subscription, Task, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -40,6 +40,7 @@ use jirst_core::{
 use super::{
     actions::run_on_page,
     header,
+    jira_work::Found,
     links::{Link, look_of},
     page::{PageView, has_text},
     page_files::is_stopped,
@@ -68,7 +69,7 @@ const REST: Duration = Duration::from_secs(1);
 /// How many rows a list has before someone asks for more.
 const FEW: usize = 5;
 /// More isn't listed here.
-const MOST: usize = 200;
+pub const MOST: usize = 200;
 /// How many weeks the chart of the views has.
 const WEEKS: usize = 8;
 
@@ -108,6 +109,10 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Links on this page",
         draw: links_out,
+    },
+    Section {
+        title: "Jira work",
+        draw: jira_work,
     },
     Section {
         title: "Files",
@@ -272,6 +277,7 @@ enum Which {
     Here,
     Out,
     Files,
+    Work,
     Versions,
     Contributors,
 }
@@ -282,6 +288,7 @@ impl Which {
             Which::Here => "links to this page",
             Which::Out => "links on this page",
             Which::Files => "files",
+            Which::Work => "work items",
             Which::Versions => "versions",
             Which::Contributors => "contributors",
         }
@@ -314,11 +321,17 @@ pub struct Details {
     scroll: ScrollHandle,
     /// `None` until it is read. An error stays apart from having nothing.
     known: Option<Result<Known, StoreError>>,
+    /// The work items of the page. `None` until those of Jira are read.
+    work: Option<Result<Found, &'static str>>,
+    /// What [`BoardArea::version`] was then.
+    work_at: Option<u64>,
+    _following: Option<Subscription>,
+    _reading_work: Option<Task<()>>,
     said: Option<Rc<FromSite>>,
     /// Why a part of that is old or missing.
     trouble: Option<Asked>,
     chart: Option<Chart>,
-    lists: [List; 5],
+    lists: [List; 6],
     /// These left while the keyboard can be on them.
     pub lost: Vec<FocusHandle>,
     _reading: Option<Task<()>>,
@@ -335,6 +348,10 @@ impl Details {
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             known: None,
+            work: None,
+            work_at: None,
+            _following: None,
+            _reading_work: None,
             said: None,
             trouble: None,
             chart: None,
@@ -357,7 +374,9 @@ impl Details {
 
     /// Gives every row a place for the keyboard.
     fn fit(&mut self, cx: &mut App) {
-        let keys: [Vec<SharedString>; 3] = match self.known() {
+        let work = self.work.iter().flatten().flat_map(|it| &it.rows);
+        let work: Vec<SharedString> = work.map(|it| it.key.clone().into()).collect();
+        let keys: [Vec<SharedString>; 4] = match self.known() {
             Some(known) => {
                 let id = |it: &Content| it.id.to_string().into();
                 let to = |it: &LeadsTo| match it {
@@ -369,9 +388,10 @@ impl Details {
                     known.links_here.iter().map(id).collect(),
                     known.links_out.iter().map(to).collect(),
                     files.collect(),
+                    work,
                 ]
             }
-            None => Default::default(),
+            None => [Vec::new(), Vec::new(), Vec::new(), work],
         };
         for (list, keys) in self.lists.iter_mut().zip(keys) {
             let count = list.shown(keys.len());
@@ -421,6 +441,7 @@ impl PageView {
                 let details = Details::new(cx);
                 details.focus.focus(window, cx);
                 self.details = Some(details);
+                self.follow_work(cx);
                 // They share one place.
                 self.talks.panel = None;
                 self.talks.open = None;
@@ -443,6 +464,10 @@ impl PageView {
             return;
         };
         details.resting = None;
+        self.read_work(cx);
+        let Some(details) = &mut self.details else {
+            return;
+        };
         let (id, site) = (self.id, self.site.clone());
         let read = move |store: &jirst_core::wiki::Store| {
             let mut files = store.file_rows(FilesOf::Page(id))?;
@@ -467,6 +492,55 @@ impl PageView {
                     && (known.is_ok() || details.known().is_none())
                 {
                     details.known = Some(known);
+                    details.fit(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Reads the work items again after those of Jira changed.
+    fn follow_work(&mut self, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let area = shell.read(cx).board_area.clone();
+        let following = cx.observe(&area, |page, area, cx| {
+            let now = Some(area.read(cx).version());
+            let details = page.details.as_mut().filter(|it| it.work_at != now);
+            if let Some(details) = details {
+                details.work_at = now;
+                page.read_work(cx);
+            }
+        });
+        if let Some(details) = &mut self.details {
+            details.work_at = Some(area.read(cx).version());
+            details._following = Some(following);
+        }
+    }
+
+    fn read_work(&mut self, cx: &mut Context<Self>) {
+        let macros = self.macros.clone();
+        let Some(details) = &mut self.details else {
+            return;
+        };
+        let is_first = details.work.is_none();
+        details._reading_work = Some(cx.spawn(async move |this, cx| {
+            // What sync tells comes in bursts, and the last one counts.
+            if !is_first {
+                cx.background_executor().timer(REST).await;
+            }
+            let Some(reading) = cx.update(|cx| macros.work_items(cx)) else {
+                return;
+            };
+            let work = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(details) = &mut this.details else {
+                    return;
+                };
+                // What shows stays when it can't be read now.
+                if work.is_ok() || !matches!(details.work, Some(Ok(_))) {
+                    details.work = Some(work);
                     details.fit(cx);
                 }
                 cx.notify();
@@ -592,6 +666,7 @@ impl PageView {
             WikiEvent::Gone(ids) => {
                 if ids.contains(&self.id) {
                     (details.known, details.said) = (None, None);
+                    (details.work, details._reading_work) = (None, None);
                     (details.chart, details.asking) = (None, None);
                     (details.trouble, details.asks_later) = (None, None);
                 } else if let Some(Ok(known)) = &mut details.known {
@@ -1234,6 +1309,31 @@ fn links_out(page: &PageView, details: &Details, cx: &mut Context<PageView>) -> 
         .collect();
     let more = more(Which::Out, all.len(), details, cx);
     Some(list_of("links-out", rows, more, true).into_any_element())
+}
+
+fn jira_work(page: &PageView, details: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let found = match details.work.as_ref()? {
+        Ok(found) => found,
+        Err(why) => {
+            return Some(note("work-unread", *why, cx));
+        }
+    };
+    let list = details.list(Which::Work);
+    let rows = found.rows.iter().take(list.shown(found.rows.len()));
+    let rows = rows.enumerate().map(|(at, it)| {
+        let button = list.rows.button(at, it.button(at, cx));
+        let link = Link::new(it.url.clone().into(), false).from(page.place);
+        let row = header::to_link(button, ("jira-work", at).into(), link, cx);
+        row.w_full().into_any_element()
+    });
+    let rows: Vec<_> = rows.collect();
+    let gaps = match found.count {
+        0 => "None found. Jirst knows the web links of a work item once you opened it.",
+        _ => "There can be more. Jirst knows the web links of a work item once you opened it.",
+    };
+    let more = more(Which::Work, found.count, details, cx);
+    let list = list_of("jira-work", rows, more, true).child(note("jira-work-note", gaps, cx));
+    Some(list.into_any_element())
 }
 
 fn files(page: &PageView, details: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {
