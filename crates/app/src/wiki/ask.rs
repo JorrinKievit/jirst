@@ -604,7 +604,7 @@ fn change(
         cx.spawn(async move |page, cx| {
             let done = changing.await;
             // Also when the page is gone from the screen by then.
-            let _ = shell.update(cx, |shell, _| shell.send_wiki_edits());
+            let _ = shell.update(cx, |shell, cx| shell.send_wiki_edits(cx));
             let _ = page.update(cx, |page, cx| {
                 match done {
                     Some(Ok(true)) => {}

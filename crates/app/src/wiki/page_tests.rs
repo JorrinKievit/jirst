@@ -28,7 +28,7 @@ use crate::{
     testing::TestApp,
 };
 
-const SITE: &str = "https://example.atlassian.net";
+pub(super) const SITE: &str = "https://example.atlassian.net";
 const OTHER: &str = "https://elsewhere.example/page";
 
 pub(super) fn at(minutes: i64) -> DateTime<Utc> {
@@ -92,11 +92,11 @@ pub(super) fn long(count: usize) -> Vec<Value> {
     (0..count).map(|at| line(&format!("Line {at}"))).collect()
 }
 
-pub(super) fn wiki(app: &mut TestApp, act: impl FnOnce(&mut Store)) {
+pub(super) fn wiki<R>(app: &mut TestApp, act: impl FnOnce(&mut Store) -> R) -> R {
     let shell = app.shell();
     let session = app.cx.read(|cx| shell.read(cx).session().clone());
     let mut store = Store::open(&session.wiki_path(), &session.db_key).unwrap();
-    act(&mut store);
+    act(&mut store)
 }
 
 pub(super) fn says(app: &mut TestApp, event: WikiEvent) {

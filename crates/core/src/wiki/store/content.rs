@@ -138,6 +138,10 @@ impl Lock {
         }
     }
 
+    pub(super) fn read(name: ValueRef) -> Result<Lock, StoreError> {
+        named(name, &Lock::ALL, Lock::name)
+    }
+
     pub(super) fn of(limits: Option<&Limits>) -> Lock {
         match limits {
             None => Lock::Unknown,
@@ -596,7 +600,7 @@ fn read_node(row: &Row) -> Result<Node, StoreError> {
         status: read_life(row.get_ref(4)?)?,
         live: row.get(7)?,
         emoji: row.get(9)?,
-        lock: named(row.get_ref(10)?, &Lock::ALL, Lock::name)?,
+        lock: Lock::read(row.get_ref(10)?)?,
         changed: version.map(|it| it.at).or(made),
     })
 }

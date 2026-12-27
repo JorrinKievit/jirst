@@ -5,6 +5,7 @@
 //! asks the functions below for everything else, so it doesn't change with a new feature.
 
 mod ask;
+pub mod blog;
 pub mod commands;
 pub mod copy;
 mod details;
@@ -30,7 +31,9 @@ pub mod search;
 mod search_filters;
 pub mod side;
 pub mod side_panel;
+pub mod space;
 mod space_shortcuts;
+pub mod spaces;
 pub mod tree;
 pub mod tree_view;
 
@@ -44,6 +47,8 @@ mod media_tests;
 mod page_tests;
 #[cfg(test)]
 mod search_tests;
+#[cfg(test)]
+mod space_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -125,7 +130,11 @@ impl Shell {
     pub(crate) fn wiki_title(&self, cx: &App) -> Option<SharedString> {
         let screen = self.screens.wiki()?;
         let page = self.open_page();
-        Some(page.map_or(screen.name(), |it| it.read(cx).kind()).into())
+        let name = |page: &PageView| match page.is_overview() {
+            true => "Overview",
+            false => page.kind(),
+        };
+        Some(page.map_or(screen.name(), |it| name(it.read(cx))).into())
     }
 
     /// The page on the main screen.

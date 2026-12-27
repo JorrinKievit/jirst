@@ -39,6 +39,7 @@ use super::{
     links::{How, look_of},
     page::{Where, has_text},
     screens::WikiScreen,
+    space,
     space_shortcuts::{Shortcut, Shortcuts},
     tree::{Filter, Key, Look, Order, Row, Tree, about, letters, lock, title},
 };
@@ -387,17 +388,24 @@ impl TreeView {
 
     /// `None` when Jirst doesn't know it yet.
     fn is_starred(&self) -> Option<bool> {
-        let space = self.space.as_ref()?;
-        space
-            .starred
-            .map(|it| self.stars.get(&space.id).copied().unwrap_or(it))
+        self.star_of(self.space.as_ref()?)
+    }
+
+    /// The same for any space, as the copy has it.
+    pub fn star_of(&self, space: &Space) -> Option<bool> {
+        let starred = space.starred?;
+        Some(self.stars.get(&space.id).copied().unwrap_or(starred))
+    }
+
+    pub fn star(&mut self, space: u64, on: bool, cx: &mut Context<Self>) {
+        self.stars.insert(space, on);
+        self.save_stars(cx);
+        cx.notify();
     }
 
     pub fn press_star(&mut self, cx: &mut Context<Self>) {
         if let (Some(id), Some(is_starred)) = (self.space(), self.is_starred()) {
-            self.stars.insert(id, !is_starred);
-            self.save_stars(cx);
-            cx.notify();
+            self.star(id, !is_starred, cx);
         }
     }
 
@@ -1391,9 +1399,16 @@ impl TreeView {
         // Until Jirst knows it, a click could do the opposite.
         .disabled(is_starred.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.press_star(cx)));
-        let url = space_url(&self.site, &space.key);
-        let (this, id) = (cx.weak_entity(), space.id);
-        let in_dialog = this.clone();
+        let in_dialog = cx.weak_entity();
+        let (shell, about) = (
+            self.shell.clone(),
+            space::About {
+                id: space.id,
+                open: None,
+                is_starred,
+                url: space::address(&self.site, &space.key),
+            },
+        );
         let more = Button::new("space-menu")
             .ghost()
             .small()
@@ -1406,32 +1421,7 @@ impl TreeView {
                 let menu = menu.item(add.on_click(move |_, window, cx| {
                     let _ = in_dialog.update(cx, |this, cx| this.edit_shortcut(None, window, cx));
                 }));
-                let (Some(url), this) = (url.clone(), this.clone()) else {
-                    return menu;
-                };
-                let copied = url.clone();
-                let in_labels = this.clone();
-                let labels = PopupMenuItem::new("Labels").icon(IconName::Tag);
-                let menu = menu.item(labels.on_click(move |_, window, cx| {
-                    let _ = in_labels.update(cx, |this, cx| {
-                        this.in_shell(window, cx, move |shell, window, cx| {
-                            let space = Some(id.to_string());
-                            let screen = WikiScreen::Labels { space, label: None };
-                            shell.go(Screen::Wiki(screen), window, cx);
-                        });
-                    });
-                }));
-                let copy = PopupMenuItem::new("Copy link").icon(IconName::Link);
-                let browse = PopupMenuItem::new("Open in browser").icon(IconName::ExternalLink);
-                menu.item(copy.on_click(move |_, window, cx| {
-                    let copied = copied.clone();
-                    let _ = this.update(cx, |this, cx| {
-                        this.in_shell(window, cx, move |shell, _, cx| {
-                            shell.copy_text(copied, "Copied the link".into(), cx);
-                        });
-                    });
-                }))
-                .item(browse.on_click(move |_, _, cx| cx.open_url(&url)))
+                space::menu(menu, &about, &shell)
             });
         h_flex().px_2().gap_1().child(open).child(star).child(more)
     }
@@ -1502,7 +1492,7 @@ impl TreeView {
             (true, _) => "No title in this space has these words.".into(),
             (false, _) if !self.is_copied => "Jirst is still copying Confluence.".into(),
             (false, Order::Visits) => "What you open in this space shows up here.".into(),
-            _ => "There is nothing in this space that you can see.".into(),
+            _ => "There are no other pages in this space that you can see.".into(),
         })
     }
 
@@ -1532,15 +1522,6 @@ impl TreeView {
         let why = self.trouble.as_ref()?;
         Some(format!("Jirst can't read this space: {why}").into())
     }
-}
-
-/// Where a space is in the browser.
-pub(super) fn space_url(site: &SiteUrl, key: &str) -> Option<String> {
-    let mut url = url::Url::parse(&site.to_string()).ok()?;
-    url.path_segments_mut()
-        .ok()?
-        .extend(["wiki", "spaces", key]);
-    Some(url.into())
 }
 
 /// How far a row is to the right. A narrow list keeps room for the title.
@@ -1778,7 +1759,7 @@ impl Shell {
 
     /// The copy has another star, so sync sends it, and the screens show it.
     fn space_is_starred(&mut self, cx: &mut Context<Self>) {
-        self.send_wiki_edits();
+        self.send_wiki_edits(cx);
         self.on_wiki(WikiEvent::Spaces, cx);
     }
 

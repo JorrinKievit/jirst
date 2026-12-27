@@ -18,7 +18,7 @@ use jirst_core::{
     search::{self, Part, Typed},
     site::SiteUrl,
     store::StoreError,
-    wiki::Kind,
+    wiki::{Kind, Space, Store},
 };
 use url::Url;
 
@@ -26,6 +26,7 @@ use super::{
     keys::Keys,
     page::{Goal, Where},
     side::Side,
+    space,
 };
 use crate::{
     all_work::Search,
@@ -151,6 +152,8 @@ enum Goes {
     Item(String, Option<Part>),
     /// A search in Jira.
     Search(String),
+    /// A space without an overview, or a blog.
+    Screen(crate::screens::Screen),
 }
 
 /// The search behind an address such as `/issues/?jql=project = AB`.
@@ -205,23 +208,31 @@ impl Shell {
                 anchor,
                 comment,
             } => {
-                let id = self.in_space(&key, |_, space| Ok(space.home))?;
-                (id, goal(anchor, comment))
+                let found = |_: &_, space: &Space| Ok(Some((space.id, space.home)));
+                match self.in_space(&key, found)? {
+                    (_, Some(home)) => (home, goal(anchor, comment)),
+                    (id, None) => return self.goes_to(space::overview(id)),
+                }
+            }
+            SiteLink::WikiBlog { key } => {
+                let id = self.in_space(&key, |_, space| Ok(Some(space.id)))?;
+                return self.goes_to(space::blog(id));
             }
             _ => return None,
         };
         self.has_confluence().then_some(Goes::Content(id, goal))
     }
 
+    fn goes_to(&self, screen: crate::screens::Screen) -> Option<Goes> {
+        self.has_confluence().then_some(Goes::Screen(screen))
+    }
+
     /// Looks for something in the space with this key.
-    fn in_space(
+    fn in_space<T>(
         &self,
         key: &str,
-        find: impl FnOnce(
-            &jirst_core::wiki::Store,
-            &jirst_core::wiki::Space,
-        ) -> Result<Option<u64>, StoreError>,
-    ) -> Option<u64> {
+        find: impl FnOnce(&Store, &Space) -> Result<Option<T>, StoreError>,
+    ) -> Option<T> {
         let found = self.wiki.copy.read(|store| {
             let spaces = store.spaces()?;
             let space = spaces.iter().find(|it| it.key.eq_ignore_ascii_case(key));
@@ -249,6 +260,8 @@ impl Shell {
             Some(Goes::Search(jql)) => {
                 self.search_for(Search { jql, base: None }, window, cx);
             }
+            // Only content goes beside the main screen.
+            Some(Goes::Screen(screen)) => self.go(screen, window, cx),
             None => self.browse(link, window, cx),
         }
     }

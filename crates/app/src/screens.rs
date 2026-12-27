@@ -50,10 +50,13 @@ use crate::{
     ui::time_until_drawn,
     wiki::{
         self,
+        blog::BlogView,
         home::HomePage,
         page::PageView,
         screens::WikiScreen,
         side::{Left, Side},
+        space::SpaceView,
+        spaces::SpacesView,
     },
 };
 
@@ -400,11 +403,12 @@ impl Screens {
         views.filter_map(|(_, view)| view.clone().downcast().ok())
     }
 
-    /// The start screens of Confluence that have a view, also those that aren't open.
-    pub fn home_pages(&self) -> Vec<Entity<HomePage>> {
+    /// Every view of this kind, also those that aren't open.
+    pub fn all<V: Render>(&self) -> Vec<Entity<V>> {
         let views = self.views.iter();
-        let pages = views.filter_map(|(_, view)| view.clone().downcast().ok());
-        pages.collect()
+        views
+            .filter_map(|(_, view)| view.clone().downcast().ok())
+            .collect()
     }
 
     /// The pages of dashboards that were opened. The one that was open last is at the end.
@@ -631,6 +635,7 @@ impl Shell {
         if to.side == Side::Confluence && !self.has_confluence() {
             return self.say(wiki::side::NOT_HERE.into(), cx);
         }
+        let to = self.settled(to);
         if self.screens.here.as_ref() == Some(&to) {
             return;
         }
@@ -707,6 +712,7 @@ impl Shell {
     /// Takes the last one that is still there. A board can be gone by now.
     fn next_spot(&mut self, list: fn(&mut Screens) -> &mut Vec<Spot>) -> Option<Spot> {
         while let Some(to) = list(&mut self.screens).pop() {
+            let to = self.settled(to);
             if self.is_there(&to) && self.screens.here.as_ref() != Some(&to) {
                 return Some(to);
             }
@@ -834,7 +840,7 @@ impl Shell {
         self.show_screen(window, cx);
         // What had the keyboard is gone, and Tab would start above the screen.
         if was_in_view && window.focused(cx) == before {
-            let page = self.open_page().map(|it| it.read(cx).focus(cx));
+            let page = self.wiki_focus(cx);
             let page = page.or_else(|| self.back_in_results(cx));
             // Back on the row that they opened.
             let page = page.or_else(|| Some(self.home_page()?.focus_handle(cx)));
@@ -876,6 +882,15 @@ impl Shell {
                     }
                     if let Ok(page) = view.clone().downcast::<HomePage>() {
                         page.update(cx, |page, cx| page.show(cx));
+                    }
+                    if let Ok(list) = view.clone().downcast::<SpacesView>() {
+                        list.update(cx, |list, cx| list.show(cx));
+                    }
+                    if let Ok(blog) = view.clone().downcast::<BlogView>() {
+                        blog.update(cx, |blog, cx| blog.show(cx));
+                    }
+                    if let Ok(space) = view.clone().downcast::<SpaceView>() {
+                        space.update(cx, |space, cx| space.read(cx));
                     }
                     if let Ok(list) = view.clone().downcast::<Notifications>() {
                         list.update(cx, |list, cx| list.read(cx));

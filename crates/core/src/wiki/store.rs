@@ -1,6 +1,7 @@
 //! The local copy of Confluence: a second encrypted file next to the one of Jira, with the same
 //! key. Each file in here has its own tables, and `layout.rs` joins them.
 
+mod blog;
 mod comments;
 mod content;
 pub(crate) mod databases;
@@ -28,6 +29,13 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::{Serialize, de::DeserializeOwned};
 
+pub use self::{
+    blog::Post,
+    content::{Lock, Node, Tree},
+    drafts::{Unpublished, Unsent},
+    links::LeadsTo,
+    new::NewFile,
+};
 pub(crate) use self::{
     comments::{comment, replies},
     content::{put_content, put_text, read_content, read_doc, read_text},
@@ -41,12 +49,6 @@ pub(crate) use self::{
     progress::Known,
     spaces::read_space,
     tree_edits::{Places, WasAt, drop_new, forget_was_at, put_new, sorted},
-};
-pub use self::{
-    content::{Lock, Node, Tree},
-    drafts::{Unpublished, Unsent},
-    links::LeadsTo,
-    new::NewFile,
 };
 use super::words;
 use crate::store::{DbKey, StoreError, begin, wait_for_others};

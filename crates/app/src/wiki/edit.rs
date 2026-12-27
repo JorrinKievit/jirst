@@ -441,7 +441,7 @@ impl EditPage {
         let shell = self.shell.clone();
         cx.spawn_in(window, async move |this, cx| {
             let answer = writing.await;
-            let _ = shell.update(cx, |shell, _| shell.send_wiki_edits());
+            let _ = shell.update(cx, |shell, cx| shell.send_wiki_edits(cx));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_busy = false;
                 if !matches!(answer.done, Some(Ok(_))) {
@@ -1332,8 +1332,10 @@ impl Shell {
         });
     }
 
-    /// What was changed in the copy can go to Confluence.
-    pub(super) fn send_wiki_edits(&self) {
+    /// What was changed in the copy can go to Confluence. The lists show it at once, also
+    /// without a connection.
+    pub(super) fn send_wiki_edits(&mut self, cx: &mut Context<Self>) {
+        self.tell_lists(&jirst_core::wiki::WikiEvent::Edits, cx);
         if let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki()) {
             sync.look(WikiCommand::Send);
         }

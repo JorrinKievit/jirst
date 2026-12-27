@@ -41,6 +41,8 @@ pub enum SiteLink {
         anchor: Option<String>,
         comment: Option<u64>,
     },
+    /// The blog of a space.
+    WikiBlog { key: String },
     /// Another place on the site, or another site. Jirst asks nothing about it.
     Other,
 }

@@ -30,7 +30,7 @@ pub use self::{
     edits::{NewSpace, SpaceChange, Undo},
     model::*,
     publish::{BrowserAnswer, BrowserChanges},
-    store::{LeadsTo, Lock, NewFile, Node, Store, Tree, Unpublished, Unsent},
+    store::{LeadsTo, Lock, NewFile, Node, Post, Store, Tree, Unpublished, Unsent},
     sync::{WikiCommand, WikiEvent, WikiSync},
     words::Fit,
 };

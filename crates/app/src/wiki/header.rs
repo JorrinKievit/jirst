@@ -26,6 +26,7 @@ use super::{
     page::{PageView, Trouble, Where, has_text},
     rows::{EDGE, row},
     screens::WikiScreen,
+    space,
     tree::letters,
 };
 use crate::{
@@ -124,7 +125,8 @@ pub fn crumbs(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> An
             None => shrinks.px_1().child(ui::name("crumb-space", name)),
         });
     }
-    row.into_any_element()
+    row.children(space::above_overview(page, cx))
+        .into_any_element()
 }
 
 /// A button to content that can do what a link in a text does: with Alt or Ctrl, also from the

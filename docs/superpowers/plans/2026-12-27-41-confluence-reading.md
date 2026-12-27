@@ -95,7 +95,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel and the work item panel are the same place with one width, so it is remembered as one.
 - A link in the side panel goes on in it, with its own "Back". Alt+Left goes back there while the keyboard is in it.
 - A comment puts its mark in the text without a new version. That comes in at once, also while someone reads, because no words move.
-- A link to an older version goes to the browser until C33, and so does an old address with a title that the copy doesn't have. `/overview` opens the home page until C22.
+- A link to an older version goes to the browser until C33, and so does an old address with a title that the copy doesn't have. `/overview` opens the home page.
 - A page counts as visited when it is on the screen for half a second, each time.
 - The palette is about the page that someone reads: the one at the side when the keyboard is there or when it covers the other.
 - Only the pages on the screen follow the news of sync. The others read the copy when they come back, but one that is gone loses its text at once.
@@ -148,7 +148,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - A search can be saved under a name, on this computer.
 - Alt+Enter, Alt with a click and the menu of a result open it in the side panel, which is the preview.
 - **Labels:** all labels of a space or of the site with how often they are used, as a list or by size, and content with one or several of them.
-- **With C22:** the overview of a space, which quick search opens, gets something to show. **With C54:** a person has a profile. Until then: the screen that says Jirst can't show it yet.
+- Quick search opens a space on its overview (C22). **With C54:** a person has a profile. Until then: the screen that says Jirst can't show it yet.
 - **A file** opens its page, and over that the file, as when someone presses it there: a picture in the viewer, a document in its own program.
 
 **Decided**
@@ -365,16 +365,72 @@ Left out, because the text of the page has another way to show it: first line an
 
 ### Task 7: Spaces, overview and blog (C22)
 
-**Files:** Create `crates/app/src/wiki/{spaces,space,blog}.rs`.
+**Files:** Create `crates/app/src/wiki/{spaces,space,blog}.rs`, `crates/core/src/wiki/store/blog.rs`.
+
+**Public:** `Store::posts(space) -> Vec<Post>` and `Store::start_of(id)`. `space::menu(menu, &About, shell)` is the menu of a space everywhere: in the sidebar, in the list of spaces, and above an overview, a blog and a space without an overview. A feature adds its line there. `space::buttons` is the star with that menu, `space::overview(id)` and `space::blog(id)` are the screens. `Shell::star_wiki_space(id, on)`. `SiteLink::WikiBlog { key }`.
 
 **Behaviour**
-- **All spaces:** cards or a list, filter by title, category, kind (team, personal), starred and archived. Icon, name, description, categories.
-- **A space** opens on its overview, which is a page, with the name, star, "Edit" and a menu on top.
-- **Blog:** posts by year and month, newest first, with author, date and the start of the text. "New blog post" comes with C29.
+- **All spaces:** cards or a list, which is remembered. Filter by title, by category, and by one of: all, starred, team, personal, archived. Icon, name, star, description, categories. A category on a card filters too.
+- **A space** opens on its overview, which is a page. Above it are the name of the space, its star and its menu, next to "Edit".
+- **Blog:** posts by month, newest first, with author, date and the start of the text. "Go to month" jumps. "New blog post" comes with C29.
+- The palette has "Open the overview of this space", "Open the blog of this space" and "Open your personal space".
 
-**Help** (`navigate-spaces`, `use-labels-to-categorize-spaces`, `customize-your-personal-space`).
+**Decided**
+- The overview opens as the page that it is (`Shell::settled`), so there is one editor and one step for "Back", whichever way someone came. The screen `Space` only shows without a page: there is no overview, this person can't see it, or the copy doesn't have it yet. When it comes, it takes the place of that screen.
+- Archived spaces only show under "Archived", also when they have a star.
+- A space that loses its star under "Starred" stays there until someone chooses something else or comes back, so nothing moves under the pointer.
+- The number behind a category is how many spaces it would show with the other filters on. While Jirst still gets categories, the menu says so.
+- "Your personal space" goes by the key: `~` and the account id without its signs (measured).
+- The start of a post is read when its row is in view. The rows are equally high, so nothing moves when it comes. It leaves out macros, and has the words before the excerpt too, as a blog in Confluence.
+- A blog that isn't open only hears what is gone. When it opens again, each text that shows is read again, and the old one stays until then. A text that can't be read says so, and is tried again after the next news. It doesn't take the other posts along.
+- A post whose new title or text waits to be sent shows both, also without a connection.
+- A star that Confluence refuses goes back everywhere at once.
+- A post without a date is last, under "No date". A month is that of this computer.
+- Alt and Ctrl with a click or Enter put a post, or the overview of a space, in the side panel, as everywhere.
+- `/spaces/KEY/blog` opens here too, and so does the address of a space without an overview.
 
-Tests: `three_hundred_spaces`, `archived_only_when_asked`, `no_overview` (a space without a home page), `long_blog` (3,000 posts), `keyboard`.
+**Help** (`navigate-spaces`, `organize-your-space`, `use-labels-to-categorize-spaces`, `use-spaces-to-organize-your-work`, `what-is-a-space`, `customize-your-personal-space`, `set-up-your-space-homepage`). Read on 2026-12-27 as close paraphrases, not word by word.
+
+| In Confluence | Here |
+|---|---|
+| The space directory: every space you can see, "Filter by title", categories | Built |
+| Several categories on a space, and it shows under each | Built. A category without spaces isn't in the menu |
+| The star next to the name, in the directory and in the sidebar | Built |
+| The menu "Spaces" with recent and starred spaces, six spaces on "For you" | C21 |
+| The overview is the first page, and you edit it like others | Built |
+| The blog by date, newest first, older ones by scrolling | Built, with months and a way to jump |
+| "+" next to "Blog" for a new post | C29 |
+| Your personal space, from the menu of your profile | In the palette and under "Personal spaces". Making one is for C44 |
+| Description, categories, home page, name, archiving and deleting, in the space settings | C44, with the edits of C52 |
+| Header picture of the overview | C34 |
+| What shows in the sidebar of a space, for everyone | Left out: no API |
+| Shortcuts of a space | C21, your own |
+| Reordering what is below the overview | C35 |
+| Macros on an overview, and the list of spaces as a macro | C19, C20, C24 and C50 |
+| Watching a space, and who watches it | C34 |
+| Templates and blueprints | C43 |
+| Permissions and restrictions | C34 and C44 |
+| Export of a page or a space | C46 |
+| The picture that someone chose for a space | Left out for now: a team space has its first letter. The address of the picture is in `GET /spaces?include-icon=true`, and it is a file of a page that has no other use, so it needs the downloads of C23 |
+
+| Test | Asserts |
+|---|---|
+| `three_hundred_spaces` | only what is in view is drawn, the filter, and the way back from nothing |
+| `refused_star` | the list and the screen of a space take the star back |
+| `click_on_a_space_that_went` | nothing happens |
+| `cursor_stays_in_view` | after "Show as list", and after Tab to a list that the pointer moved |
+| `still_copying_or_gone`, `copy_that_opens_again` | each says what it is, and "Try again" opens the overview |
+| `archived_only_when_asked` | each of the five choices, with an archived space that has a star |
+| `categories` | counts, unknown ones, a chip that filters, and the last space that leaves a category |
+| `star_in_the_list` | shows at once, is saved, stays in its place |
+| `keyboard` | arrows over cards and rows, the menu, Enter, and the list after a restart |
+| `narrow` | 720 pixels |
+| `overview_is_its_page` | one step for "Back", star and menu above the overview and not above another page |
+| `no_overview` | none, one that is hidden, and one that comes |
+| `long_blog` | 3,000 posts: what is drawn, the texts, and a new post that moves nothing |
+| `posts_that_come_and_go` | the empty blog, drafts, a text that comes later, a post that goes while another screen is open |
+| `addresses` | overview, blog, and a space without an overview |
+| `newest_post_first`, `start_of_a_text` | in the core, with what waits to be sent |
 
 ### Task 8: Pictures and files in a page (C23)
 

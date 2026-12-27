@@ -72,6 +72,7 @@ pub(crate) fn read(link: &Url) -> SiteLink {
         ["spaces", _, "embed", id, ..] => content(as_id(id), Some(Kind::Link)),
         ["spaces", "viewspace.action"] => query("key").and_then(|key| space(&key)),
         ["spaces", key] | ["spaces", key, "overview"] | ["display", key] => space(key),
+        ["spaces", key, "blog"] => is_key(key).then(|| SiteLink::WikiBlog { key: key.into() }),
         ["pages", "viewpage.action"] => {
             match (query("pageId"), query("spaceKey"), query("title")) {
                 (Some(id), ..) => content(as_id(&id), None),
@@ -596,6 +597,7 @@ mod tests {
             ("/spaces/HR", space("HR")),
             ("/spaces/HR/overview", space("HR")),
             ("/spaces/%7E702/overview", space("~702")),
+            ("/spaces/HR/blog", SiteLink::WikiBlog { key: "HR".into() }),
             ("/spaces/HR/blog/2026/12/27", SiteLink::Other),
             ("/spaces/HR/blog/2026/13/27/123", SiteLink::Other),
             ("/spaces/HR/calendars", SiteLink::Other),

@@ -116,6 +116,15 @@ pub(in crate::wiki) fn without_macros(node: &Value) -> Value {
     doc
 }
 
+/// The top of a text as words on one line, for a list.
+pub(crate) fn start_of(doc: &Value) -> String {
+    let doc = top(without_macros(doc));
+    let blocks = adf::content(&doc).iter().map(adf::plain);
+    let words = blocks.collect::<Vec<_>>().join(" ");
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(TOP).collect()
+}
+
 fn top(mut doc: Value) -> Value {
     let mut letters = 0;
     if let Some(content) = doc["content"].as_array_mut() {

@@ -46,7 +46,7 @@ use super::{
     links::{How, Link, with_shell},
     page::Where,
     screens::WikiScreen,
-    tree_view::space_url,
+    space,
 };
 use crate::{
     for_you::WIDEST,
@@ -685,7 +685,7 @@ impl HomePage {
                 let key = space.key.clone();
                 let open =
                     move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                        if let Some(url) = space_url(&shell.session().credentials.site, &key) {
+                        if let Some(url) = space::address(&shell.session().credentials.site, &key) {
                             let link = Link::new(url.into(), false);
                             shell.link_beside(link, Beside::Menu(at), window, cx);
                         }
@@ -780,7 +780,7 @@ impl HomePage {
                 cx.defer(move |cx| {
                     let _ = shell.update(cx, |shell, cx| match saved {
                         Ok(()) => {
-                            shell.send_wiki_edits();
+                            shell.send_wiki_edits(cx);
                             if is_space {
                                 // It has the star of the open space.
                                 shell.tell_tree(&WikiEvent::Spaces, cx);
@@ -1056,7 +1056,7 @@ impl Render for HomePage {
 impl Shell {
     pub(crate) fn tell_home(&self, event: &WikiEvent, cx: &mut Context<Self>) {
         let open = self.home_page();
-        for page in self.screens.home_pages() {
+        for page in self.screens.all::<HomePage>() {
             let is_shown = open.as_ref() == Some(&page);
             page.update(cx, |page, cx| page.hear(event, is_shown, cx));
         }

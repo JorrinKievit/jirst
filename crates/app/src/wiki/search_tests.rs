@@ -219,8 +219,7 @@ fn in_the_palette(cx: &mut TestAppContext) {
             shell.screens.here.clone().unwrap().screen
         })
     };
-    let space = "7".to_string();
-    assert_eq!(here(&mut app), Screen::Wiki(WikiScreen::Space { space }));
+    assert_eq!(here(&mut app), super::tests::page("1"), "its overview");
     app.click("space-menu");
     crate::board::tests::click_in_menu(&mut app, "Labels");
     settle(&mut app);

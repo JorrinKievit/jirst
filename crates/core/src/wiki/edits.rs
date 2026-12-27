@@ -115,7 +115,7 @@ const STEPS: &[(&str, &dyn Step)] = &[
 ];
 
 pub(super) const PUBLISH: &str = "publish";
-const RENAME: &str = "rename";
+pub(super) const RENAME: &str = "rename";
 /// Of a page that Confluence doesn't have. It goes before everything else about that page.
 pub(super) const CREATE: &str = "create";
 const FILE: &str = "file";

@@ -1143,3 +1143,90 @@ fn real_id_takes_over() {
     it.store.copy_again().unwrap();
     assert_eq!(it.store.real_id(was).unwrap(), 9);
 }
+
+fn post(id: u64, minutes: i64) -> Content {
+    Content {
+        kind: Kind::Blog,
+        made: Some(at(minutes)),
+        ..page(id, &format!("Post {id}"))
+    }
+}
+
+#[test]
+fn newest_post_first() {
+    let mut store = copy().store;
+    let with = |id, status| Content {
+        status,
+        ..post(id, 9)
+    };
+    let all = [
+        post(1, 5),
+        post(2, 7),
+        Content {
+            made: None,
+            made_by: None,
+            ..post(3, 0)
+        },
+        page(4, "A page"),
+        with(5, Life::Draft),
+        with(6, Life::Archived),
+        with(7, Life::Trashed),
+        Content {
+            space: 8,
+            ..post(8, 1)
+        },
+        post(9, 6),
+        post(10, 6),
+    ];
+    store.put_content(&all).unwrap();
+    store.put_people(&[("kim".into(), "Kim".into())]).unwrap();
+    let ids = |store: &Store| -> Vec<u64> {
+        let all = store.posts(7).unwrap();
+        all.iter().map(|it| it.id).collect()
+    };
+    assert_eq!(ids(&store), [2, 10, 9, 1, 3]);
+    let all = store.posts(7).unwrap();
+    assert_eq!(all[0].name.as_deref(), Some("Kim"));
+    assert_eq!((&all[4].by, all[4].made), (&None, None));
+
+    // What waits to be sent already shows.
+    add_edit(&store, 2, "trash", "waiting");
+    add_edit(&store, 7, "restore", "waiting");
+    assert_eq!(ids(&store), [7, 10, 9, 1, 3]);
+    let text = text("Post 9", "", version(1, 0));
+    store.put_text(9, &text).unwrap();
+    store.rename(9, "Better", Utc::now()).unwrap().unwrap();
+    assert_eq!(store.posts(7).unwrap()[2].title, "Better");
+    // Also without its text, or with one that can't be read.
+    store.rename(10, "Bare", Utc::now()).unwrap().unwrap();
+    let sql = "UPDATE text SET doc = x'00'";
+    store.db.execute_batch(sql).unwrap();
+    let titles: Vec<_> = store
+        .posts(7)
+        .unwrap()
+        .into_iter()
+        .map(|it| it.title)
+        .collect();
+    assert_eq!(titles.len(), 5);
+    assert_eq!(titles[1..3], ["Bare", "Better"]);
+}
+
+#[test]
+fn start_of_a_text() {
+    let mut store = copy().store;
+    store.put_content(&[post(1, 5), post(2, 5)]).unwrap();
+    let words =
+        |text: &str| json!({"type": "paragraph", "content": [{"type": "text", "text": text}]});
+    let doc = json!({"type": "doc", "version": 1, "content": [
+        {"type": "extension", "attrs": {"extensionKey": "toc", "text": "Contents"}},
+        words("We  have\na new"), words("office."), words(&"long ".repeat(200))]});
+    let text = Text {
+        doc,
+        ..text("Post 1", "", version(1, 0))
+    };
+    store.put_text(1, &text).unwrap();
+    let start = store.start_of(1).unwrap().unwrap();
+    assert!(start.starts_with("We have a new office. long"), "{start}");
+    assert_eq!(start.chars().count(), 300);
+    assert_eq!(store.start_of(2).unwrap(), None);
+}

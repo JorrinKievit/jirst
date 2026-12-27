@@ -737,7 +737,7 @@ impl Shell {
             let _ = store.empty_trash(Utc::now());
         }
         let (spot, was_in_confluence) = shell.first_spot();
-        shell.screens.here = spot;
+        shell.screens.here = spot.map(|it| shell.settled(it));
         shell.rows = shell.make_rows();
         if was_in_confluence {
             shell.forget_confluence(cx);

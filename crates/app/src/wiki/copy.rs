@@ -248,6 +248,8 @@ impl Shell {
             tidy_files(&self.wiki.copy, self.session(), gone, cx);
         }
         self.tell_home(&event, cx);
+        self.tell_lists(&event, cx);
+        self.overview_came(cx);
         match event {
             WikiEvent::Problem(why) => {
                 self.wiki.problem = why.map(Into::into);

@@ -983,8 +983,10 @@ impl Palette {
             let lines = ids.filter_map(|id| self.item_line(id, None, 0, cx));
             return lines.take(max).collect();
         }
-        if let SiteLink::Content { .. } | SiteLink::ByTitle { .. } | SiteLink::WikiSpace { .. } =
-            permalink::read(text.trim(), &self.site)
+        if let SiteLink::Content { .. }
+        | SiteLink::ByTitle { .. }
+        | SiteLink::WikiSpace { .. }
+        | SiteLink::WikiBlog { .. } = permalink::read(text.trim(), &self.site)
         {
             let row = Row::Link(text.trim().into());
             return vec![plain(row, "Open this link", Some(IconName::ArrowRight), 0)];

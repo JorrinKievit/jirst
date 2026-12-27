@@ -22,6 +22,7 @@ use std::{cell::OnceCell, collections::HashSet};
 
 use serde_json::Value;
 
+pub(crate) use self::preview::start_of;
 use self::site::Site;
 pub use self::{
     chart::{Chart, LegendAt, Series, Shape, Side, written},

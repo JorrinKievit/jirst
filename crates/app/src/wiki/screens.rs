@@ -16,10 +16,13 @@ use crate::{
     shell::Shell,
     ui::web_link,
     wiki::{
+        blog::BlogView,
         home::{HomePage, Which},
         labels::Labels,
         page::{PageView, Where},
         search::SearchPage,
+        space::SpaceView,
+        spaces::SpacesView,
     },
 };
 
@@ -174,6 +177,16 @@ pub fn make(
         && let Ok(id) = id.parse()
     {
         return PageView::new(id, Where::Main, shell, cx).into();
+    }
+    match screen {
+        WikiScreen::Spaces => return SpacesView::new(shell, window, cx).into(),
+        WikiScreen::Space { space } if let Ok(id) = space.parse() => {
+            return SpaceView::new(id, shell, cx).into();
+        }
+        WikiScreen::Blog { space } if let Ok(id) = space.parse() => {
+            return BlogView::new(id, shell, window, cx).into();
+        }
+        _ => {}
     }
     let site = &shell.session().credentials.site;
     let (link, address) = match screen.address() {

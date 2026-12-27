@@ -267,7 +267,7 @@ pub(super) fn wake_moves(change: &Transaction) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn is_going(edit: &WikiEdit) -> bool {
+pub(super) fn is_going(edit: &WikiEdit) -> bool {
     matches!(edit.state, WikiState::Waiting | WikiState::Sending)
 }
 

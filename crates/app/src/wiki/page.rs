@@ -503,6 +503,16 @@ impl PageView {
         content.map_or("Page", |it| look_of(it.kind, it.live).1)
     }
 
+    /// It is the first page of its space.
+    pub fn is_overview(&self) -> bool {
+        let space = self.about.as_ref().and_then(|it| it.space.as_ref());
+        space.is_some_and(|it| it.home == Some(self.id)) && self.place == Where::Main
+    }
+
+    pub(super) fn site(&self) -> &SiteUrl {
+        &self.site
+    }
+
     pub fn focus(&self, cx: &App) -> FocusHandle {
         if let Some(editor) = &self.editor {
             return editor.read(cx).focus(cx);
