@@ -13,7 +13,7 @@ use jirst_core::adf::{Block, Column, Look, Width};
 use super::{Draw, gap};
 
 /// A line of text that reads well, as wide as in Confluence.
-const TEXT: Pixels = px(760.);
+pub const TEXT: Pixels = px(760.);
 /// What Confluence calls "wide" and "full width".
 const WIDE: Pixels = px(1011.);
 const FULL: Pixels = px(1800.);

@@ -221,10 +221,12 @@ fn is_resolved(thread: &Thread) -> bool {
 }
 
 impl PageView {
-    /// Only pages and blog posts have them.
+    /// Only pages and blog posts have them. They are about the page as it is now, so not beside its
+    /// editor or its old versions.
     pub fn can_have_comments(&self) -> bool {
         let content = self.about.as_ref().map(|it| &it.content);
-        content.is_some_and(|it| has_text(it.kind)) && self.editor.is_none()
+        let is_read = self.editor.is_none() && self.history.is_none();
+        content.is_some_and(|it| has_text(it.kind)) && is_read
     }
 
     /// Whether the thread stands beside its words.

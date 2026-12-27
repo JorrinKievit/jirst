@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::{address, pages, part, people, text_in, version_in};
 use crate::{
     api::{ApiError, Client},
-    wiki::{Kind, Version},
+    wiki::{Kind, Text, Version},
 };
 
 /// How many lists of 250 are read. A live doc makes a version with every save.
@@ -35,6 +36,43 @@ pub struct Versions {
     pub contributors: Vec<(String, usize)>,
     /// The names of who made them.
     pub names: HashMap<String, String>,
+}
+
+/// The text of a version, whatever its number is by now. `None` when someone deleted it.
+pub fn text(
+    client: &Client,
+    kind: Kind,
+    id: u64,
+    version: Version,
+) -> Result<Option<Text>, ApiError> {
+    pages::text_at(client, kind, id, version)
+}
+
+/// The versions since this moment with their texts, the newest first and at most 200.
+pub fn since(
+    client: &Client,
+    kind: Kind,
+    id: u64,
+    from: DateTime<Utc>,
+) -> Result<Vec<(Published, Text)>, ApiError> {
+    let path = format!("{}/versions", pages::place(kind, id)?);
+    let query = [("limit", "50"), ("body-format", "atlas_doc_format")];
+    let mut next = Some(address(&path, &query));
+    let mut all = Vec::new();
+    for _ in 0..MOST_PARTS {
+        let Some(at) = next.take() else { break };
+        let part = part(client, &at)?;
+        for it in &part.items {
+            let found = read(it).zip(pages::text_in_version(it));
+            // One that can't be read leaves a gap, and nobody may be named for what is in that.
+            let Some((made, text)) = found.filter(|it| it.0.version.at >= from) else {
+                return Ok(all);
+            };
+            all.push((made, text));
+        }
+        next = part.next;
+    }
+    Ok(all)
 }
 
 /// Who made versions and how many, the most first.

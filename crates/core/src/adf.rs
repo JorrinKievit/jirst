@@ -266,6 +266,24 @@ pub struct Marks {
     /// The ids of the comments on these words. In the page they are Confluence's
     /// `inlineMarkerRef`.
     pub comments: Vec<String>,
+    /// In a comparison of two texts, see [`crate::wiki::compare::marked`]. No site has it.
+    pub change: Option<Changed>,
+}
+
+/// What happened to some words between two texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changed {
+    Added,
+    Removed,
+}
+
+impl Changed {
+    /// The mark that says it, only in a text that is shown.
+    pub(crate) const MARK: &str = "jirst.change";
+
+    pub(crate) fn mark(self) -> Value {
+        json!({"type": Changed::MARK, "attrs": {"added": self == Changed::Added}})
+    }
 }
 
 /// What Confluence makes of one percent of the width of a text.
@@ -701,6 +719,8 @@ pub(crate) fn marks_of(list: &[Value]) -> Marks {
             "backgroundColor" => marks.background = string(&attrs["color"]),
             "link" => marks.link = string(&attrs["href"]),
             "annotation" => marks.comments.extend(string(&attrs["id"])),
+            Changed::MARK if attrs["added"] == true => marks.change = Some(Changed::Added),
+            Changed::MARK => marks.change = Some(Changed::Removed),
             _ => {}
         }
     }
@@ -714,11 +734,11 @@ fn date(attrs: &Map<String, Value>) -> Option<NaiveDate> {
     Some(DateTime::from_timestamp_millis(millis)?.date_naive())
 }
 
-pub(crate) fn kind(node: &Value) -> &str {
+pub fn kind(node: &Value) -> &str {
     node["type"].as_str().unwrap_or_default()
 }
 
-pub(crate) fn content(node: &Value) -> &[Value] {
+pub fn content(node: &Value) -> &[Value] {
     node["content"].as_array().map_or(&[], Vec::as_slice)
 }
 

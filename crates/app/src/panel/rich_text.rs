@@ -7,7 +7,7 @@
 mod code;
 mod copying;
 mod headings;
-mod layouts;
+pub mod layouts;
 mod letters;
 mod macros;
 mod reader;

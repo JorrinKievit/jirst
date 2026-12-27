@@ -31,6 +31,7 @@ mod title_extras;
 mod trash;
 #[cfg(test)]
 mod tree_tests;
+mod versions;
 mod watch;
 
 use std::{fmt, time::Duration};
@@ -97,6 +98,8 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (PURGE, &trash::Purge),
     (THROW, &trash::Throw),
     (ARCHIVE, &archive::Archive),
+    (RESTORE_VERSION, &versions::RestoreVersion),
+    (DELETE_VERSION, &versions::DeleteVersion),
     (MAKE, &folders::Make),
     (ADD_ENTRIES, &Add),
     (CHANGE_ENTRIES, &Change),
@@ -159,6 +162,8 @@ const PURGE: &str = "purge";
 /// Of a page that nobody published.
 const THROW: &str = "throw away";
 pub(super) const ARCHIVE: &str = "archive";
+pub const RESTORE_VERSION: &str = "restore version";
+pub const DELETE_VERSION: &str = "delete version";
 /// Of a folder or smart link. Like [`CREATE`], it goes before everything else about it.
 pub(super) const MAKE: &str = "make";
 
@@ -392,6 +397,12 @@ pub enum Why {
     CommentGone,
     /// Someone answered the comment that this person deletes.
     HasReplies,
+    /// The version of a page that this restores.
+    VersionGone,
+    /// Someone else published the page after this person looked at it. "Try again" goes over that.
+    NewerVersion,
+    /// It became the last one, because the others are gone. Confluence keeps that.
+    CurrentVersion,
     /// In Confluence's words. Show them, but keep them out of logs.
     Said(String),
 }
@@ -449,12 +460,19 @@ impl fmt::Display for Why {
             Why::WordsGone => "The words that this comment is about aren't on the page any more",
             Why::CommentGone => "This comment is gone, or you can't see it any more",
             Why::HasReplies => "Someone answered this comment, so it wasn't deleted",
+            Why::VersionGone => "Someone deleted this version",
+            Why::NewerVersion => {
+                "Someone published this page after you looked at it. Trying again puts the old \
+                 version over theirs"
+            }
+            Why::CurrentVersion => CURRENT_VERSION,
             Why::Said(words) if words.is_empty() => "Confluence refused this",
             Why::Said(words) => words,
         })
     }
 }
 
+const CURRENT_VERSION: &str = "This is the version that everyone reads now, and that one stays";
 const LAST_ADMINISTRATOR: &str = "Nobody could set up this space any more after this";
 
 /// What a page says after something was published. It stays until someone read it.
@@ -587,6 +605,8 @@ pub enum NotNow {
     FileTaken,
     #[error("Jirst doesn't know yet what you may do in this space. Try again in a moment")]
     NotKnown,
+    #[error("{CURRENT_VERSION}")]
+    CurrentVersion,
 }
 
 impl Store {
@@ -710,6 +730,12 @@ impl Store {
                 rows::set_state(&change, id, &WikiState::Waiting)?;
             }
             if edit.step == CHANGE_ENTRIES && take_theirs(&mut edit.data) {
+                rows::set_data(&change, id, &edit.data)?;
+            }
+            if edit.state == WikiState::Refused(Why::NewerVersion)
+                && let Some(data) = edit.data.as_object_mut()
+            {
+                data.remove("seen");
                 rows::set_data(&change, id, &edit.data)?;
             }
             if edit.state == WikiState::Refused(Why::FileGone)

@@ -95,7 +95,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel and the work item panel are the same place with one width, so it is remembered as one.
 - A link in the side panel goes on in it, with its own "Back". Alt+Left goes back there while the keyboard is in it.
 - A comment puts its mark in the text without a new version. That comes in at once, also while someone reads, because no words move.
-- A link to an older version goes to the browser until C33, and so does an old address with a title that the copy doesn't have. `/overview` opens the home page.
+- A link to an older version opens it in the history (C33). An old address with a title that the copy doesn't have goes to the browser. `/overview` opens the home page.
 - A page counts as visited when it is on the screen for half a second, each time.
 - The palette is about the page that someone reads: the one at the side when the keyboard is there or when it covers the other.
 - Only the pages on the screen follow the news of sync. The others read the copy when they come back, but one that is gone loses its text at once.
@@ -115,7 +115,8 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Commenting and editing in the side panel | Built, with C31 for comments |
 | Read time, views, classification | Built in task 10 |
 | Likes | Built in C31. Other reactions are for the browser (F290) |
-| Star, watch, copy, move, history, presenting | C34, C35, C33 and C47 |
+| History | Built with C33 |
+| Star, watch, copy, move, presenting | C34, C35 and C47 |
 | Who else is reading, names at the pointer | Left out, no API |
 
 | Test | Asserts |

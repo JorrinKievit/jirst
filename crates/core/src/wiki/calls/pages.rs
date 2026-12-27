@@ -176,19 +176,22 @@ pub(crate) fn old_texts(client: &Client, kind: Kind, id: u64) -> Result<Vec<Text
     for _ in 0..MOST_LISTS {
         let Some(at) = next else { break };
         let list = part(client, &at)?;
-        found.extend(list.items.iter().filter_map(|it| {
-            // By the name of its kind.
-            let of = [&it["page"], &it["blogpost"]];
-            let of = of.into_iter().find(|it| it.is_object())?;
-            Some(Text {
-                title: text_in(&of["title"]).unwrap_or_default(),
-                doc: doc_in(of)?,
-                version: version_in(it),
-            })
-        }));
+        found.extend(list.items.iter().filter_map(text_in_version));
         next = list.next;
     }
     Ok(found)
+}
+
+/// The text of one of a list of versions.
+pub(super) fn text_in_version(it: &Value) -> Option<Text> {
+    // By the name of its kind.
+    let of = [&it["page"], &it["blogpost"]];
+    let of = of.into_iter().find(|it| it.is_object())?;
+    Some(Text {
+        title: text_in(&of["title"]).unwrap_or_default(),
+        doc: doc_in(of)?,
+        version: version_in(it),
+    })
 }
 
 fn versions(kind: Kind, id: u64, more: &[(&str, &str)]) -> Result<String, ApiError> {

@@ -20,7 +20,7 @@ use crate::{
         blog::BlogView,
         home::{HomePage, Which},
         labels::Labels,
-        page::{PageView, Where},
+        page::{Goal, PageView, Where},
         page_files::FilesPage,
         search::SearchPage,
         space::SpaceView,
@@ -190,13 +190,15 @@ pub fn make(
     if let Some(which) = start {
         return HomePage::new(which, shell, window, cx).into();
     }
-    // An older version is for the block that compares them.
-    if let WikiScreen::Content {
-        id, version: None, ..
-    } = screen
+    if let WikiScreen::Content { id, version, .. } = screen
         && let Ok(id) = id.parse()
     {
-        return PageView::new(id, Where::Main, shell, cx).into();
+        let page = PageView::new(id, Where::Main, shell, cx);
+        if let Some(version) = version {
+            let goal = Some(Goal::Version(*version));
+            page.update(cx, |page, cx| page.start_at(goal, cx));
+        }
+        return page.into();
     }
     match screen {
         WikiScreen::Spaces => return SpacesView::new(shell, window, cx).into(),

@@ -6,16 +6,16 @@
 
 use std::{
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, Role,
-    SharedString, Subscription, Task, WeakEntity, Window, actions,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, Pixels,
+    Render, Role, SharedString, Subscription, Task, WeakEntity, Window, actions,
     assets::IconName,
-    base::{TestSupportExt, actions::Cancel},
+    base::TestSupportExt,
     component::{WindowExt, v_flex},
     div,
     prelude::*,
@@ -38,6 +38,7 @@ use serde_json::Value;
 
 use super::{
     ask,
+    comparison::{Comparison, Named},
     copy::{StoreLate, WikiCopy},
     edit_bar,
     keys::Keys,
@@ -145,8 +146,8 @@ pub enum Shows {
     Editor,
     /// The page as readers will see it.
     Preview(Entity<Reader>),
-    /// What someone else published.
-    Published(Entity<Reader>),
+    /// What this person changed, or what someone else did.
+    Changes(Entity<Comparison>),
 }
 
 /// Someone else published the page.
@@ -225,8 +226,10 @@ pub struct EditPage {
     /// Something of someone else came in the text since the last time this person looked at the line.
     pub came_in: bool,
     pub news: Option<News>,
-    /// The number of the version that this person knows about.
-    seen: Option<u64>,
+    /// The version that this person knows about. Its number can go down, so by its moment.
+    seen: Option<DateTime<Utc>>,
+    /// What was published when this person last knew all of it, for what someone else changed.
+    base: Option<Arc<Text>>,
     pub lost: Option<LostComments>,
     /// About the title.
     pub problem: Option<&'static str>,
@@ -322,7 +325,8 @@ impl EditPage {
             has_draft: opened.draft.is_some(),
             came_in: false,
             news: None,
-            seen: version.map(|it| it.number),
+            seen: version.map(|it| it.at),
+            base: published(&page.copy, page.id),
             lost: None,
             problem: None,
             is_gone: false,
@@ -339,8 +343,22 @@ impl EditPage {
     pub fn focus(&self, cx: &App) -> FocusHandle {
         match &self.shows {
             Shows::Editor => self.text.focus_handle(cx),
-            Shows::Preview(reader) | Shows::Published(reader) => reader.focus_handle(cx),
+            Shows::Preview(reader) => reader.focus_handle(cx),
+            Shows::Changes(it) => it.focus_handle(cx),
         }
+    }
+
+    pub fn comparison(&self) -> Option<Entity<Comparison>> {
+        match &self.shows {
+            Shows::Changes(it) => Some(it.clone()),
+            _ => None,
+        }
+    }
+
+    /// This person knows what is published now.
+    pub fn knows_all(&mut self) {
+        (self.news, self.came_in) = (None, false);
+        self.base = published(&self.copy, self.id);
     }
 
     pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
@@ -427,8 +445,7 @@ impl EditPage {
         })
     }
 
-    /// Waits for that, and goes on with it, or says that it didn't happen. Sync hears that it can have something to send, also when
-    /// the page is gone from the screen by then.
+    /// Waits for that, and goes on with it, or says that it didn't happen.
     fn then<T: 'static>(
         &mut self,
         writing: Task<Answer<T>>,
@@ -436,23 +453,34 @@ impl EditPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.and_give(writing, act, window, cx).detach();
+    }
+
+    /// The same, with what `act` makes of it. Sync hears that it can have something to send, also
+    /// when the page is gone from the screen by then.
+    fn and_give<T: 'static, R: 'static>(
+        &mut self,
+        writing: Task<Answer<T>>,
+        act: impl FnOnce(&mut Self, (u64, T), &mut Window, &mut Context<Self>) -> R + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<R>> {
         self.is_busy = true;
         cx.notify();
         let shell = self.shell.clone();
         cx.spawn_in(window, async move |this, cx| {
             let answer = writing.await;
             let _ = shell.update(cx, |shell, cx| shell.send_wiki_edits(cx));
-            let _ = this.update_in(cx, |this, window, cx| {
+            let given = this.update_in(cx, |this, window, cx| {
                 this.is_busy = false;
                 if !matches!(answer.done, Some(Ok(_))) {
                     this.say(NOT_NOW, cx);
                 }
-                if let Some(done) = this.answered(answer, cx) {
-                    act(this, done, window, cx);
-                }
+                let done = this.answered(answer, cx)?;
+                Some(act(this, done, window, cx))
             });
+            given.ok().flatten()
         })
-        .detach();
     }
 
     fn letters(&self, cx: &App) -> Letters {
@@ -629,10 +657,14 @@ impl EditPage {
         self.is_gone &= page.about.is_none();
         if let Some(about) = &page.about
             && let Some(version) = about.content.version
-            && self.seen.is_none_or(|seen| seen < version.number)
+            && self.seen.is_none_or(|seen| seen < version.at)
         {
-            self.seen = Some(version.number);
-            if about.content.changed_by.as_ref() != Some(&page.me) {
+            self.seen = Some(version.at);
+            let is_me = about.content.changed_by.as_ref() == Some(&page.me);
+            if is_me && self.news.is_none() && !self.is_conflict {
+                self.base = published(&self.copy, self.id);
+            }
+            if !is_me {
                 let who = about.changed_by.clone();
                 self.news = Some(News {
                     who: who.unwrap_or("Someone".into()),
@@ -649,16 +681,6 @@ impl EditPage {
         cx.notify();
     }
 
-    /// What is wrong with the title, for who wants to publish.
-    fn problem_of_title(&self, cx: &App) -> Option<&'static str> {
-        let title = self.title.read(cx).line().trim();
-        match title.chars().count() {
-            0 => Some("Give this page a title first"),
-            count if count > LONGEST_TITLE => Some("A title has at most 255 characters"),
-            _ => None,
-        }
-    }
-
     fn set_problem(&mut self, problem: Option<&'static str>, cx: &mut Context<Self>) {
         if self.problem != problem {
             self.problem = problem;
@@ -672,7 +694,8 @@ impl EditPage {
         if self.is_busy || self.is_done {
             return false;
         }
-        self.set_problem(self.problem_of_title(cx), cx);
+        let problem = problem_of_title(self.title.read(cx).line().trim());
+        self.set_problem(problem, cx);
         if self.problem.is_some() {
             self.show_editor(window, cx);
             // The title can be scrolled away.
@@ -848,33 +871,54 @@ impl EditPage {
         };
         let (page, this) = (self.page.clone(), cx.weak_entity());
         let act = move |answered: Merge, window: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| this.solve_with(answered, window, cx));
+            this.update(cx, |this, cx| this.solve_with(answered, window, cx))
+                .unwrap_or_else(|_| Task::ready(ask::Answer::Failed))
         };
         window.defer(cx, move |window, cx| {
-            ask::conflict(&page, question, act, window, cx)
+            ask::conflict(&page, question, "Use this", act, window, cx)
         });
     }
 
-    fn solve_with(&mut self, answered: Merge, window: &mut Window, cx: &mut Context<Self>) {
-        let now = Utc::now();
+    fn solve_with(
+        &mut self,
+        answered: Merge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<ask::Answer> {
+        if self.is_busy || self.is_done {
+            return Task::ready(ask::Answer::Failed);
+        }
+        let (id, now) = (self.id, Utc::now());
+        // What the copy did, also when something newer goes to it before this hears of it.
+        let said = Arc::new(OnceLock::new());
+        let says = said.clone();
         let solving = self.write(
             false,
-            move |it, store, text| it.solve(store, text, &answered, now),
+            move |it, store, text| {
+                let (stored, is_solved) = it.solve(store, text, &answered, now)?;
+                let _ = says.set(match is_solved {
+                    true => ask::Answer::Done,
+                    false => ask::Answer::Changed(store.conflict(id)?),
+                });
+                Ok((stored, is_solved))
+            },
             cx,
         );
         let act = |this: &mut Self,
                    (number, (stored, is_solved)): (u64, (Stored, bool)),
-                   window: &mut Window,
+                   _: &mut Window,
                    cx: &mut Context<Self>| {
             this.stored((number, stored), cx);
-            if !is_solved {
-                this.say("Someone changed it again. Look at it once more.", cx);
-                return this.solve(window, cx);
+            if is_solved {
+                this.knows_all();
             }
-            (this.news, this.came_in) = (None, false);
-            this.focus(cx).focus(window, cx);
         };
-        self.then(solving, act, window, cx);
+        let solving = self.and_give(solving, act, window, cx);
+        cx.background_spawn(async move {
+            solving.await;
+            let said = Arc::into_inner(said).and_then(OnceLock::into_inner);
+            said.unwrap_or(ask::Answer::Failed)
+        })
     }
 
     // Looking at it in another way.
@@ -899,14 +943,55 @@ impl EditPage {
         }
     }
 
-    /// What someone else published.
-    pub fn show_news(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.copy.read(|store| store.text(self.id)).ok().flatten();
-        let reader = text.flatten().and_then(|it| self.reader_of(&it.doc, cx));
-        if let Some(reader) = reader {
-            self.shows = Shows::Published(reader);
-            self.focus(cx).focus(window, cx);
-        }
+    /// What this person wrote, in what is published.
+    pub fn show_my_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = published(&self.copy, self.id) else {
+            return self.say("Nothing of this page is published yet", cx);
+        };
+        let mine = Arc::new(self.letters(cx).text());
+        self.show_changes(
+            ("what is published", from),
+            ("your draft", mine),
+            window,
+            cx,
+        );
+    }
+
+    /// What someone else changed since this person last knew what was published.
+    pub fn show_their_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = published(&self.copy, self.id);
+        let (Some(from), Some(to)) = (self.base.clone(), now) else {
+            return self.say("Jirst can't read its copy of this page", cx);
+        };
+        let names = ("what you had", "what is published now");
+        self.show_changes((names.0, from), (names.1, to), window, cx);
+    }
+
+    fn show_changes(
+        &mut self,
+        from: (&'static str, Arc<Text>),
+        to: (&'static str, Arc<Text>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.page.upgrade() else {
+            return;
+        };
+        let sides = [from, to].map(|(name, text)| Named {
+            name: name.into(),
+            text,
+        });
+        // The page can be what asked for this.
+        let this = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let comparing = page.read(cx).comparing();
+            let comparison = comparing(sides, cx);
+            let _ = this.update(cx, |this, cx| {
+                this.shows = Shows::Changes(comparison);
+                this.focus(cx).focus(window, cx);
+                cx.notify();
+            });
+        });
     }
 
     fn reader_of(&self, doc: &Value, cx: &mut Context<Self>) -> Option<Entity<Reader>> {
@@ -954,6 +1039,20 @@ impl EditPage {
         let shell = self.shell.clone();
         cx.defer(move |cx| _ = shell.update(cx, act));
     }
+}
+
+/// What is wrong with a title, for who wants to publish.
+pub fn problem_of_title(title: &str) -> Option<&'static str> {
+    match title.chars().count() {
+        0 => Some("Give this page a title first"),
+        count if count > LONGEST_TITLE => Some("A title has at most 255 characters"),
+        _ => None,
+    }
+}
+
+fn published(copy: &WikiCopy, id: u64) -> Option<Arc<Text>> {
+    let text = copy.read(|store| store.text(id)).ok()??;
+    text.map(Arc::new)
 }
 
 /// Runs this, unless the copy has a newer text of this editor.
@@ -1016,7 +1115,7 @@ pub fn lost_words(store: &Store, page: u64, marks: &[String]) -> Result<SharedSt
 }
 
 /// What to say when someone wants to edit it.
-fn why_not(why: CantEdit) -> &'static str {
+pub fn why_not(why: CantEdit) -> &'static str {
     match why {
         CantEdit::NoText => "This has no text to edit",
         CantEdit::NotHere => "Jirst doesn't have the text of this page yet",
@@ -1089,6 +1188,7 @@ impl PageView {
             Ok(None) => return self.say(why_not(CantEdit::NotHere), cx),
             Err(_) => return self.say("Jirst can't read its copy of this page", cx),
         };
+        self.leave_history(cx);
         let place = self.place_in(&opened.1.text.doc, cx);
         let (reader, room) = (self.reader.read(cx).list().clone(), self.width.get());
         let this = cx.weak_entity();
@@ -1429,6 +1529,14 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<palette::Command> {
             },
         ));
         all.push((
+            "See your changes to this page",
+            IconName::GitCompare,
+            None,
+            |shell, window, cx| {
+                shell.in_editor(EditPage::show_my_changes, window, cx);
+            },
+        ));
+        all.push((
             "Close the editor and keep the draft",
             IconName::X,
             None,
@@ -1461,12 +1569,10 @@ impl Render for EditPage {
         let lines = edit_bar::lines(self, window, cx);
         let body = match &self.shows {
             Shows::Editor => self.text.clone().into_any_element(),
-            Shows::Preview(reader) | Shows::Published(reader) => {
+            Shows::Changes(it) => it.clone().into_any_element(),
+            Shows::Preview(reader) => {
                 let around = self.page.upgrade().map(|it| it.read(cx).around.clone());
-                let title = match &self.shows {
-                    Shows::Preview(_) => Some(self.title.read(cx).line().to_string()),
-                    _ => None,
-                };
+                let title = Some(self.title.read(cx).line().to_string());
                 let text = RichText::page("page-preview", reader, around.unwrap_or_default(), cx);
                 let text = text.above(edit_bar::above_preview(title));
                 text.into_any_element()
@@ -1486,12 +1592,17 @@ impl Render for EditPage {
                     this.publish(How::default(), window, cx);
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &Cancel, window, cx| match this.shows {
-                    Shows::Editor => cx.propagate(),
-                    _ => this.show_editor(window, cx),
-                }),
-            )
+            .when(!matches!(self.shows, Shows::Editor), |it| {
+                it.key_context(shortcuts::HISTORY).on_key_down(cx.listener(
+                    |this, event: &KeyDownEvent, window, cx| {
+                        let key = &event.keystroke;
+                        if key.key == "escape" && !key.modifiers.modified() {
+                            this.show_editor(window, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
             .child(div().flex_1().min_h_0().w_full().child(body))
             .children(lines)
     }

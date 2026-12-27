@@ -706,20 +706,16 @@ fn old_addresses(cx: &mut TestAppContext) {
         ("/spaces/HR/whiteboard/12", 12),
         ("/spaces/HR/overview", 1),
         ("/spaces/HR/pages/3/Links?focusedCommentId=8", 3),
+        ("/spaces/HR/pages/2/Long?pageVersion=1", 2),
     ] {
         follow(&mut app, &format!("{SITE}/wiki{path}"), How::Here);
         assert_eq!(main(&mut app), Some(id), "{path}");
         assert_eq!(url_opened(&mut app), None, "{path}");
     }
     // What Jirst can't tell or show goes to the browser.
-    for path in [
-        "/display/HR/Nothing",
-        "/spaces/HR/pages/2/Long?pageVersion=1",
-    ] {
-        let url = format!("{SITE}/wiki{path}");
-        follow(&mut app, &url, How::Here);
-        assert_eq!(url_opened(&mut app), Some(url));
-    }
+    let url = format!("{SITE}/wiki/display/HR/Nothing");
+    follow(&mut app, &url, How::Here);
+    assert_eq!(url_opened(&mut app), Some(url));
 }
 
 #[gpui_kit::test]

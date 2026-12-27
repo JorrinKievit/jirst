@@ -388,7 +388,8 @@ impl PageView {
     /// Only pages and blog posts have them.
     pub fn can_have_details(&self) -> bool {
         let content = self.about.as_ref().map(|it| &it.content);
-        content.is_some_and(|it| has_text(it.kind)) && self.editor.is_none()
+        let is_page = self.editor.is_none() && self.history.is_none();
+        content.is_some_and(|it| has_text(it.kind)) && is_page
     }
 
     pub fn shows_details(&self) -> bool {
@@ -1309,7 +1310,14 @@ fn published(_: &PageView, details: &Details, cx: &mut Context<PageView>) -> Opt
         })
         .collect();
     let more = more(Which::Versions, all.len(), details, cx);
-    (!all.is_empty()).then(|| list_of("versions", rows, more, false).into_any_element())
+    let open = Button::new("open-history")
+        .small()
+        .icon(IconName::RotateCcwClock)
+        .label("Version history")
+        .on_click(cx.listener(|page, _, window, cx| page.toggle_history(window, cx)));
+    let list = (!all.is_empty()).then(|| list_of("versions", rows, more, false))?;
+    let list = v_flex().gap_2().items_start().child(list.w_full());
+    Some(list.child(open).into_any_element())
 }
 
 /// Then asking again gives the same.

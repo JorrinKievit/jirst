@@ -290,13 +290,18 @@ impl State {
         doc: Value,
         message: &str,
     ) -> bool {
-        let now = self.now;
-        let content = self.content_mut(id);
-        let last = content.last();
+        let last = self.contents[&id].last();
         if last.title == title && last.doc == doc {
             return false;
         }
-        content.versions.push(Version {
+        self.add_same_version(id, who, title, doc, message);
+        true
+    }
+
+    /// Also when nothing is different, as restoring does.
+    fn add_same_version(&mut self, id: u64, who: &str, title: &str, doc: Value, message: &str) {
+        let now = self.now;
+        self.content_mut(id).versions.push(Version {
             at: now,
             by: who.into(),
             message: message.into(),
@@ -304,7 +309,6 @@ impl State {
             doc,
         });
         self.find_tasks(id);
-        true
     }
 
     /// A page as the new API gives it.
@@ -676,33 +680,46 @@ impl State {
             ("POST", []) => {
                 assert_eq!(ask.body["operationKey"], "restore");
                 let how = &ask.body["params"];
-                let Some((_, old)) = at(how["versionNumber"].as_u64()) else {
-                    return ask.not_found();
+                let number = how["versionNumber"].as_u64();
+                let old = at(number).filter(|(at, _)| at + 1 < it.versions.len());
+                let Some((_, old)) = old else {
+                    return no_version(ask, number, "restore", it.versions.len());
                 };
                 let title = match how["restoreTitle"] == true {
                     true => old.title,
                     false => it.title().into(),
                 };
                 let message = how["message"].as_str().unwrap_or_default();
-                self.add_version(id, ask.who(), &title, old.doc, message);
+                self.add_same_version(id, ask.who(), &title, old.doc, message);
                 let it = &self.contents[&id];
                 let answer = json!({"number": it.versions.len(), "message": it.last().message,
                     "minorEdit": false, "when": time(it.last().at)});
                 (200, answer)
             }
             ("DELETE", [number]) => {
-                let Some((at, _)) = at(number.parse().ok()) else {
-                    return ask.not_found();
+                let number = number.parse().ok();
+                let old = at(number).filter(|(at, _)| at + 1 < it.versions.len());
+                let Some((at, _)) = old else {
+                    return no_version(ask, number, "delete", it.versions.len());
                 };
-                if at + 1 == it.versions.len() {
-                    return ask.bad("Cannot delete the current version");
-                }
                 self.content_mut(id).versions.remove(at);
                 (204, Value::Null)
             }
             _ => ask.not_found(),
         }
     }
+}
+
+fn no_version(ask: &Ask, number: Option<u64>, what: &str, current: usize) -> Answer {
+    let why = format!(
+        "Version {} to {what} must be less than the current version {current} and greater than or \
+         equal to 1.",
+        number.unwrap_or_default()
+    );
+    let (status, mut answer) = ask.bad(&why);
+    answer["data"] = json!({"authorized": false, "valid": false, "successful": false,
+        "errors": [{"message": {"translation": why, "args": []}}]});
+    (status, answer)
 }
 
 /// A list that comes along with a page.

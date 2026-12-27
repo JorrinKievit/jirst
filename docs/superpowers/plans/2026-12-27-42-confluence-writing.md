@@ -147,8 +147,8 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - **The draft** is stored one second after typing, at once on leaving, and when the window loses focus. After a crash the page says "You have unpublished changes from 14:20".
 - **Publish** (Ctrl+Enter), "Publish with a comment" (Ctrl+Shift+Enter), "Close" (the draft stays), "Discard changes" (the draft and the editor's layer) with an undo of ten seconds and a question when there is more than a minute of work in it.
 - While the editor itself is in conflict, "Publish" asks to solve that first. It never sends the older draft instead.
-- **Before it is published** the questions of C15 are asked here: the changes that someone has in the browser, with a comparison of the two. **With C33:** "See what changed", and choosing per place when both changed the same.
-- When a new version comes in while you edit: a line "Kim published this 2 minutes ago", with "Show". What can be merged is already in the editor. When we both changed the same place, the line says that, with "Solve", and until then the editor keeps its own text and you can type on.
+- **Before it is published** the questions of C15 are asked here: the changes that someone has in the browser, with a comparison of the two. "See what changed" shows it in the text (C33), and per place someone chooses when both changed the same.
+- When a new version comes in while you edit: a line "Kim published this 2 minutes ago", with "See what changed". What can be merged is already in the editor. When we both changed the same place, the line says that, with "Solve", and until then the editor keeps its own text and you can type on.
 - **The editor is the top layer of C07.** It keeps the text that it last stored or took as its `on`. A change below merges into it at once, with the letters that aren't stored yet, and then it stores. It keeps the cursor on its words, and undo starts again when that changed anything in the text, also a comment mark. A line says so.
 - "Preview" shows the page as readers will see it, with its macros.
 - The editor draws layouts, macros and cards, and shows them with what the reading view has.
@@ -162,7 +162,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - A page has one editor. Opening it in the side panel closes the one on the main screen, which stores first.
 - Closing goes back to the block that was in view. At the top of the page it shows the very top, because the note about the draft is there.
 - "Edit" on the card and in the menu of the tree opens the page first, and its editor when the copy has the text.
-- "Show" opens what the other person published, in the place of the editor. "Solve" and the questions about the browser show both texts for each place, with "Keep yours", "Keep theirs" and "Keep both". C33 can add what changed in words.
+- "Solve" and the questions about the browser show both texts for each place, with "Keep yours", "Keep theirs", "Keep both" and "Edit". Both texts have what changed in them since the text that you both started from.
 - "Discard" always asks for a draft from an earlier time, because Jirst doesn't know how much work is in that.
 - A page that is deleted while someone edits it keeps its editor, with "Copy my text".
 - An open editor says what its publish needs, such as "What you published didn't arrive: …", and has the remarks about it. With several publishes in a row, the first one that needs someone shows, because it keeps the others from going.
@@ -375,7 +375,38 @@ Tests: `same_name`, `restart_while_sending` (not twice), `hundred_files`, `file_
 - The same comparison shows a conflict from C15: per place "Mine", "Theirs", "Both", or edit it. "Publish" is there when each place has an answer.
 - Texts of old versions are kept for the session only.
 
-**Help** (`create-edit-and-publish-a-page`, `use-confluence-for-technical-documentation`). Left out: which agent wrote it, when the API doesn't say so.
+**Decided while building**
+- "Version history" is a button above the page, a command in the palette, and a button below "Versions" in the details. In the side panel there is no room for the button. Drafts that nobody published have no history.
+- The list takes the place of the page and has the text beside it, or one of the two below 680 pixels. "Text" shows a version as a page, and "Changes" compares it with the one before it. "Compare with" on another row, or Shift+Enter, compares those two. The older one always comes first.
+- Everything goes by the moment that a version was made, because numbers move. So when an older one is deleted, the open comparison stays and only its names change. When someone else deletes an old version, Jirst notices it with the next look at the page.
+- Restoring checks three things just before it sends. Did someone else publish after the newest version in the list, when this person pressed "Restore this version"? Then it stops, and "Try again" goes over that. Is the old version gone? Does another page have the old title by now? Confluence doesn't check the title and would give two pages the same one (measured).
+- Restoring a text that is the same as the current one sends nothing. Confluence would make a version of it each time (measured).
+- A draft stays when a version is restored, on top of the restored text.
+- When the lost answer of a restore turns out to have arrived, it counts as done, also when someone published after it.
+- **Between looking up the number and deleting, someone else can delete an older version.** Then the number is that of another version. The API has nothing else to name a version by, so this can't be closed. It takes two people who delete within a fraction of a second.
+- The comparison goes block by block, and by word in a block. A block that moved is removed at the one place and added at the other. Macros are only a box with their name there, because a macro shows what it finds now and not what it showed then.
+- Something other than words, such as the level of a heading or the settings of a macro, is a line below the block that says what changed. It doesn't say from what to what.
+- Three signs besides colour: a plus, minus or pencil in front, a line below or through the words, and the words for a screen reader.
+- Who made a change comes from comparing each version of the last 28 days with the next, at most 200. When a change can also be from before that, nobody is named. It shows on hovering and beside the count while going from change to change.
+- A list has at most the last 1,000 versions, and says so.
+- An own text for a place inside a table cell or a list only takes paragraphs. For a whole row or cell "Edit" isn't offered.
+- The questions stay open until the copy has the answers. When someone published again meanwhile, the new questions come in the same dialog. An own text goes to the question about the same words, and without one it can be copied. "Copy their text" leaves the questions open too.
+
+**Help** (`create-edit-and-publish-a-page`, `use-confluence-for-technical-documentation`). Read as summaries on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| Version history with number, date, who and comment | Built |
+| Opening an older version, and the address of one | Built. A link with a version opens it here |
+| Comparing two versions, with what is added and removed | Built, in one text or next to each other |
+| Large parts without changes are hidden | Built, with "Show 12 unchanged parts" |
+| Arrows from change to change, and who made each | Built, with `N` and `P` |
+| Who changed it on hovering, for 28 days | Built |
+| Restoring, with a comment that can be changed | Built. The history stays whole |
+| Deleting a version, for good and with new numbers | Built. The current one can't go |
+| "View changes" of a draft | Built in the editor, and as the first row of the history |
+| An agent as "[Agent] with [person]" | Left out: the API only gives the account |
+| Restoring from the trash | C35 |
 
 Tests: `restore_while_someone_publishes`, `restore_lost_answer`, `delete_renumbers` (the open comparison follows), `delete_version_lost_answer`, `delete_version_after_renumbering`, `only_a_setting_changed`, `draft_against_published`, `conflict_choices`, `five_hundred_versions`, `spoken` (added, removed), and colour is never the only sign.
 

@@ -206,7 +206,8 @@ pub fn button(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Op
     let all = headings(page, cx);
     // The details and comments take the place of the column.
     let has_column = page.is_wide() && !page.shows_details() && !page.has_comments_beside(cx);
-    if has_column || !is_useful(&all) {
+    // The headings are those of the page, which isn't there while its history is.
+    if has_column || page.history.is_some() || !is_useful(&all) {
         return None;
     }
     let this = cx.weak_entity();

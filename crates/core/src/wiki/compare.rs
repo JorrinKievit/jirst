@@ -1,11 +1,18 @@
 //! What is different between two texts, block by block and word by word.
 
+mod marked;
+mod who;
+
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use similar::DiffTag;
 use unicode_segmentation::UnicodeSegmentation;
 
+pub use self::{
+    marked::{Side, marked, settings, spoken},
+    who::who,
+};
 use super::merge::{
     marks::{deadline, diff},
     tree::{Node, Shape, in_order, norm, pair},
@@ -72,6 +79,27 @@ pub fn compare(from: &Value, to: &Value) -> Vec<Change> {
     )
 }
 
+/// The same for two titles.
+pub fn compare_titles(from: &str, to: &str) -> Change {
+    let line = |title: &str| match title {
+        "" => json!({"type": "paragraph", "content": []}),
+        _ => json!({"type": "paragraph", "content": [{"type": "text", "text": title}]}),
+    };
+    compare_blocks(&line(from), &line(to))
+}
+
+/// The same for two blocks that take each other's place, whatever they are.
+pub fn compare_blocks(from: &Value, to: &Value) -> Change {
+    let norms = (norm(from), norm(to));
+    let nodes = [(from, &norms.0), (to, &norms.1)].map(|(raw, norm)| Node { raw, norm });
+    let mut all = change(nodes[0], nodes[1]);
+    match all.len() {
+        1 => all.remove(0),
+        // They have nothing in common.
+        _ => Change::Added(to.clone()),
+    }
+}
+
 fn list(from: &[Node], to: &[Node], by_place: bool) -> Vec<Change> {
     let pairs = pair(from, to, by_place);
     let stays = in_order(&pairs);
@@ -103,7 +131,7 @@ fn change(from: Node, to: Node) -> Vec<Change> {
         }
         _ => (Vec::new(), Vec::new()),
     };
-    let settings = settings(from, to);
+    let settings = other_settings(from, to);
     if !from.is_like(to) || words.is_empty() && inside.is_empty() && settings.is_empty() {
         return vec![
             Change::Removed(from.raw.clone()),
@@ -120,7 +148,7 @@ fn change(from: Node, to: Node) -> Vec<Change> {
     }]
 }
 
-fn settings(from: Node, to: Node) -> Vec<Setting> {
+fn other_settings(from: Node, to: Node) -> Vec<Setting> {
     let (old, new) = (from.fields(), to.fields());
     let mut names: Vec<_> = old.keys().chain(new.keys()).copied().collect();
     names.sort_unstable();

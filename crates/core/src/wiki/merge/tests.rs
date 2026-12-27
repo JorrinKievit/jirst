@@ -150,6 +150,37 @@ fn same_paragraph() {
     assert!(merged.is_answered());
 }
 
+/// What someone writes themselves can be longer or shorter, and can change again.
+#[test]
+fn a_text_of_my_own() {
+    let base = json!([p("a b c d"), p("between"), p("e f g h")]);
+    let mine = json!([p("a b c d 1"), p("between"), p("e f g h 1")]);
+    let theirs = json!([p("a b c d 2"), p("between"), p("e f g h 2")]);
+    let mut merged = three(base.clone(), mine.clone(), theirs.clone());
+    assert_eq!(merged.both.len(), 2);
+    let value = |all: Value| all.as_array().unwrap().clone();
+    merged.write(0, value(json!([p("x"), p("y"), p("z")])));
+    merged.choose(1, Choice::Theirs);
+    assert_eq!(blocks(&merged), ["x", "y", "z", "between", "e f g h 2"]);
+    merged.write(0, Vec::new());
+    merged.write(1, value(json!([p("own")])));
+    assert_eq!(blocks(&merged), ["between", "own"]);
+    // The same answers on a question that was asked again.
+    let mut again = three(base, mine, theirs);
+    again.answer_as(&merged);
+    assert_eq!(blocks(&again), ["between", "own"]);
+    merged.choose(0, Choice::Mine);
+    assert_eq!(blocks(&merged), ["a b c d 1", "between", "own"]);
+
+    let mut titles = merge(
+        &titled("Old", json!([])),
+        &titled("Mine", json!([])),
+        &titled("Theirs", json!([])),
+    );
+    titles.write(0, vec![json!("Ours")]);
+    assert_eq!(titles.title, "Ours");
+}
+
 /// An answer moves the places of the questions behind it, also when it leaves nothing.
 #[test]
 fn choosing_moves_the_next_question() {

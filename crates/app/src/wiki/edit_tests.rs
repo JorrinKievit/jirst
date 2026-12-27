@@ -343,9 +343,9 @@ fn theirs_comes_in(cx: &mut TestAppContext) {
     assert!(words.contains("Of Sam") && words.contains("More of Sam"));
 
     click_id(&mut app, "show-news");
-    let shows = in_editor(&mut app, |it, _| matches!(it.shows, Shows::Published(_)));
+    let shows = in_editor(&mut app, |it, _| matches!(it.shows, Shows::Changes(_)));
     assert!(shows);
-    click_id(&mut app, "back-to-mine");
+    click_id(&mut app, "preview");
     click_id(&mut app, "close-news");
     assert!(!is_on_screen(&mut app, "news"));
 }
@@ -748,7 +748,8 @@ fn changes_in_the_browser(cx: &mut TestAppContext) {
     click_id(&mut app, "copy-theirs");
     let copied = app.cx.read_from_clipboard().and_then(|it| it.text());
     assert!(copied.unwrap().contains("From the browser"));
-    click_id(&mut app, "publish-state");
+    // That leaves the questions open.
+    assert!(is_on_screen(&mut app, "questions"));
     click_id(&mut app, "use-answers");
     assert!(state(&mut app) == Some(WikiState::Waiting));
     let shown = adf::plain(&layers(&mut app, 4)[0].doc);
@@ -956,8 +957,12 @@ fn typed_while_solving(cx: &mut TestAppContext) {
     stored(&mut app);
     click_id(&mut app, "solve");
     click_id(&mut app, ("keep-theirs", 0_usize));
-    // The keyboard is in the text at once, and the answers are still on their way.
+    // The answers are still on their way.
     app.window(|window, cx| window.click("use-answers", cx));
+    with(&mut app, |shell, window, cx| {
+        let page = shell.open_page().unwrap();
+        page.read(cx).focus(cx).focus(window, cx);
+    });
     app.window(|window, cx| window.input(" typed", cx));
     settle(&mut app);
     stored(&mut app);

@@ -270,7 +270,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F229 | Synced blocks in a page | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/reuse-content-with-synced-blocks/) |
 | F230 | Related pages | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/discover-relevant-content-with-related-pages/) |
 | F231 | Presenter mode | 8 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/present-your-page-with-presenter-mode/) |
-| F232 | Versions: read, compare, restore and delete | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
+| F232 | Versions: read, compare, restore and delete | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
 
 ## Confluence: macros
 

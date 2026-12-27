@@ -137,6 +137,11 @@ pub fn more(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<
             ))
             .separator()
             .item(item(
+                "See your changes",
+                IconName::GitCompare,
+                EditPage::show_my_changes,
+            ))
+            .item(item(
                 "Discard changes",
                 IconName::Trash,
                 EditPage::ask_discard,
@@ -212,23 +217,8 @@ fn all_lines(it: &EditPage, cx: &Context<EditPage>) -> Vec<Line> {
     let mut all = Vec::new();
     match &it.shows {
         Shows::Preview(_) => return Vec::new(),
-        Shows::Published(_) => {
-            let text = match &it.news {
-                Some(news) => format!("This is what {} published", news.who),
-                None => "This is the published page".into(),
-            };
-            return vec![Line {
-                id: "shows-published",
-                text: text.into(),
-                is_warning: false,
-                buttons: vec![button(
-                    "back-to-mine",
-                    "Go on editing",
-                    EditPage::show_editor,
-                    cx,
-                )],
-            }];
-        }
+        // It says above it what these are.
+        Shows::Changes(_) => return Vec::new(),
         Shows::Editor => {}
     }
     if it.is_gone {
@@ -288,7 +278,12 @@ fn all_lines(it: &EditPage, cx: &Context<EditPage>) -> Vec<Line> {
             text: text.into(),
             is_warning: true,
             buttons: vec![
-                button("show-news", "Show", EditPage::show_news, cx),
+                button(
+                    "show-news",
+                    "See what changed",
+                    EditPage::show_their_changes,
+                    cx,
+                ),
                 button("solve", "Solve", EditPage::solve, cx),
             ],
         });
@@ -303,8 +298,13 @@ fn all_lines(it: &EditPage, cx: &Context<EditPage>) -> Vec<Line> {
             text: format!("{} published this {ago}{merged}", news.who).into(),
             is_warning: false,
             buttons: vec![
-                button("show-news", "Show", EditPage::show_news, cx),
-                dismiss("close-news", |it| (it.news, it.came_in) = (None, false), cx),
+                button(
+                    "show-news",
+                    "See what changed",
+                    EditPage::show_their_changes,
+                    cx,
+                ),
+                dismiss("close-news", EditPage::knows_all, cx),
             ],
         });
     } else if it.came_in {

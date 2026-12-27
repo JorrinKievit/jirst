@@ -45,6 +45,9 @@ pub struct Both {
     pub mine: Option<Value>,
     pub theirs: Option<Value>,
     pub choice: Option<Choice>,
+    /// What this person wrote in the place of both, for [`Choice::Own`]. Blocks, or for a title one
+    /// string.
+    pub own: Vec<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,15 +64,25 @@ pub enum Choice {
     Theirs,
     /// Mine with theirs behind it. For a title it's mine.
     Each,
+    /// See [`Merge::write`].
+    Own,
 }
 
 impl Both {
     /// What `doc` has at this place.
     fn shown(&self) -> impl Iterator<Item = &Value> {
-        let has_mine = self.choice != Some(Choice::Theirs);
-        let has_theirs = self.choice != Some(Choice::Mine);
+        let is_own = self.choice == Some(Choice::Own);
+        let has_mine = !is_own && self.choice != Some(Choice::Theirs);
+        let has_theirs = !is_own && self.choice != Some(Choice::Mine);
         let mine = self.mine.iter().filter(move |_| has_mine);
-        mine.chain(self.theirs.iter().filter(move |_| has_theirs))
+        let theirs = self.theirs.iter().filter(move |_| has_theirs);
+        let own = self.own.iter().filter(move |_| is_own);
+        mine.chain(theirs).chain(own)
+    }
+
+    /// The same as a list.
+    pub fn shown_now(&self) -> Vec<Value> {
+        self.shown().cloned().collect()
     }
 
     /// The same question, seen from what holds the block `at`.
@@ -97,12 +110,12 @@ impl Merge {
         both.choice = Some(choice);
         let new: Vec<_> = both.shown().cloned().collect();
         let Place::Block(place) = both.place.clone() else {
-            let title = if choice == Choice::Theirs {
-                &both.theirs
-            } else {
-                &both.mine
+            let title = match choice {
+                Choice::Theirs => both.theirs.as_ref(),
+                Choice::Own => both.own.first(),
+                Choice::Mine | Choice::Each => both.mine.as_ref(),
             };
-            if let Some(title) = title.as_ref().and_then(Value::as_str) {
+            if let Some(title) = title.and_then(Value::as_str) {
                 self.title = title.into();
             }
             return;
@@ -127,6 +140,29 @@ impl Merge {
                 && (it[holder.len()], other) > (*last, n)
             {
                 it[holder.len()] = it[holder.len()] + count - old;
+            }
+        }
+    }
+
+    /// Answers a question with a text of its own, which can be empty: then nothing stays there.
+    pub fn write(&mut self, n: usize, own: Vec<Value>) {
+        if let Some(both) = self.both.get(n) {
+            // What it has now has to go out first.
+            if both.choice == Some(Choice::Own) {
+                self.choose(n, Choice::Mine);
+            }
+            self.both[n].own = own;
+            self.choose(n, Choice::Own);
+        }
+    }
+
+    /// Gives the answers of `other`, which asks the same.
+    pub(super) fn answer_as(&mut self, other: &Merge) {
+        for (n, both) in other.both.iter().enumerate() {
+            match both.choice {
+                Some(Choice::Own) => self.write(n, both.own.clone()),
+                Some(choice) => self.choose(n, choice),
+                None => {}
             }
         }
     }
@@ -166,6 +202,7 @@ pub fn merge(base: &Text, mine: &Text, theirs: &Text) -> Merge {
                 mine: text(mine),
                 theirs: text(theirs),
                 choice: None,
+                own: Vec::new(),
             });
         }
         &mine.title
@@ -323,6 +360,7 @@ impl Work {
             mine: mine.map(|it| self.mine(it, theirs)),
             theirs: theirs.map(|it| it.raw.clone()),
             choice: None,
+            own: Vec::new(),
         }))
     }
 

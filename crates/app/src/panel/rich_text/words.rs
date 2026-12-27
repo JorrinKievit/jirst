@@ -18,7 +18,7 @@ use gpui_kit::{
     px, size,
 };
 use jirst_core::{
-    adf::{Align, Inline, Marks, Media, is_safe_link},
+    adf::{Align, Changed, Inline, Marks, Media, is_safe_link},
     wiki::links::is_honest,
 };
 
@@ -72,6 +72,9 @@ pub fn marks(marks: &Marks, cx: &App) -> Look {
     if marks.link.as_deref().is_some_and(is_safe_link) {
         link(&mut look, cx);
     }
+    if let Some(change) = marks.change {
+        changed(&mut look, change, cx);
+    }
     look
 }
 
@@ -90,6 +93,29 @@ fn tint(how: Commented, cx: &App) -> Hsla {
     match how {
         Commented::Open => cx.roles().comment_open,
         _ => cx.roles().comment_tint,
+    }
+}
+
+/// Words that came or went between two versions. Besides their colour they have a line below or
+/// through them, whatever else they look like.
+fn changed(look: &mut Look, change: Changed, cx: &App) {
+    let roles = cx.roles();
+    match change {
+        Changed::Added => {
+            look.background = Some(roles.success_tint);
+            look.style.underline = Some(UnderlineStyle {
+                thickness: px(2.),
+                color: Some(roles.success),
+                wavy: false,
+            });
+        }
+        Changed::Removed => {
+            look.background = Some(roles.danger_tint);
+            look.style.strikethrough = Some(StrikethroughStyle {
+                thickness: px(1.),
+                color: Some(roles.danger),
+            });
+        }
     }
 }
 

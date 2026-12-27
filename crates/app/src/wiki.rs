@@ -9,6 +9,7 @@ pub mod blog;
 pub mod commands;
 mod comment_field;
 mod comments;
+pub mod comparison;
 pub mod copy;
 mod details;
 pub mod edit;
@@ -42,6 +43,7 @@ mod space_shortcuts;
 pub mod spaces;
 pub mod tree;
 pub mod tree_view;
+mod versions;
 
 #[cfg(test)]
 mod comments_tests;
@@ -63,6 +65,8 @@ mod space_tests;
 mod tests;
 #[cfg(test)]
 mod tree_tests;
+#[cfg(test)]
+mod versions_tests;
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -112,6 +116,8 @@ pub(crate) struct Wiki {
     pub halves: Entity<halves::Halves>,
     /// What Confluence said about pages.
     pub details: details::Common,
+    /// Asks Confluence about the versions of a page. `None` without a way to it.
+    pub versions: Rc<RefCell<Option<versions::Asks>>>,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -134,6 +140,7 @@ impl Wiki {
             going: None,
             macros: macros::Common::default(),
             details: details::Common::default(),
+            versions: Rc::default(),
         }
     }
 }

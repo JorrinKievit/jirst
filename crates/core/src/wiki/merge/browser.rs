@@ -141,6 +141,7 @@ pub(in crate::wiki) fn take_along(
             mine: text(mine),
             theirs: text(browser),
             choice: None,
+            own: Vec::new(),
         });
         &mine.title
     };
@@ -156,6 +157,7 @@ pub(in crate::wiki) fn take_along(
                     mine: mine.map(|it| own[it].raw.clone()),
                     theirs: theirs.map(shown),
                     choice: None,
+                    own: Vec::new(),
                 };
                 nodes.extend(one.shown().cloned());
                 both.push(one);

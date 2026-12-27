@@ -90,7 +90,7 @@ impl WikiEdit {
     }
 
     /// Whether it shows. The page has nothing of a change that someone still has to look at.
-    pub(super) fn is_going(&self) -> bool {
+    pub fn is_going(&self) -> bool {
         matches!(
             self.state,
             WikiState::Waiting | WikiState::Sending | WikiState::Asks

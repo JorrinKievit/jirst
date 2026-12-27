@@ -7,6 +7,7 @@ use crate::{
     shell::Shell,
     wiki::{
         details, edit, inline, page, page_files, search, side, space, space_shortcuts, tree_view,
+        versions,
     },
 };
 
@@ -19,6 +20,7 @@ pub const COMMANDS: &[fn(&Shell, &App) -> Vec<Command>] = &[
     page_files::commands,
     details::commands,
     inline::commands,
+    versions::commands,
     tree_view::commands,
     search::commands,
     space_shortcuts::commands,

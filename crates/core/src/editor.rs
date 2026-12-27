@@ -648,6 +648,7 @@ fn in_both(a: Marks, b: Marks) -> Marks {
             .into_iter()
             .filter(|it| b.comments.contains(it))
             .collect(),
+        change: None,
     }
 }
 

@@ -186,10 +186,9 @@ impl Shell {
                 id,
                 anchor,
                 comment,
-                // Only the browser has older ones for now.
-                version: None,
+                version,
                 ..
-            } => (id, goal(anchor, comment)),
+            } => (id, version.map(Goal::Version).or(goal(anchor, comment))),
             SiteLink::ByTitle {
                 space,
                 title,

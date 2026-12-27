@@ -195,9 +195,7 @@ pub fn answer(all: &mut Vec<Layer>, site: Option<&Text>, answered: &Merge) -> Op
     if !is_same_question || !answered.is_answered() {
         return None;
     }
-    for (n, both) in answered.both.iter().enumerate() {
-        now.choose(n, both.choice?);
-    }
+    now.answer_as(answered);
     let on = below(all, at, site).cloned();
     let mut out = Followed::default();
     take(&mut all[at], &now, &mut out);

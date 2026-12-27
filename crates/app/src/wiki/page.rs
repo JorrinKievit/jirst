@@ -31,7 +31,7 @@ use jirst_core::{
     wiki::{
         Asked, Content, FileOf, Kind, LayerKind, Space, Store, Text, Version, WikiEvent,
         calls::{comments::who_likes, content::link_address},
-        edits::{Remark, WikiEdit, WikiState},
+        edits::{DELETE_VERSION, RESTORE_VERSION, Remark, WikiEdit, WikiState},
         links::{link_to, make_whole},
         reading_time,
     },
@@ -55,6 +55,7 @@ use super::{
     related,
     screens::WikiScreen,
     side_panel,
+    versions::{self, Asks, History},
 };
 use crate::{
     editor::RichTextEvent,
@@ -85,9 +86,11 @@ const HEADER: &[Slot] = &[
 const ACTIONS: &[Slot] = &[
     header::trouble,
     edit_bar::waiting,
+    versions::waiting,
     outline::button,
     inline::button,
     details::button,
+    versions::button,
     header::copy_link,
     header::in_browser,
     edit_bar::edit,
@@ -142,6 +145,8 @@ pub enum Goal {
     Comment(u64),
     /// By its id, such as `att123`. It opens over the page, as when someone presses it there.
     File(String),
+    /// An older version, by its number.
+    Version(u64),
 }
 
 /// Everything around the text, read at once.
@@ -279,6 +284,11 @@ pub struct PageView {
     pub(super) is_own: bool,
     /// The open editor, in the place of the text.
     pub editor: Option<Entity<EditPage>>,
+    /// The versions, in the place of the text.
+    pub history: Option<Entity<History>>,
+    pub(super) version_asks: Rc<RefCell<Option<Asks>>>,
+    /// The versions that Confluence still has to restore or delete.
+    pub version_edits: Vec<WikiEdit>,
     /// Someone chose "Edit" elsewhere, and the text may not be here yet.
     pub edits_soon: bool,
     /// A file to open when it is on the screen again, because that takes a window.
@@ -292,6 +302,8 @@ pub struct PageView {
     newer: Option<Text>,
     pub reader: Entity<Reader>,
     pub(super) around: Rc<Around>,
+    /// For parts of an old text: macros are only a box there.
+    pub(super) around_still: Rc<Around>,
     pub(super) macros: Rc<PageMacros>,
     titles: Rc<RefCell<HashMap<String, Option<Title>>>>,
     files: Rc<RefCell<HashMap<String, SharedString>>>,
@@ -363,6 +375,11 @@ impl PageView {
             common_details.asks(questions);
         }
         let halves = shell.wiki.halves.clone();
+        let version_asks = shell.wiki.versions.clone();
+        if let Some(questions) = &ask {
+            let mut asks = version_asks.borrow_mut();
+            asks.get_or_insert_with(|| Asks::new(questions));
+        }
         let me = shell.session().account.account_id.clone();
         let my_name = shell.session().account.display_name.clone().into();
         let likers = ask.clone().map(|questions| {
@@ -379,17 +396,14 @@ impl PageView {
             let macros = PageMacros::new(id, shell, &weak, cx);
             let macros = Rc::new(macros);
             let talks = Talks::new(my_name, likers, cx);
-            let mut around = around(
-                &weak,
-                place,
-                &site,
-                &copy,
-                jira.clone(),
-                &titles,
-                &files,
-                &media,
-                cx,
-            );
+            let around = |cx: &Context<PageView>| {
+                let jira = jira.clone();
+                around(
+                    &weak, place, &site, &copy, jira, &titles, &files, &media, cx,
+                )
+            };
+            let around_still = Rc::new(around(cx));
+            let mut around = around(cx);
             around.macros = Some(macros.clone());
             let marks = talks.marks.clone();
             around.comments =
@@ -431,6 +445,9 @@ impl PageView {
                 text: None,
                 is_own: false,
                 editor: None,
+                history: None,
+                version_asks,
+                version_edits: Vec::new(),
                 edits_soon: false,
                 opens_soon: None,
                 files_over: false,
@@ -440,6 +457,7 @@ impl PageView {
                 newer: None,
                 reader,
                 around: Rc::new(around),
+                around_still,
                 macros,
                 titles,
                 files,
@@ -553,6 +571,9 @@ impl PageView {
         if let Some(editor) = &self.editor {
             return editor.read(cx).focus(cx);
         }
+        if let Some(history) = &self.history {
+            return history.read(cx).focus(cx);
+        }
         self.reader.focus_handle(cx)
     }
 
@@ -648,17 +669,19 @@ impl PageView {
                 Some(it) if with_text && has_text(it.content.kind) => store.shown(id)?,
                 _ => None,
             };
-            let edits = store.edits()?.into_iter();
-            let mut edits: Vec<_> = edits
-                .filter(|it| it.content == id && it.step == "publish")
-                .collect();
+            let edits = store.edits()?.into_iter().filter(|it| it.content == id);
+            let steps = [RESTORE_VERSION, DELETE_VERSION];
+            let (versions, edits): (Vec<_>, Vec<_>) =
+                edits.partition(|it| steps.contains(&&*it.step));
+            let edits = edits.into_iter().filter(|it| it.step == "publish");
+            let mut edits: Vec<_> = edits.collect();
             // The first one that waits for someone keeps the later ones from going.
             let needs_me = edits.iter().position(|it| edit_bar::word_of(it).1);
             let publish = match needs_me {
                 Some(at) => Some(edits.swap_remove(at)),
                 None => edits.pop(),
             };
-            let own = (store.draft_of(id)?, publish, store.remarks(id)?);
+            let own = (store.draft_of(id)?, publish, store.remarks(id)?, versions);
             let talks = match &about {
                 Some(it) if has_text(it.content.kind) => {
                     Some(comments::Known::read(store, id, &asks)?)
@@ -679,7 +702,12 @@ impl PageView {
             None if self.copy.is_shut() => self.trouble = Some(Trouble::Unread),
             None => {}
             Some((about, text, own, talks)) => {
-                (self.draft, self.publish, self.remarks) = own;
+                let was_restoring = self.is_restoring();
+                (self.draft, self.publish, self.remarks, self.version_edits) = own;
+                // What was restored can come together with the news that it is done.
+                let mut left = self.version_edits.iter();
+                let is_restored = was_restoring && left.all(|it| it.step != RESTORE_VERSION);
+                self.is_own |= is_restored;
                 if self.trouble == Some(Trouble::Unread) {
                     self.trouble = None;
                 }
@@ -691,6 +719,7 @@ impl PageView {
                         self.take_rows(&about.below, cx);
                         self.about = Some(about);
                         self.take_text(text, cx);
+                        self.is_own &= !is_restored;
                         if let Some(talks) = talks {
                             self.take_talks(talks, cx);
                         }
@@ -756,6 +785,7 @@ impl PageView {
                 WikiState::Waiting | WikiState::Sending | WikiState::Asks
             )
         });
+        let is_going = is_going || self.is_restoring();
         let is_own = std::mem::take(&mut self.is_own) || is_going;
         if is_own || old.version.is_none() && adf::same(&old.doc, &text.doc) {
             return self.show_text(text, cx);
@@ -771,7 +801,10 @@ impl PageView {
     }
 
     fn show_text(&mut self, text: Text, cx: &mut Context<Self>) {
-        self.macros.set_text(Some(&text.doc), cx);
+        // While an old version shows, a table of contents is about that one.
+        if self.history.is_none() {
+            self.macros.set_text(Some(&text.doc), cx);
+        }
         self.newer = None;
         let marked = self.with_marks(&text.doc, cx);
         let blocks = self.blocks_of(&marked).into();
@@ -783,6 +816,12 @@ impl PageView {
         self.words = reading_time::words(&text.doc);
         self.text = Some(text);
         self.follow_heading(cx);
+    }
+
+    /// What it becomes is no news for who asked for it.
+    fn is_restoring(&self) -> bool {
+        let mut edits = self.version_edits.iter();
+        edits.any(|it| it.step == RESTORE_VERSION && it.is_going())
     }
 
     /// The macros are about the text of the page again, after a preview.
@@ -900,6 +939,8 @@ impl PageView {
                 if let Some(editor) = &self.editor {
                     editor.update(cx, |it, cx| it.page_is_gone(cx));
                 }
+                // Nor of its old versions.
+                self.history = None;
             }
             // Only what this page says about its own edits.
             WikiEvent::Edits => self.read(cx),
@@ -942,6 +983,7 @@ impl PageView {
         };
         if is_about_text {
             self.tell_editor(cx);
+            self.history_hears(cx);
         }
         if matches!(event, WikiEvent::Changed(ids) if ids.contains(&self.id)) {
             self.find_related(cx);
@@ -959,6 +1001,7 @@ impl PageView {
     /// Someone comes here by a link: to the top, or to a place in the text.
     pub fn start_at(&mut self, goal: Option<Goal>, cx: &mut Context<Self>) {
         self._waiting = None;
+        self.leave_history(cx);
         // The link can go to something that is only in the new text.
         if let Some(text) = self.newer.take() {
             self.show_text(text, cx);
@@ -999,6 +1042,14 @@ impl PageView {
         };
         let reader = self.reader.clone();
         match goal {
+            Goal::Version(number) => {
+                self.goal = None;
+                if self.editor.is_none() {
+                    self.open_history(Some(number), None, cx);
+                } else {
+                    self.say("Close the editor to look at an older version", cx);
+                }
+            }
             Goal::Heading(name) => {
                 self.goal = None;
                 if !reader.update(cx, |reader, cx| reader.scroll_to_heading(&name, cx)) {
@@ -1347,8 +1398,9 @@ impl Render for PageView {
             .children(actions);
         let side = match self.is_wide() {
             true if self.editor.is_some() => {
-                // The text keeps its place.
-                let room = !self.slots(SIDE, window, cx).is_empty();
+                // The text keeps its place. Two next to each other need the room.
+                let compares = self.comparison(cx).is_some();
+                let room = !compares && !self.slots(SIDE, window, cx).is_empty();
                 // The line below the buttons for the text goes on over it.
                 let has_tools = self
                     .editor
@@ -1359,6 +1411,8 @@ impl Render for PageView {
                 let room = room.map(IntoElement::into_any_element);
                 room.into_iter().collect()
             }
+            // Those are about the page as it is now.
+            true if self.history.is_some() => Vec::new(),
             // They share one place.
             true => self.slots(SIDE, window, cx).into_iter().take(1).collect(),
             false => Vec::new(),
@@ -1381,9 +1435,10 @@ impl Render for PageView {
         let text = text.above(part(HEADER)).below(part(BELOW));
         let named = self.shown_title();
         let text = text.label(named.unwrap_or_else(|| self.kind().into()));
-        let text = match &self.editor {
-            Some(editor) => editor.clone().into_any_element(),
-            None => text.into_any_element(),
+        let text = match (&self.editor, &self.history) {
+            (Some(editor), _) => editor.clone().into_any_element(),
+            (None, Some(history)) => history.clone().into_any_element(),
+            (None, None) => text.into_any_element(),
         };
         let is_over = self.files_over && cx.has_active_drag();
         let drop_hint = is_over.then(|| {
@@ -1464,7 +1519,10 @@ impl Render for PageView {
                             .h_full()
                             .child(text)
                             .children(inline::on_selection(self, cx))
-                            .children(self.news(cx).filter(|_| self.editor.is_none()))
+                            .children(
+                                self.news(cx)
+                                    .filter(|_| self.editor.is_none() && self.history.is_none()),
+                            )
                             .children(drop_hint),
                     )
                     .children(side)

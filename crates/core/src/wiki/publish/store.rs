@@ -241,11 +241,7 @@ impl Store {
             if !is_same_question || !answered.is_answered() {
                 return Ok(false);
             }
-            for (n, both) in answered.both.iter().enumerate() {
-                if let Some(choice) = both.choice {
-                    merge.choose(n, choice);
-                }
-            }
+            merge.answer_as(answered);
             let Some(at) = place_of(&change, &edit)? else {
                 return Ok(false);
             };
