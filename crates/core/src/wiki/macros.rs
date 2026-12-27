@@ -8,6 +8,7 @@ mod chart;
 pub mod conditions;
 mod contents;
 mod convert;
+mod database;
 mod formatting;
 pub mod forms;
 mod jira;
@@ -30,6 +31,7 @@ pub use self::{
     chart::{Chart, LegendAt, Series, Shape, Side, written},
     contents::{Bullet, Contents, Flat, Heading, Place},
     convert::{Converter, Kept, NoResult, Reach, keep, kept},
+    database::{Inside, Part as DatabasePart, database_of, is_database},
     jira::{Work, WorkAsked, is_about_work, is_work_list, list_of},
     lists::{SearchBox, Shows, Within, of_starred_spaces, search, with_more},
     out::{Cell, Entry, Happened, Label, Listing, Out, Pages, Person, Row, Table, TableRow},
@@ -240,6 +242,9 @@ pub fn work_out(it: &Macro, around: &Around) -> Result<Out, StoreError> {
     }
     if it.app == jira::LIST {
         return Ok(jira::of_card(it, around.site));
+    }
+    if is_database(it) {
+        return database::of_card(it, around);
     }
     // An app can have a macro with the same name.
     if it.app != CORE {

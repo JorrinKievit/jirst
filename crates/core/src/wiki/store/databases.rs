@@ -214,6 +214,22 @@ impl Store {
         Ok(change.commit()?)
     }
 
+    /// Puts in what Confluence gave: the fields, the entries and its own views. `None` for what it
+    /// doesn't give.
+    pub fn put_database(
+        &mut self,
+        id: u64,
+        fields: Option<Vec<Json>>,
+        entries: Option<Vec<Json>>,
+        views: Vec<Json>,
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.change_kept(id, |kept| {
+            (kept.fields, kept.entries, kept.views) = (fields, entries, views);
+            (kept.is_torn, kept.at) = (false, now);
+        })
+    }
+
     /// Stores what was asked one by one, and gives all of these as they are now.
     pub(crate) fn take_some(
         &mut self,

@@ -29,8 +29,20 @@ pub struct View {
     pub sums: BTreeMap<String, SumKind>,
     /// The field with the picture of a card.
     pub cover: Option<On>,
+    /// How large the cards are.
+    pub size: CardSize,
     /// The tags of a board, or the date of a calendar or timeline.
     pub group: Option<On>,
+    /// The rows of the table don't have their number in front.
+    pub without_numbers: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

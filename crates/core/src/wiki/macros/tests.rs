@@ -2057,3 +2057,84 @@ fn speed() {
         println!("{:?} {parts:?}", start.elapsed());
     }
 }
+
+#[test]
+fn database_in_a_page() {
+    use crate::wiki::{Content, databases::link_in};
+
+    let mut copy = empty();
+    let site = copy.site.clone();
+    let card = |entry, view| {
+        let url = format!("{site}/wiki/spaces/HR/database/9");
+        let url = link_in(&url.parse().unwrap(), entry, view);
+        database_of(url.as_str(), &site).unwrap()
+    };
+    assert!(database_of("https://elsewhere.nl/wiki/spaces/HR/database/9", &site).is_none());
+    assert!(database_of(&format!("{site}/wiki/spaces/HR/pages/9"), &site).is_none());
+
+    let inside = |copy: &Copy, it: &Macro| -> Option<std::sync::Arc<Inside>> {
+        let around = Around::new(HOST, None, &copy.store, &copy.now, &copy.site);
+        match work_out(it, &around).unwrap() {
+            Out::Own { value, .. } => value.downcast().ok(),
+            Out::Ask => None,
+            _ => panic!("something else"),
+        }
+    };
+    // Someone who can't see it only gets the link.
+    assert!(inside(&copy, &card(None, None)).is_none());
+
+    let content = Content {
+        id: 9,
+        kind: Kind::Database,
+        space: 7,
+        parent: None,
+        position: None,
+        title: "Quotes".into(),
+        status: Life::Current,
+        version: None,
+        live: false,
+        made: None,
+        made_by: None,
+        owner: None,
+        changed_by: None,
+        extras: None,
+        limits: None,
+        contributed: None,
+        operations: None,
+    };
+    copy.store.put_content(&[content]).unwrap();
+    let part = |copy: &Copy, it: &Macro| match &inside(copy, it).unwrap().part {
+        DatabasePart::NotAsked => "not asked".to_string(),
+        DatabasePart::NeverOpened => "never opened".into(),
+        DatabasePart::NoEntry => "no entry".into(),
+        DatabasePart::Rows { shown, count, .. } => {
+            let ids = shown.entries.iter().map(|it| &*it.id);
+            format!("{} of {count}", ids.collect::<Vec<_>>().join(" "))
+        }
+    };
+    assert_eq!(part(&copy, &card(None, None)), "not asked");
+    let now = copy.now.at;
+    copy.store
+        .put_database(9, None, None, Vec::new(), now)
+        .unwrap();
+    assert_eq!(part(&copy, &card(None, None)), "never opened");
+
+    let fields = vec![json!({"id": "f", "name": "Customer", "type": "text"})];
+    let entry = |at: usize| {
+        let cell = json!({"type": "text", "plain": format!("Customer {at}"), "rich": null});
+        json!({"id": format!("e{at}"), "values": {"f": cell}})
+    };
+    let views = vec![json!({"id": "v1", "name": "Open quotes", "type": "table"})];
+    let entries = Some((0..12).map(entry).collect());
+    copy.store
+        .put_database(9, Some(fields), entries, views, now)
+        .unwrap();
+    assert_eq!(
+        part(&copy, &card(None, None)),
+        "e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 of 12"
+    );
+    assert_eq!(part(&copy, &card(Some("e11"), None)), "e11 of 1");
+    assert_eq!(part(&copy, &card(Some("gone"), None)), "no entry");
+    let of_view = inside(&copy, &card(None, Some("v1"))).unwrap();
+    assert_eq!(of_view.view.as_deref(), Some("Open quotes"));
+}

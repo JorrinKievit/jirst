@@ -3,6 +3,7 @@
 
 mod chart;
 mod contents;
+mod database;
 mod fallback;
 mod jira;
 mod lists;
@@ -96,6 +97,8 @@ enum Ready {
     Work(Box<jira::Drawn>),
     /// A list of work items as the link that it also is, and whether it needs Jira itself.
     Card(Option<SharedString>, bool),
+    /// With its first entries as a table.
+    Database(Arc<macros::Inside>, Option<Rc<[Block]>>),
     /// A gadget of before, by its name.
     Gadget(SharedString),
     Problem(SharedString),
@@ -118,6 +121,9 @@ impl Ready {
             Out::Problem(why) => Ready::Problem(why.into()),
             Out::Ask => Ready::Ask,
             Out::Doc(blocks) if blocks.is_empty() => Ready::Nothing,
+            Out::Own { value, .. } if value.is::<macros::Inside>() => {
+                value.downcast().map_or(Ready::Nothing, database::ready)
+            }
             other => Ready::Text(other.plain().into(), spoken),
         }
     }
@@ -180,6 +186,12 @@ pub struct Works {
     /// When one of those went. What Confluence said about work items before can name it.
     lost_at: Option<DateTime<Utc>>,
     resting_work: Option<Task<()>>,
+    /// Databases whose entries don't come, and why.
+    cant_open: HashMap<u64, Asked>,
+    /// Then nothing comes, for no database.
+    is_signed_out: bool,
+    /// How often the connection came back. What didn't come then is asked for again.
+    returns: usize,
 }
 
 /// What another thread needs to work out macros.
@@ -515,7 +527,11 @@ impl Works {
                         (Out::Work(_), None) if macros::is_work_list(&one.it) => {
                             Ready::Card(url(), true)
                         }
-                        (Out::Ask, _) if macros::is_work_list(&one.it) => Ready::Card(url(), false),
+                        (Out::Ask, _)
+                            if macros::is_work_list(&one.it) || macros::is_database(&one.it) =>
+                        {
+                            Ready::Card(url(), false)
+                        }
                         (Out::Work(_), None) => Ready::Ask,
                         (out, _) => Ready::of(out),
                     };
@@ -630,6 +646,9 @@ impl Works {
     }
 
     fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
+        if let WikiEvent::Changed(ids) = event {
+            self.cant_open.retain(|id, _| !ids.contains(id));
+        }
         match event {
             // Nothing of it stays on the screen.
             WikiEvent::Gone(_) | WikiEvent::Unreadable { .. } => {
@@ -640,6 +659,14 @@ impl Works {
                     one.ready.take_if(|it| !matches!(**it, Ready::Search(_)));
                 }
                 self.renew(cx);
+            }
+            WikiEvent::SignIn => {
+                self.is_signed_out = true;
+                cx.notify();
+            }
+            WikiEvent::CantOpen(id, why) => {
+                self.cant_open.insert(*id, why.clone());
+                cx.notify();
             }
             WikiEvent::Tree(_)
             | WikiEvent::Changed(_)
@@ -655,6 +682,8 @@ impl Works {
             }
             // The connection is back.
             WikiEvent::Problem(None) => {
+                self.cant_open.clear();
+                self.returns += 1;
                 for one in &mut self.all {
                     if matches!(one.asking, Asking::Failed(_, true)) {
                         one.asking = Asking::Waits;
@@ -676,6 +705,7 @@ impl FromSite {
 
 /// The macros of one page: gives the text a view for each of them.
 pub struct PageMacros {
+    site: SiteUrl,
     works: Entity<Works>,
     seats: RefCell<HashMap<Place, Entity<MacroView>>>,
 }
@@ -696,6 +726,9 @@ impl PageMacros {
             all: Vec::new(),
             round: 0,
             working: None,
+            cant_open: HashMap::new(),
+            is_signed_out: shell.wiki.is_signed_out,
+            returns: 0,
             resting: None,
             shell: weak.clone(),
             area: area.clone(),
@@ -705,6 +738,7 @@ impl PageMacros {
             resting_work: None,
         };
         PageMacros {
+            site: session.credentials.site.clone(),
             works: cx.new(|cx| {
                 cx.observe(&area, |this: &mut Works, _, cx| this.hear_work(cx))
                     .detach();
@@ -819,6 +853,10 @@ impl Macros for PageMacros {
         }
     }
 
+    fn card(&self, url: &str) -> Option<Macro> {
+        macros::database_of(url, &self.site)
+    }
+
     fn inline(&self, one: &Macro, cx: &App) -> Option<Vec<Inline>> {
         let one = self.works.read(cx).get(one)?;
         let blocks = match one.ready.as_deref()? {
@@ -860,6 +898,8 @@ pub struct MacroView {
     search: Option<search::SearchPart>,
     chart: chart::ChartPart,
     work: Option<jira::WorkPart>,
+    /// Sync was asked for the entries of this database, and what [`Works`] had in `returns`.
+    asked_for: Option<(u64, usize)>,
     /// Where the focus goes when "Try again" isn't there any more.
     again: FocusHandle,
     browser: FocusHandle,
@@ -894,6 +934,7 @@ impl MacroView {
             search: None,
             chart: chart::ChartPart::new(cx),
             work: None,
+            asked_for: None,
             again: cx.focus_handle(),
             browser: cx.focus_handle(),
             whole: None,
@@ -1022,6 +1063,7 @@ impl Render for MacroView {
                 Ready::Chart(it) => self.draw_chart(&ready, it, cx),
                 Ready::Work(it) => self.draw_work(&ready, it, window, cx),
                 Ready::Card(url, needs_jira) => self.draw_card(url.as_ref(), *needs_jira, cx),
+                Ready::Database(it, rows) => self.draw_database(it, rows.as_ref(), cx),
                 Ready::Gadget(called) => self.draw_gadget(called, cx),
                 Ready::Problem(why) => self.problem(why, cx),
                 Ready::Nothing => div().into_any_element(),

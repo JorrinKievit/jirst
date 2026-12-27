@@ -18,7 +18,7 @@ use jirst_core::{
     search::{self, Part, Typed},
     site::SiteUrl,
     store::StoreError,
-    wiki::{Kind, Space, Store},
+    wiki::{Kind, Space, Store, databases::entry_in},
 };
 use url::Url;
 
@@ -192,7 +192,11 @@ impl Shell {
                 comment,
                 version,
                 ..
-            } => (id, version.map(Goal::Version).or(goal(anchor, comment))),
+            } => {
+                let entry = entry_in(url).map(Goal::Entry);
+                let part = version.map(Goal::Version).or(goal(anchor, comment));
+                (id, part.or(entry))
+            }
             SiteLink::ByTitle {
                 space,
                 title,

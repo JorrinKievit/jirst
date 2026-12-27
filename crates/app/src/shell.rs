@@ -1263,6 +1263,12 @@ impl Shell {
         if self.insights.read(cx).focus.contains_focused(window, cx) {
             return self.toggle_insights(window, cx);
         }
+        // It is in the page, so it goes before what is beside that.
+        let page = self.read_page(window, cx).filter(|_| !in_panel);
+        let database = page.and_then(|it| it.read(cx).database.clone());
+        if database.is_some_and(|it| it.update(cx, |it, cx| it.close_open(window, cx))) {
+            return;
+        }
         if !is_typing && self.shows_side() {
             return self.close_side(window, cx);
         }

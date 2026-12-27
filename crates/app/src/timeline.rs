@@ -2,7 +2,7 @@
 //! It doesn't know where the work comes from, and saves nothing itself. Whoever has it hands in
 //! the dates, and gets what someone changes.
 
-mod axis;
+pub(crate) mod axis;
 mod bars;
 mod drag;
 pub(crate) mod lines;

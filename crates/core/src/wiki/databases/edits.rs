@@ -169,7 +169,7 @@ pub(in crate::wiki) fn same(a: &Json, b: &Json) -> bool {
 }
 
 /// Whether plain text loses something of this.
-fn is_formatted(rich: &Json) -> bool {
+pub fn is_formatted(rich: &Json) -> bool {
     fn has_marks(node: &Json) -> bool {
         let marks = node["marks"].as_array().is_some_and(|it| !it.is_empty());
         marks

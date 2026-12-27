@@ -28,6 +28,11 @@ pub trait Macros {
     fn inline(&self, _: &Macro, _: &App) -> Option<Vec<Inline>> {
         None
     }
+
+    /// A card that shows more than a link, such as a database.
+    fn card(&self, _: &str) -> Option<Macro> {
+        None
+    }
 }
 
 /// Where a macro is. Two of the same have each their own.

@@ -13,6 +13,7 @@ mod comments;
 pub mod comparison;
 pub mod copy;
 pub mod create;
+pub mod database;
 mod details;
 mod drafts;
 pub mod edit;

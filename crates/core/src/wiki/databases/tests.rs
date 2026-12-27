@@ -996,3 +996,30 @@ fn ten_thousand_entries() {
     println!("a database of 10,000: {fastest:?}");
     assert!(fastest.as_millis() < 100, "{fastest:?}");
 }
+
+#[test]
+fn typed_numbers() {
+    let percent = json!({"format": {"type": "percent"}});
+    let database = column("number", percent, &[json!({"value": "0.07"})]);
+    let field = &database.fields[0];
+    assert_eq!(field.shown_number(0.07), 7.0);
+    let typed = |number| match field.typed_number(number) {
+        Value::Number { value, text } => (value, text),
+        _ => panic!("not a number"),
+    };
+    // Dividing alone gives 0.07 with a tail for some numbers.
+    assert_eq!(typed(7.0), (0.07, "0.07".into()));
+    assert_eq!(typed(0.7), (0.007, "0.007".into()));
+    let plain = values("number", &[json!("7")]);
+    assert_eq!(plain.fields[0].shown_number(7.0), 7.0);
+}
+
+#[test]
+fn links_in_a_database() {
+    let url = "https://example.atlassian.net/wiki/spaces/HR/database/9";
+    let link = link_in(&url.parse().unwrap(), Some("e 1"), None);
+    assert_eq!(entry_in(link.as_str()).as_deref(), Some("e 1"));
+    assert_eq!(view_in(link.as_str()), None);
+    assert_eq!(entry_in(url), None);
+    assert_eq!(entry_in("https://x.nl/?entryId="), None);
+}

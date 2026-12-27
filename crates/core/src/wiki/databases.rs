@@ -19,14 +19,46 @@ use std::{
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
-pub use edits::{CantChange, CellChange, EntryEdit};
+pub use edits::{CantChange, CellChange, EntryEdit, is_formatted};
 pub use export::{csv, html};
 pub use fetch::{DatabaseCopy, TheirView};
 pub use sums::{SumKind, Total, sum};
 pub use view::{
-    Filter, Layout, LeftOut, On, Part, Rule, Shown, Sort, Test, View, Wanted, Why, can_sort,
+    CardSize, Filter, Layout, LeftOut, On, Part, Rule, Shown, Sort, Test, View, Wanted, Why,
+    can_sort,
 };
+
+/// What a link in a database goes to, besides the database itself.
+pub fn entry_in(url: &str) -> Option<String> {
+    in_link(url, "entryId")
+}
+
+/// The id of one of Confluence's own views in a link.
+pub fn view_in(url: &str) -> Option<String> {
+    in_link(url, "savedViewId")
+}
+
+fn in_link(url: &str, name: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    let mut pairs = url.query_pairs();
+    let id = pairs.find(|it| it.0 == name)?.1.into_owned();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The link to a database with one entry or one of Confluence's own views open. Measured on the
+/// test site on 2026-12-27.
+pub fn link_in(database: &Url, entry: Option<&str>, view: Option<&str>) -> Url {
+    let mut url = database.clone();
+    let pairs = [("entryId", entry), ("savedViewId", view)];
+    for (name, id) in pairs {
+        if let Some(id) = id {
+            url.query_pairs_mut().append_pair(name, id);
+        }
+    }
+    url
+}
 
 /// What Jirst says for something that the API doesn't give.
 pub const HIDDEN: &str = "Open in Confluence to see this";
@@ -201,14 +233,30 @@ impl Entry {
 }
 
 impl Field {
+    /// A number as people type it: 5 for 5%.
+    pub fn shown_number(&self, number: f64) -> f64 {
+        match self.format.is_percent {
+            true => tidy(number * 100.0),
+            false => number,
+        }
+    }
+
+    /// The value for a number that someone typed.
+    pub fn typed_number(&self, number: f64) -> Value {
+        let value = match self.format.is_percent {
+            true => tidy(number / 100.0),
+            false => number,
+        };
+        Value::Number {
+            value,
+            text: value.to_string(),
+        }
+    }
+
     /// A number of this field, or a sum of several.
     pub fn number(&self, number: f64) -> String {
         let format = &self.format;
-        let number = if format.is_percent {
-            tidy(number * 100.0)
-        } else {
-            number
-        };
+        let number = self.shown_number(number);
         let size = match format.decimals {
             Some(decimals) => format!("{:.decimals$}", number.abs()),
             None => number.abs().to_string(),

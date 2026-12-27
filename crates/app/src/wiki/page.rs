@@ -6,6 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -28,7 +29,7 @@ use jirst_core::{
     edits::is_new,
     permalink::{self, SiteLink},
     site::SiteUrl,
-    store::StoreError,
+    store::{DbKey, StoreError},
     wiki::{
         Asked, Content, FileOf, Kind, LayerKind, Space, Store, Text, Version, WikiEvent,
         calls::{comments::who_likes, content::link_address},
@@ -44,6 +45,7 @@ use super::{
     actions::{self, Target},
     comments::{self, Talks},
     copy::WikiCopy,
+    database::DatabaseView,
     details::{self, Details},
     edit::{self, EditPage, Shows},
     edit_bar,
@@ -154,6 +156,8 @@ pub enum Goal {
     File(String),
     /// An older version, by its number.
     Version(u64),
+    /// Of a database, by its id.
+    Entry(String),
 }
 
 /// Everything around the text, read at once.
@@ -290,6 +294,8 @@ pub struct PageView {
     pub place: Where,
     pub(super) shell: WeakEntity<Shell>,
     pub(super) copy: WikiCopy,
+    /// To read the copy of Jira on another thread.
+    pub(super) jira_at: (PathBuf, DbKey),
     /// That of Jira, which has the settings. The main window can be busy when a page needs one.
     pub(super) jira: LocalCopy,
     pub(super) site: SiteUrl,
@@ -314,6 +320,8 @@ pub struct PageView {
     pub(super) version_asks: Rc<RefCell<Option<Asks>>>,
     /// The versions that Confluence still has to restore or delete.
     pub version_edits: Vec<WikiEdit>,
+    /// What is in it, for a database. It is in the place of the text.
+    pub database: Option<Entity<DatabaseView>>,
     /// Someone chose "Edit" elsewhere, and the text may not be here yet.
     pub edits_soon: bool,
     /// The same for "Publish".
@@ -390,6 +398,8 @@ impl PageView {
     pub fn new(id: u64, place: Where, shell: &Shell, cx: &mut Context<Shell>) -> Entity<PageView> {
         let (weak, copy) = (cx.weak_entity(), shell.wiki.copy.clone());
         let jira = shell.copy.clone();
+        let session = shell.session();
+        let jira_at = (session.db_path.clone(), session.db_key.clone());
         let site = shell.session().credentials.site.clone();
         let places = shell.wiki.places.clone();
         let only_read = shell.wiki.only_read.clone();
@@ -475,6 +485,7 @@ impl PageView {
                 place,
                 shell: weak,
                 copy,
+                jira_at,
                 jira,
                 site,
                 me,
@@ -488,6 +499,7 @@ impl PageView {
                 history: None,
                 version_asks,
                 version_edits: Vec::new(),
+                database: None,
                 edits_soon: false,
                 publishes_soon: false,
                 asks_soon: false,
@@ -550,6 +562,9 @@ impl PageView {
         self.views = self.common_details.views(self.id);
         self.talks_since();
         self.read(cx);
+        if let Some(database) = &self.database {
+            database.update(cx, |it, cx| it.load(cx));
+        }
         // Someone goes on with what they started.
         self.edits_soon = self.first.is_some() && self.editor.is_none();
         self.refresh_details(cx);
@@ -637,6 +652,9 @@ impl PageView {
         }
         if let Some(history) = &self.history {
             return history.read(cx).focus(cx);
+        }
+        if let Some(database) = &self.database {
+            return database.read(cx).focus(cx);
         }
         self.reader.focus_handle(cx)
     }
@@ -862,6 +880,7 @@ impl PageView {
     /// Nothing of a page that someone may not see stays on the screen.
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.about = None;
+        self.database = None;
         self.text = None;
         self.words = 0;
         // The keyboard can be on one of them.
@@ -1013,10 +1032,16 @@ impl PageView {
     /// pages. They only remember that something changed.
     pub fn hear_hidden(&self, event: &WikiEvent, cx: &mut Context<Self>) {
         self.macros.hear(event, cx);
+        if let (Some(database), WikiEvent::MadeEntry { .. }) = (&self.database, event) {
+            database.update(cx, |it, cx| it.hear(event, cx));
+        }
     }
 
     pub fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
         self.macros.hear(event, cx);
+        if let Some(database) = &self.database {
+            database.update(cx, |it, cx| it.hear(event, cx));
+        }
         if let WikiEvent::Gone(ids) = event {
             self.drop_related(ids, cx);
         }
@@ -1151,10 +1176,22 @@ impl PageView {
         self._waiting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COMMENT_COMES).await;
             let _ = this.update(cx, |this: &mut PageView, cx| {
+                let database = this.database.as_ref();
+                let is_coming = database.is_some_and(|it| it.read(cx).is_coming());
+                if is_coming && matches!(this.goal, Some(Goal::Entry(_))) {
+                    // The entries come first, and then this starts again.
+                    this._waiting = None;
+                    return;
+                }
+                // Without its entries, nobody knows what is in it.
+                let is_unknown = database.is_some_and(|it| !it.read(cx).has_entries());
                 let text = match (this.goal.take(), &this.trouble) {
                     (None, _) => return,
                     (Some(Goal::File(_)), Some(_)) => "Jirst can't get that file now",
                     (Some(Goal::File(_)), None) => "That file isn't on this page",
+                    (Some(Goal::Entry(_)), Some(_)) => "Jirst can't get that entry now",
+                    (Some(Goal::Entry(_)), _) if is_unknown => "Jirst can't get that entry now",
+                    (Some(Goal::Entry(_)), None) => "That entry isn't in this database",
                     (_, Some(_)) => "Jirst can't get that comment now",
                     (_, None) => "That comment isn't on this page",
                 };
@@ -1169,6 +1206,15 @@ impl PageView {
     }
 
     fn go_to_goal(&mut self, cx: &mut Context<Self>) {
+        if let Some(Goal::Entry(id)) = &self.goal {
+            let id = id.clone();
+            let database = self.database.as_ref();
+            let is_there = database.is_some_and(|it| it.update(cx, |it, cx| it.go_to(&id, cx)));
+            return match is_there {
+                true => self.goal = None,
+                false => self.wait_for_goal(cx),
+            };
+        }
         let (Some(goal), true) = (self.goal.clone(), self.text.is_some()) else {
             return;
         };
@@ -1197,6 +1243,8 @@ impl PageView {
                 }
                 self.goal = None;
             }
+            // Above.
+            Goal::Entry(_) => {}
             Goal::File(id) => {
                 let page = self.id;
                 let files = self.copy.read(|store| store.files(page));
@@ -1263,6 +1311,35 @@ impl PageView {
                 false => shell.inform(NOT_ALLOWED.into(), cx),
             };
         with_shell(&self.shell, act, window, cx);
+    }
+
+    /// The database, with what this page knows about it. It takes a window to make one.
+    fn follow_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.about.as_ref().map(|it| it.content.kind);
+        if kind != Some(Kind::Database) {
+            self.database = None;
+            return;
+        }
+        let database = match &self.database {
+            Some(database) => database.clone(),
+            None => {
+                let database = DatabaseView::new(self, window, cx);
+                self.database = Some(database.clone());
+                let came = |this: &mut Self, _, cx: &mut Context<Self>| {
+                    if matches!(this.goal, Some(Goal::Entry(_))) {
+                        this.go_to_goal(cx);
+                    }
+                };
+                cx.observe(&database, came).detach();
+                // Someone who came by the keyboard is at the text that a page would have.
+                if self.reader.focus_handle(cx).is_focused(window) {
+                    self.focus(cx).focus(window, cx);
+                }
+                database
+            }
+        };
+        let (title, url, trouble) = (self.shown_title(), self.url(), self.trouble.clone());
+        database.update(cx, |it, cx| it.follow(title, url, trouble, cx));
     }
 
     fn follow_heading(&mut self, cx: &mut Context<Self>) {
@@ -1514,6 +1591,7 @@ impl Render for PageView {
                 details.focus.focus(window, cx);
             }
         }
+        self.follow_database(window, cx);
         let roles = cx.roles();
         let (surface, line) = match self.place {
             Where::Main => (roles.page, roles.line),
@@ -1594,7 +1672,15 @@ impl Render for PageView {
         let text = text.width(self.text_width());
         let named = self.shown_title();
         let text = text.label(named.unwrap_or_else(|| self.kind().into()));
+        let database = self.database.clone().map(|database| {
+            // Its own rows scroll, so what is above them stays.
+            let above = self.slots(HEADER, window, cx);
+            let above = v_flex().flex_shrink_0().px_4().children(above);
+            let below = div().flex_1().min_h_0().w_full().child(database);
+            v_flex().size_full().child(above).child(below)
+        });
         let text = match (&self.editor, &self.history) {
+            _ if let Some(database) = database => database.into_any_element(),
             (Some(editor), _) => editor.clone().into_any_element(),
             (None, Some(history)) => history.clone().into_any_element(),
             (None, None) => text.into_any_element(),

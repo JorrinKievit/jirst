@@ -336,9 +336,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 
 | ID | Feature | Part | Source | Status | Confluence help |
 |---|---|---|---|---|---|
-| F273 | Read a database, with views of your own | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/database-views/) |
-| F274 | Calculations and export of a database | 8 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/perform-simple-calculations-on-your-data/) |
-| F275 | Add and change entries of a database | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-and-edit-databases/) |
+| F273 | Read a database, with views of your own | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/database-views/) |
+| F274 | Calculations and export of a database | 8 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/perform-simple-calculations-on-your-data/) |
+| F275 | Add and change entries of a database | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-and-edit-databases/) |
 | F276 | Start from a template | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-a-page-from-a-template/) |
 | F277 | Make and change templates | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-a-template/) |
 | F278 | Export to PDF, Word, HTML and Markdown | 8 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/export-content-to-word-pdf-html-and-xml/) |

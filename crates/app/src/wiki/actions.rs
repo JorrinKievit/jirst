@@ -1024,11 +1024,15 @@ pub fn words_of(edit: &WikiEdit) -> String {
 
 /// A line above the page for each, with what to do. It stays until someone did that.
 pub fn refusals(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
-    if page.refused.is_empty() {
+    // A database says at its entries what happened to those.
+    let is_entries = |it: &&WikiEdit| matches!(&*it.step, "add entries" | "change entries");
+    let refused = page.refused.iter().filter(|it| !is_entries(it));
+    let refused: Vec<_> = refused.collect();
+    if refused.is_empty() {
         return None;
     }
     let roles = cx.roles();
-    let lines = page.refused.iter().map(|edit| {
+    let lines = refused.into_iter().map(|edit| {
         let id = edit.id;
         let what = what(edit).unwrap_or_default();
         let text = words_of(edit);

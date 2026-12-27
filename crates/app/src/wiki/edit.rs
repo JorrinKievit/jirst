@@ -2169,6 +2169,13 @@ impl Shell {
             if let Some(editor) = page.read(cx).editor.clone() {
                 editor.update(cx, |it, cx| _ = it.save_now(cx));
             }
+            let database = page.read(cx).database.clone();
+            let change = database.and_then(|it| it.update(cx, |it, cx| it.take_change(cx)));
+            if let Some((id, change)) = change {
+                // There is no window left to say that it failed.
+                let write = |store: &mut Store| store.change_entries(id, &[change], Utc::now());
+                let _ = self.wiki.copy.write_now(write);
+            }
         }
     }
 

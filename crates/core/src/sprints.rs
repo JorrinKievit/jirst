@@ -58,7 +58,7 @@ pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc> {
     end.map_or(start, |end| on_the_clock(end, zone))
 }
 
-pub(crate) fn on_the_clock(time: NaiveDateTime, zone: Tz) -> DateTime<Utc> {
+pub fn on_the_clock(time: NaiveDateTime, zone: Tz) -> DateTime<Utc> {
     let found = zone.from_local_datetime(&time).earliest();
     // In spring an hour is skipped. The clock shows one later then.
     let later = || {

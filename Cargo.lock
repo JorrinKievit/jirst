@@ -4173,6 +4173,7 @@ dependencies = [
  "embed-resource",
  "emojis",
  "gpui-kit",
+ "iana-time-zone",
  "image",
  "imagesize",
  "jiff 1.1.1",

@@ -1193,6 +1193,13 @@ impl<'a> Draw<'a> {
             {
                 self.a_macro(&list, depth)
             }
+            Block::Card { url: Some(url), .. }
+                if !self.still
+                    && let Some(macros) = self.around.macros.clone()
+                    && let Some(one) = macros.card(url) =>
+            {
+                self.a_macro(&one, depth)
+            }
             Block::Card { url: Some(url), .. } => self
                 .text(&[Inline::Link { url: url.clone() }])
                 .into_any_element(),

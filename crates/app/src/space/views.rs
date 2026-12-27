@@ -7,7 +7,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        Disableable, Sizable,
+        Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Escape, Input, InputEvent, InputState},
@@ -87,6 +87,8 @@ pub struct Views<T> {
     unread: Vec<Value>,
     /// Not when what is stored can't be read at all, because saving would replace it.
     can_save: bool,
+    /// Views that only open in the browser: why, and the name and address of each.
+    elsewhere: (&'static str, Vec<(SharedString, SharedString)>),
 }
 
 /// Puts the real id of a work item in place of the temporary one, as the store does in settings.
@@ -118,6 +120,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
             is_shown: false,
             unread: Vec::new(),
             can_save: false,
+            elsewhere: Default::default(),
         };
         views.read();
         views
@@ -125,6 +128,24 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
 
     pub fn called(self, called: Called) -> Views<T> {
         Views { called, ..self }
+    }
+
+    /// The one that someone put first.
+    pub fn first(&self) -> Option<&T> {
+        self.all.first().map(|it| &it.view)
+    }
+
+    /// Lists views that Jirst can't show, with the reason.
+    pub fn set_elsewhere(
+        &mut self,
+        why: &'static str,
+        all: Vec<(SharedString, SharedString)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.elsewhere != (why, all.clone()) {
+            self.elsewhere = (why, all);
+            cx.notify();
+        }
     }
 
     /// Another screen of the same space can have changed them.
@@ -499,6 +520,46 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
             .text_color(cx.roles().text_muted)
             .child(mine)
             .test_support();
+        let (why, all) = &self.elsewhere;
+        let elsewhere = all.iter().enumerate().map(|(at, (title, url))| {
+            let url = url.clone();
+            Button::new(("view-elsewhere", at))
+                .ghost()
+                .small()
+                .w_full()
+                .justify_start()
+                .accessibility_label(format!("{title}. {why}"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(name("elsewhere", title.clone())),
+                )
+                .child(Icon::new(IconName::ExternalLink).xsmall())
+                .on_click(move |_, _, cx| cx.open_url(&url))
+        });
+        let elsewhere: Vec<_> = elsewhere.collect();
+        let elsewhere = (!elsewhere.is_empty()).then(|| {
+            let line = div().my_1().h(px(1.)).bg(cx.roles().line);
+            let title = div().px_2().text_xs().text_color(cx.roles().text_muted);
+            v_flex()
+                .child(line)
+                .child(title.child("In Confluence"))
+                .child(
+                    v_flex()
+                        .id("views-elsewhere")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .children(elsewhere),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .text_xs()
+                        .text_color(cx.roles().text_muted)
+                        .child(*why),
+                )
+        });
         v_flex()
             .w(px(360.))
             .gap_1()
@@ -514,6 +575,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
             .children(undo)
             .child(new)
             .child(mine)
+            .children(elsewhere)
             .into_any_element()
     }
 }

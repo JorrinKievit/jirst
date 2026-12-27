@@ -711,12 +711,11 @@ pub fn opens(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opt
     let (text, label) = match content.kind {
         Kind::Page | Kind::Blog => return None,
         // What is in it shows below.
-        Kind::Folder => return None,
+        Kind::Folder | Kind::Database => return None,
         Kind::Whiteboard => (
             "Only the browser can show what is on it.",
             "Open whiteboard",
         ),
-        Kind::Database => ("Jirst can't show its entries yet.", "Open database"),
         Kind::Slides => ("Only the browser can show them.", "Open slides"),
         Kind::Link => ("", "Open link"),
     };

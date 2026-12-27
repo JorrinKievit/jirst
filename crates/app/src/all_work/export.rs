@@ -562,20 +562,42 @@ pub(crate) fn why_not_written(error: &io::Error) -> String {
 
 /// Someone who types a name of their own can leave out the ending, and then nothing opens the file.
 pub(crate) fn with_ending(path: PathBuf) -> Result<PathBuf, String> {
+    with_one_of(path, &["csv", "txt", "tsv"])
+}
+
+/// The same for these endings. The first one is what it gets.
+pub(crate) fn with_one_of(path: PathBuf, endings: &[&str]) -> Result<PathBuf, String> {
     let ending = path.extension().and_then(|it| it.to_str());
     // Not whatever comes after a dot, because a name can be "Acme B.V".
-    let is_known = |it: &str| ["csv", "txt", "tsv"].contains(&&*it.to_ascii_lowercase());
+    let is_known = |it: &str| endings.contains(&&*it.to_ascii_lowercase());
     if ending.is_some_and(is_known) {
         return Ok(path);
     }
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".csv");
+    name.push(".");
+    name.push(endings[0]);
     let path = path.with_file_name(&name);
     // The system only asked about the name without it.
     match path.exists() {
         true => Err(format!("There is already a file {}.", name.display())),
         false => Ok(path),
     }
+}
+
+/// That a file is there, with a button to its folder.
+pub(crate) fn exported(what: String, message: String, path: Option<PathBuf>) -> Notification {
+    let said = done(format!("Exported {what}")).message(message);
+    said.action(move |_, _, cx| {
+        let path = path.clone();
+        Button::new("show-export")
+            .label("Show in folder")
+            .on_click(cx.listener(move |note, _, window, cx| {
+                note.dismiss(window, cx);
+                if let Some(path) = path.as_ref().filter(|_| !cfg!(test)) {
+                    cx.reveal_path(path);
+                }
+            }))
+    })
 }
 
 /// What to say at the end. Nothing to someone who stopped it.
@@ -600,18 +622,7 @@ pub(crate) fn said(end: End, path: Option<PathBuf>) -> Option<Notification> {
                     );
                 }
             }
-            let said = done(format!("Exported {}", work_items(count))).message(message);
-            let said = said.action(move |_, _, cx| {
-                let path = path.clone();
-                Button::new("show-export")
-                    .label("Show in folder")
-                    .on_click(cx.listener(move |note, _, window, cx| {
-                        note.dismiss(window, cx);
-                        if let Some(path) = path.as_ref().filter(|_| !cfg!(test)) {
-                            cx.reveal_path(path);
-                        }
-                    }))
-            });
+            let said = exported(work_items(count), message, path);
             // After the button, which would keep it there. A warning stays until it is read.
             Some(match missing {
                 0 => said.autohide(true),

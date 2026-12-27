@@ -19,7 +19,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 ### Task 1: Databases on screen (C40)
 
-**Files:** Create `crates/app/src/wiki/database.rs`, `crates/app/src/wiki/database/{table,cards,board,filters,entry,sums}.rs`.
+**Files:** Create `crates/app/src/wiki/database.rs`, `crates/app/src/wiki/database/{table,cell,cards,board,days,filters,entry,sums,export}.rs`, `crates/app/src/wiki/macros/database.rs`, `crates/core/src/wiki/macros/database.rs`.
 
 **Behaviour**
 - Never opened in a browser: "Open it once in the browser, then it is here", with the button and "Try again". Fields that aren't there yet: entries with "Field 1", and they get their names by themselves.
@@ -30,9 +30,37 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - Adding and changing entries in the cell or the panel where it is allowed. Fields that can't be written are grey. "Delete" opens the browser, because no request does it.
 - **With C20:** an embedded database, entry or view in a page shows as a table of ten rows with "Open".
 
-**Help** (`create-and-edit-databases`, `database-tour`, `database-views`, `database-fields`, `layouts-and-options`, `filter-your-data`, `sort-fields`, `hide-fields-in-your-database`, `share-databases-entries-or-values`). Left out: making fields, deleting entries, importing, locking, copying the structure, versions (no API).
+**Decided while building**
+- Another thread reads the database and makes the words to search in, and the screen keeps what it had until then. A change shows in its cell at once.
+- Filters, sorting, fields and the options of a layout are in one panel at the right, where an entry opens too. Below 720 pixels it takes the place of the entries.
+- Without a saved view, a database opens as someone left it. With saved views, the first one opens. A link to one of Confluence's own views opens the database without its filters, because nobody can know them.
+- Confluence has three layouts (table, card, board). The calendar and the timeline are extra. An entry has one date there, so the timeline shows a point and not a bar.
+- A board has a column per tag of the field and one for entries without any. An entry with several tags is in each of their columns. Dragging it takes away the tag of the column it came from and gives the new one. The menu of an entry has "Move to" for the keyboard. The column without a tag takes away all of them, and Jirst says which when there were several. In the calendar, dragging gives another day and keeps the time.
+- Days and times are in the time zone of this computer, as in the editors of Jirst. The calendar, the timeline, filters and files use the same one.
+- Tags always take several values, because the API doesn't say whether a field allows that.
+- A text with several lines opens in the panel, because one line would lose the others.
+- "Duplicate" copies what the API can write, and says which fields stay empty.
+- An embedded value (one cell) shows as its whole entry, because the link only says which entry it is.
+- A change that Confluence didn't take has a line above the entries, or one below its field in the panel, with "Try again" and "Undo", or "Use mine" and "Use theirs".
 
-Tests: `never_opened_in_the_browser`, `fields_come_later`, `field_deleted_elsewhere` (the view goes on and says so), `ten_thousand_entries`, `read_only_field`, `keyboard`, `spoken`.
+**Help** (`create-and-edit-databases`, `database-tour`, `database-views`, `database-fields`, `layouts-and-options`, `filter-your-data`, `sort-fields`, `hide-fields-in-your-database`, `share-databases-entries-or-values`, `perform-simple-calculations-on-your-data`, `export-your-database-data`), read sentence by sentence. Everything that isn't below is there.
+
+| Left out | Why |
+|---|---|
+| Making, changing, duplicating, inserting and deleting fields, tags and board columns | No API |
+| Deleting entries, importing, locking and copying the structure, versions, undo and redo | No API |
+| Dragging rows, or cards up and down in a column, and inserting an entry above or below | The API has no order of entries to change. New ones come last |
+| Changing people, pictures, links, pages, work items and entries in a cell | The API writes text, number, checkbox, date and tags |
+| Colours of tags | The API only gives their names |
+| What a field looks up elsewhere (page status, labels and details, work item details, entry details, backlinks) | The API gives `null` |
+| The header picture of a page as the cover of a card | Only a field with pictures. The other one needs a request per page |
+| Making a view that others see, and "Make default" for others | No API |
+| "Copy link" of a view | A view here is only on this computer. Those of Confluence open in the browser, which has it |
+| A link to one value | The link to the entry is there |
+| PDF | Print the web page. A browser does that better |
+| Selecting several rows | Nothing to do with them, because deleting isn't possible |
+
+Tests: `never_opened_in_the_browser`, `fields_come_later`, `field_deleted_elsewhere` (the view goes on and says so), `ten_thousand_entries`, `read_only_field`, `keyboard`, `spoken`, and for the rest `change_and_add`, `not_taken`, `on_the_board`, `filters_and_views`, `a_link_to_an_entry`, `in_a_page`.
 
 ### Task 2: Notifications about pages (C41)
 

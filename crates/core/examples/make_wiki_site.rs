@@ -1,6 +1,6 @@
 //! Adds a made-up local copy of Confluence to a folder, to measure Jirst with a lot of pages: 300
 //! spaces, 20,000 pages of 24 KB on average, 3,000 blog posts, comments, files, labels, two drafts and
-//! a database. It is the same every time. The first space has 17,010 of the pages, up to 9 levels
+//! a database of 2,000 entries. It is the same every time. The first space has 17,010 of the pages, up to 9 levels
 //! deep. Space 2 has what can go wrong: a page below one that you can't see, two that are each
 //! other's parent, and hard titles.
 //!
@@ -312,6 +312,53 @@ fn add_texts(store: &mut Store, all: &[Content], dice: &mut Dice) -> Result<usiz
     Ok(size)
 }
 
+/// A database with every kind of field that has a value.
+fn add_entries(store: &mut Store, id: u64, dice: &mut Dice) -> Result<(), Box<dyn Error>> {
+    let states = ["New", "In talks", "Active", "Stopped"];
+    let option = |at: usize| json!({"id": format!("s{at}"), "label": states[at]});
+    let options: Vec<Value> = (0..states.len()).map(option).collect();
+    let field = |id: &str, name: &str, kind: &str, settings: Value| json!({"id": id, "name": name, "type": kind, "settings": settings});
+    let percent = json!({"format": {"type": "percent"}});
+    let fields = vec![
+        field("name", "Name", "text", json!({})),
+        field("state", "State", "select", json!({"options": options})),
+        field("owner", "Owner", "user", json!({})),
+        field("costs", "Costs per year", "number", json!({})),
+        field("discount", "Discount", "number", percent),
+        field("renew", "Renew before", "date", json!({})),
+        field("site", "Website", "hyperlink", json!({})),
+        field("page", "Contract", "pageLink", json!({})),
+        field("work", "Work", "jiraIssue", json!({})),
+        field("approved", "Approved", "checkbox", json!({})),
+        field("status", "Status of contract", "pageStatus", json!({})),
+    ];
+    let start = now().date_naive() - TimeDelta::days(200);
+    let entries = (0..2_000).map(|at| {
+        let is_empty = at % 9 == 8;
+        let or_empty = |value: Value| if is_empty { Value::Null } else { value };
+        let page = (first_page(1) + 1 + dice.roll(500)).to_string();
+        let word = dice.word();
+        json!({"id": format!("made-{at}"), "values": {
+            "name": {"type": "text", "plain": format!("{} {at}", dice.words(2))},
+            "state": {"type": "select", "value": or_empty(json!([option(dice.roll(4) as usize)]))},
+            "owner": {"type": "user", "value": [{"accountId": dice.of(&PEOPLE).0}]},
+            "costs": {"type": "number", "value": (dice.roll(900) * 100).to_string()},
+            "discount": {"type": "number", "value": or_empty(json!(format!("0.{:02}", dice.roll(30))))},
+            "renew": {"type": "date", "value":
+                or_empty(json!((start + TimeDelta::days(dice.roll(600) as i64)).to_string()))},
+            "site": {"type": "hyperlink", "value":
+                [{"url": format!("https://{word}.example"), "label": word}]},
+            "page": {"type": "pageLink", "value": or_empty(json!([{"contentId": page}]))},
+            "work": {"type": "jiraIssue", "value": []},
+            "approved": {"type": "checkbox", "value": at % 3 == 0},
+            "status": {"type": "pageStatus", "value": null},
+        }})
+    });
+    let entries = entries.collect();
+    let views = vec![json!({"id": "v1", "name": "Contracts to renew", "type": "table"})];
+    Ok(store.put_database(id, Some(fields), Some(entries), views, now())?)
+}
+
 fn comment(at: u64, page: &Content, dice: &mut Dice) -> Comment {
     let is_inline = at.is_multiple_of(3);
     let when = now() - TimeDelta::minutes(dice.roll(200_000) as i64);
@@ -439,6 +486,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         store.put_layers(id, &[draft])?;
     }
+    let suppliers = all.last().ok_or("no database")?.id;
+    add_entries(&mut store, suppliers, &mut dice)?;
+    // The third page shows it too.
+    let page = first_page(1) + 2;
+    let mut text = store.text(page)?.ok_or("no text")?;
+    let site = SiteUrl::parse(SITE)?;
+    let card = format!("{site}/wiki/spaces/{}/database/{suppliers}", space(1).key);
+    if let Some(blocks) = text.doc["content"].as_array_mut() {
+        blocks.insert(
+            0,
+            json!({"type": "embedCard", "attrs": {"url": card, "layout": "wide"}}),
+        );
+    }
+    store.put_text(page, &text)?;
     drop(store);
 
     println!(

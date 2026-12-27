@@ -17,6 +17,8 @@ chrono = "0.4"
 chrono-tz = "0.10"
 emojis = "0.9"
 gpui-kit = "=1.1.0"
+# The name of the time zone of this computer. Chrono uses it already.
+iana-time-zone = "0.1"
 # Charts as a PNG on the clipboard. GPUI uses it already.
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The size of a picture without decoding it. GPUI uses it already.

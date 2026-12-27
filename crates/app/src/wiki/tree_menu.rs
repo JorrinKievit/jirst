@@ -1083,6 +1083,8 @@ pub fn what(edit: &WikiEdit) -> Option<&'static str> {
         "purge" => "Deleting this for good",
         "archive" => "Archiving this",
         "rename" => "The new title",
+        "add entries" => "The new entry",
+        "change entries" => "Your change of an entry",
         _ => return None,
     })
 }
