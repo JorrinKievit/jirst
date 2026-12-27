@@ -89,6 +89,10 @@ impl Left {
     pub fn screen(&self) -> &Screen {
         &self.spot.screen
     }
+
+    pub fn screen_mut(&mut self) -> &mut Screen {
+        &mut self.spot.screen
+    }
 }
 
 /// On the way to the other side.

@@ -80,7 +80,8 @@ impl Store {
             _ if !is_new(id) && may.is_some_and(|it| !it.iter().any(|it| it == "update")) => {
                 CantEdit::ReadOnly
             }
-            _ if content.live => CantEdit::LiveDoc,
+            // One that is only here is a draft like any other, until it goes.
+            _ if content.live && !(is_new(id) && !self.is_being_made(id)?) => CantEdit::LiveDoc,
             _ => match self.on_top(id)? {
                 None => CantEdit::NotHere,
                 Some(text) if is_too_large(&text.doc) => CantEdit::TooLarge,

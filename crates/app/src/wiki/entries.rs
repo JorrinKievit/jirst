@@ -8,18 +8,25 @@ use gpui_kit::{
     SharedString,
     assets::IconName,
     base::TestSupportExt,
-    component::{ActiveTheme, ElementExt, Icon, Sizable, h_flex, v_flex},
+    component::{
+        ActiveTheme, ElementExt, Icon, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex, v_flex,
+    },
     div, point,
     prelude::*,
     px,
 };
-use jirst_core::wiki::{
-    Kind, Life, Space,
-    home::{Did, Item, Mine, News, Popular},
+use jirst_core::{
+    edits::is_new,
+    wiki::{
+        Kind, Life, Space,
+        home::{Did, Drafted, Item, Mine, News, Popular},
+    },
 };
 
 use super::{
-    home::HomePage,
+    home::{DRAFTS, HomePage},
     links::{How, look_of},
     tree::letters,
 };
@@ -90,6 +97,35 @@ impl Line {
             part,
             item: Rc::new(it.item.clone()),
             what: what.into(),
+            by: None,
+            at: Some(it.at),
+        }
+    }
+
+    /// One in the list of drafts, with where it goes and how much there is.
+    pub fn draft(part: &'static str, it: &Mine, about: Option<&Drafted>) -> Line {
+        let is_new = is_new(it.item.id);
+        let mut what = vec![match it.item.status {
+            Life::Draft => "Not published yet".to_string(),
+            _ => "Has changes that you didn't publish".into(),
+        }];
+        if let Some(about) = about {
+            what.extend(match (&about.above, is_new) {
+                _ if about.is_lost => {
+                    Some("goes below the overview, because its place is gone".into())
+                }
+                (Some(above), _) => Some(format!("below {above}")),
+                _ => None,
+            });
+            what.extend(about.words.map(|count| match count {
+                1 => "1 word".into(),
+                count => format!("{} words", thousands(count as u64)),
+            }));
+        }
+        Line::Content {
+            part,
+            item: Rc::new(it.item.clone()),
+            what: what.join(" · ").into(),
             by: None,
             at: Some(it.at),
         }
@@ -360,6 +396,23 @@ impl HomePage {
             .child(h_flex().w_5().flex_shrink_0().justify_center().child(icon))
             .child(text)
             .children(time);
+        let more = (part == DRAFTS).then(|| {
+            let line = line.clone();
+            Button::new(SharedString::from(format!("draft-more-{}", item.id)))
+                .ghost()
+                .small()
+                .icon(IconName::Ellipsis)
+                .tooltip("More actions")
+                .accessibility_label(format!("More actions for {title}"))
+                .tab_stop(self.here == Some(line.id()))
+                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    let at = match click.is_keyboard() {
+                        true => this.below.get(),
+                        false => click.position(),
+                    };
+                    this.open_menu(&line, at, window, cx);
+                }))
+        });
         let star = (part == super::home::STARRED).then(|| {
             let (id, is_starred, kind) = (item.id, item.starred, kind.to_lowercase());
             let star = star(format!("star-{id}").into(), &kind, &title, is_starred, cx);
@@ -368,7 +421,7 @@ impl HomePage {
                     this.star_content(id, !is_starred, cx);
                 }))
         });
-        row.child(pressed).children(star)
+        row.child(pressed).children(more).children(star)
     }
 }
 

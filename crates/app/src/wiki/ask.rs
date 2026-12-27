@@ -88,6 +88,9 @@ fn cancel(label: &'static str) -> Button {
         .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx))
 }
 
+/// The steps that make a page, and a folder or smart link.
+const CREATE: &str = "create";
+const MAKE: &str = "make";
 const CHANGED: &str = "This changed by now. Look at it once more";
 
 // A comment for the version.
@@ -544,7 +547,7 @@ impl Questions {
         let choices: Vec<_> = choices.collect();
         let own = self.own.get(&at);
         let own = own.filter(|_| both.choice == Some(Choice::Own)).map(|own| {
-            let problem = own.problem.map(|it| title_problem(it, cx));
+            let problem = own.problem.map(|it| title_problem(it.into(), cx));
             v_flex().child(own.editor.clone()).children(problem)
         });
         let name = div().font_weight(FontWeight::SEMIBOLD).child(what.clone());
@@ -925,6 +928,7 @@ impl PageView {
                 let state = State { page: this, edit };
                 window.defer(cx, move |window, cx| {
                     let title = match state.edit.state {
+                        _ if state.edit.step == MAKE => "This isn't in Confluence",
                         WikiState::Waiting | WikiState::Sending => "Publishing this page",
                         WikiState::Unsure => "Did this arrive?",
                         _ => "This isn't published",
@@ -1137,6 +1141,8 @@ fn change(
 impl Render for State {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let edit = self.edit.id;
+        // A folder or smart link has no text, so taking it back takes all of it.
+        let is_made = self.edit.step == MAKE;
         let words: SharedString = match &self.edit.state {
             WikiState::Refused(why) => {
                 let said = why.to_string();
@@ -1145,7 +1151,15 @@ impl Render for State {
                 } else {
                     "."
                 };
-                format!("{said}{end} Your text is still here.").into()
+                let mine = if is_made {
+                    ""
+                } else {
+                    " Your text is still here."
+                };
+                format!("{said}{end}{mine}").into()
+            }
+            WikiState::Unsure if is_made || self.edit.step == CREATE => {
+                "Confluence didn't say whether it got this. Trying again can make it twice.".into()
             }
             WikiState::Unsure => {
                 "Confluence didn't say whether it got this. Trying again can make a second version \
@@ -1156,9 +1170,16 @@ impl Render for State {
         };
         let button = |id: &'static str, label: &'static str| Button::new(id).label(label);
         let is_waiting = matches!(self.edit.state, WikiState::Waiting | WikiState::Sending);
-        let page = self.page.clone();
-        let take_back = button("take-back", "Back to draft").on_click(move |_, window, cx| {
+        let (page, id) = (self.page.clone(), self.edit.content);
+        let words_back = if is_made { "Delete" } else { "Back to draft" };
+        let take_back = button("take-back", words_back).on_click(move |_, window, cx| {
             window.close_dialog(cx);
+            if is_made {
+                let _ = page.update(cx, |page, cx| {
+                    page.with_shell(move |shell, _, cx| shell.delete_unmade(id, cx), window, cx);
+                });
+                return;
+            }
             change(&page, window, cx, move |store| {
                 Ok(store.back_to_draft(edit)?.is_ok())
             });
@@ -1184,7 +1205,7 @@ impl Render for State {
             })
         });
         let page = self.page.clone();
-        let copy = (!is_waiting).then(|| {
+        let copy = (!is_waiting && !is_made).then(|| {
             button("copy-mine", "Copy my text").on_click(move |_, window, cx| {
                 let text = page.read_with(cx, |page, _| page.text_of_publish());
                 if let Ok(Some(text)) = text {

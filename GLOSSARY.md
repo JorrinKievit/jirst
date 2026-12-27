@@ -185,7 +185,7 @@ A place in the content tree with only a title.
 A link that shows the title of what it goes to, inside the text, as a card or as an embed. It can also be content itself, with a place in the tree. The API calls that one an embed.
 
 **Draft**:
-A page that was never published, or changes to a published one that nobody else reads yet, which are its **unpublished changes**. In Jirst both are on this computer until you publish.
+A page that was never published, or changes to a published one that nobody else reads yet, which are its **unpublished changes**. In Jirst both are on this computer until you publish. A live doc is a draft too until Confluence has it.
 _Avoid_: Pending edit, which is on its way to Confluence
 
 **Publish**:

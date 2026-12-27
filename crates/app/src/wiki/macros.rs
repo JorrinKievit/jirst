@@ -727,6 +727,11 @@ impl PageMacros {
         self.works.update(cx, |works, cx| works.set_text(doc, cx));
     }
 
+    /// Confluence has the page now, by this id.
+    pub fn is_made(&self, id: u64, cx: &mut App) {
+        self.works.update(cx, |works, _| works.page = id);
+    }
+
     /// The page is closed. The views hold what holds them.
     pub fn close(&self) {
         self.seats.borrow_mut().clear();

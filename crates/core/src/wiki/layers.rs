@@ -14,11 +14,12 @@ use serde_json::json;
 pub use self::kept::{Answer, kept};
 use super::{
     Layer, LayerKind, Store, Text,
+    edits::new_drafts::name_new,
     merge::{Merge, merge},
     publish::fetched_for,
     store::{fill_in, layers, put_layers, read_text, real_id},
 };
-use crate::{adf::same, store::StoreError};
+use crate::{adf::same, edits::is_new, store::StoreError};
 
 /// What [`follow`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -377,6 +378,10 @@ pub(crate) fn change_layers<T>(
     let out = act(&mut new, site.as_ref());
     if new != old {
         put_layers(change, content, &new)?;
+        let id = real_id(change, content)?;
+        if is_new(id) {
+            name_new(change, id)?;
+        }
     }
     Ok(out)
 }

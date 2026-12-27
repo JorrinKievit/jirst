@@ -41,7 +41,7 @@ pub enum MakeAs {
 
 impl MakeAs {
     /// And whether it is a live doc.
-    fn kind(self) -> (Kind, bool) {
+    pub fn kind(self) -> (Kind, bool) {
         match self {
             MakeAs::Page => (Kind::Page, false),
             MakeAs::LiveDoc => (Kind::Page, true),
@@ -537,6 +537,9 @@ fn place(
     let (kind, live) = spot.make.kind();
     let parent = spot.parent.filter(|_| kind == Kind::Page);
     let parent = parent.map(|it| real_id(change, it)).transpose()?;
+    if kind == Kind::Blog && !super::new_drafts::children(change, id)?.is_empty() {
+        return Ok(Err(NotNow::HasBelow));
+    }
     let old = read_content(change, id)?;
     let creating = rows::edits_of(change, id)?;
     let creating = creating.into_iter().find(|it| it.step == CREATE);

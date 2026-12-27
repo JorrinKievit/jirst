@@ -14,6 +14,7 @@ mod labels;
 mod long_task;
 mod lost;
 mod move_content;
+pub(in crate::wiki) mod new_drafts;
 mod owner;
 mod page_files;
 mod rename;
@@ -51,6 +52,7 @@ pub use self::{
     labels::label,
     long_task::{Doing, LongTask},
     move_content::Target,
+    new_drafts::{Left, Place as DraftPlace, Thrown, title_taken_text},
     page_files::{FileChange, FileRow, StoppedAbout, StoppedFile},
     spaces::{NewSpace, SpaceChange},
 };
@@ -545,6 +547,9 @@ pub enum NotNow {
     /// Confluence has it already, and only an unpublished page can still move there.
     #[error("This has a place in Confluence already, and can't get another one here")]
     HasPlace,
+    /// A blog post isn't in the tree.
+    #[error("There is something below this page, so it can't be a blog post")]
+    HasBelow,
     #[error("Publish the page above this one first")]
     AboveIsNew,
     #[error("Only a published page has an owner that can change, and not the overview of a space")]

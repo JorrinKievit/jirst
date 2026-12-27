@@ -119,6 +119,10 @@ impl Link {
         }
     }
 
+    pub fn address(&self) -> &str {
+        &self.url
+    }
+
     pub fn from(self, from: Where) -> Link {
         Link { from, ..self }
     }
@@ -261,6 +265,7 @@ impl Shell {
             }
             // Only content goes beside the main screen.
             Some(Goes::Screen(screen)) => self.go(screen, window, cx),
+            None if self.offers_missing_page(link, window, cx) => {}
             None => self.browse(link, window, cx),
         }
     }

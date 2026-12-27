@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use super::{Content, Kind, Life, Space, Store};
+use super::{Content, Kind, Life, Space, Store, edits::MakeAs, reading_time::words};
 use crate::store::StoreError;
 
 /// How many are in [`Home::last`].
@@ -52,6 +52,18 @@ pub struct Item {
     pub is_gone: bool,
 }
 
+/// What a list of drafts says about one, next to its title.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Drafted {
+    /// `None` when the copy can't read the text.
+    pub words: Option<usize>,
+    /// The title of what it goes below, when that isn't the overview. Only of one that is only here.
+    pub above: Option<String>,
+    /// What it was below is gone, see [`Store::draft_place`].
+    pub is_lost: bool,
+}
+
 /// Something that this person did.
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
@@ -93,6 +105,8 @@ pub struct Home {
     /// With when anyone changed it.
     pub owned: Vec<(Item, Option<DateTime<Utc>>)>,
     pub drafts: Vec<Mine>,
+    /// About each of those.
+    pub drafted: HashMap<u64, Drafted>,
     /// The ones with a star and the ones that were asked for, by name.
     pub spaces: Vec<Space>,
     /// The ids of all spaces that are in the copy.
@@ -251,7 +265,26 @@ impl Store {
 
         let mut written = Vec::new();
         let mut last = worked.clone();
+        let mut drafted = HashMap::new();
         for draft in drafts {
+            let place = self.draft_place(draft.content)?;
+            let home = |space: u64| spaces.iter().find(|it| it.id == space)?.home;
+            // It can keep what it was started below, for when it is a page again.
+            let in_tree = place.filter(|it| it.spot.make != MakeAs::BlogPost);
+            let above = in_tree.and_then(|it| {
+                let parent = it.spot.parent?;
+                (home(it.spot.space) != Some(parent)).then_some(parent)
+            });
+            let above = above.map(|it| self.content(it)).transpose()?.flatten();
+            let about = Drafted {
+                words: draft.text.as_ref().map(|it| words(&it.doc)),
+                above: above.map(|it| match it.title.trim() {
+                    "" => "Untitled".into(),
+                    _ => it.title,
+                }),
+                is_lost: place.is_some_and(|it| it.is_lost),
+            };
+            drafted.insert(draft.content, about);
             put(&mut last, draft.content, Did::Wrote, draft.changed);
             let mut item = match others.get(&draft.content).or(current.get(&draft.content)) {
                 Some(content) => items.make(content)?,
@@ -404,6 +437,7 @@ impl Store {
             worked,
             owned,
             drafts: written,
+            drafted,
             spaces,
             known,
             starred,

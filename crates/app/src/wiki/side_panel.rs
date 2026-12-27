@@ -53,6 +53,41 @@ impl SidePanel {
         let front = self.before.iter().chain(&self.front);
         front.chain(behind).cloned().collect()
     }
+
+    /// The content behind it that has no view yet.
+    pub fn waiting(&self) -> impl Iterator<Item = u64> {
+        self.behind.iter().filter_map(|it| match it {
+            Waits::Content(id, _) => Some(*id),
+            _ => None,
+        })
+    }
+
+    /// Confluence made something that was only here.
+    pub fn content_is_made(&mut self, was: u64, now: u64) {
+        for it in &mut self.behind {
+            if let Waits::Content(id, _) = it
+                && *id == was
+            {
+                *id = now;
+            }
+        }
+    }
+
+    /// Nothing in here goes to this content any more. Whether it is in front, for
+    /// [`Shell::close_side`].
+    pub fn forget(&mut self, id: u64, cx: &gpui_kit::App) -> bool {
+        let is_other = |page: &Entity<PageView>| page.read(cx).id != id;
+        self.before.retain(is_other);
+        self.behind.retain_mut(|it| match it {
+            Waits::Page { page, before } => {
+                before.retain(is_other);
+                is_other(page)
+            }
+            Waits::Content(it, _) => *it != id,
+            Waits::Item(..) => true,
+        });
+        self.front.as_ref().is_some_and(|it| !is_other(it))
+    }
 }
 
 impl Shell {
@@ -134,7 +169,7 @@ impl Shell {
         let page = PageView::new(id, Where::Side, self, cx);
         page.update(cx, |page, cx| page.start_at(goal, cx));
         self.wiki.side.front = Some(page);
-        self.look_at_open(cx);
+        self.screen_changed(cx);
         cx.notify();
     }
 
@@ -230,7 +265,7 @@ impl Shell {
                     page.update(cx, |page, cx| page.show(cx));
                     self.wiki.side.front = Some(page);
                     self.wiki.side.before = before;
-                    self.look_at_open(cx);
+                    self.screen_changed(cx);
                 }
                 Waits::Content(id, goal) => self.show_at_side(id, goal, cx),
                 Waits::Item(item, part) => {
@@ -255,15 +290,25 @@ impl Shell {
         false
     }
 
+    /// What someone typed there is stored before anything is done with a draft that they left.
+    fn let_go_of_side(&mut self, cx: &mut Context<Self>) {
+        let side = &mut self.wiki.side;
+        let pages = std::mem::take(&mut side.before).into_iter();
+        for page in pages.chain(side.front.take()) {
+            if let Some(editor) = page.read(cx).editor.clone() {
+                editor.update(cx, |it, cx| it.let_go(cx));
+            }
+        }
+    }
+
     /// Closes what is in front, and gives the keyboard back to where it was.
     pub(crate) fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.wiki.side.front = None;
-        self.wiki.side.before.clear();
+        self.let_go_of_side(cx);
         cx.notify();
         if self.next_beside(window, cx) {
             return;
         }
-        self.look_at_open(cx);
+        self.screen_changed(cx);
         let back = self.wiki.side.back_to.take();
         // A link that scrolled away can't get it.
         let back = back.filter(|it| self.focus().contains(it, window) && it.is_rendered(window));
@@ -275,10 +320,9 @@ impl Shell {
     /// Closes the side panel for the screen that it was in the place of. What waits behind it stays,
     /// and the page on that screen says so.
     pub(crate) fn drop_side(&mut self, cx: &mut Context<Self>) {
-        let side = &mut self.wiki.side;
-        side.front = None;
-        side.before.clear();
-        side.back_to = None;
+        self.let_go_of_side(cx);
+        self.wiki.side.back_to = None;
+        self.leave_drafts(cx);
         self.tell_waiting(cx);
     }
 
@@ -326,7 +370,7 @@ impl Shell {
         };
         page.update(cx, |page, cx| page.show(cx));
         self.wiki.side.front = Some(page);
-        self.look_at_open(cx);
+        self.screen_changed(cx);
         self.focus_side(true, window, cx);
         cx.notify();
     }

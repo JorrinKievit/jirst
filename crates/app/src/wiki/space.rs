@@ -20,6 +20,7 @@ use gpui_kit::{
     prelude::*,
 };
 use jirst_core::{
+    edits::is_new,
     site::SiteUrl,
     wiki::{Space, Store, WikiEvent},
 };
@@ -547,6 +548,26 @@ impl Shell {
     /// The overview of a space is a page, so it opens as that when the copy has it. Then there is
     /// only one of it, with one editor and one place for "Back".
     pub(crate) fn settled(&self, spot: Spot) -> Spot {
+        let to_content = |id: u64| {
+            Screen::Wiki(WikiScreen::Content {
+                id: id.to_string(),
+                comment: None,
+                version: None,
+            })
+        };
+        // A page that was only here when someone was on it, such as at the last start.
+        if let Screen::Wiki(WikiScreen::Content { id, .. }) = &spot.screen
+            && let Some(id) = id.parse().ok().filter(|id| is_new(*id))
+        {
+            let now = self.wiki.copy.read(|store| store.content(id));
+            return match now.ok().flatten().flatten() {
+                Some(it) if it.id != id => Spot {
+                    screen: to_content(it.id),
+                    ..spot
+                },
+                _ => spot,
+            };
+        }
         let Screen::Wiki(WikiScreen::Space { space }) = &spot.screen else {
             return spot;
         };
@@ -560,11 +581,7 @@ impl Shell {
         });
         match home {
             Some(id) => Spot {
-                screen: Screen::Wiki(WikiScreen::Content {
-                    id: id.to_string(),
-                    comment: None,
-                    version: None,
-                }),
+                screen: to_content(id),
                 ..spot
             },
             None => spot,

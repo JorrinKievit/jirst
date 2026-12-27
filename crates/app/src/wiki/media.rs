@@ -340,6 +340,12 @@ impl PageMedia {
         })
     }
 
+    /// Confluence has the page now, by this id.
+    pub(super) fn is_made(&mut self, id: u64) {
+        self.page = id;
+        self.forget_lists(None);
+    }
+
     /// Nothing of a page that someone may not see stays.
     pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
         self.is_gone = true;

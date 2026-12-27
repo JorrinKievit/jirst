@@ -323,7 +323,7 @@ Left out, because the text of the page has another way to show it: first line an
 - Entries of the sidebar can be hidden and moved, by dragging and with the keyboard, on this computer.
 - Shortcuts of a space: a page, a space or an address, in your own order. The menu says that they are only yours.
 - When sync has a problem, the sidebar says so, as it does for Jira. The words are in `WikiEvent::Problem`, and `None` takes them away. Until this is built, nothing shows them.
-- Drafts and tasks have their entry here. **With C29:** the list of drafts. **With C42:** tasks.
+- Drafts and tasks have their entry here. What someone can do with a draft came with C29, see plan 42 task 4. **With C42:** tasks.
 
 **As built**
 - `Store::home` in the core makes all lists in one read, away from the screen: the last five, visited, worked on, owned, drafts, starred, news and popular. `HomePage` shows them as "For you", "Recent", "Starred" and "Drafts".
@@ -336,7 +336,7 @@ Left out, because the text of the page has another way to show it: first line an
 - Shortcuts are in the settings on this computer, by id, so a title that this person lost isn't in them. One whose page went says so and stays until you remove it. They are above the content tree, and move by dragging or with "Move up" and "Move down" in their menu.
 - When Jirst can't read the shortcuts of a space it shows no list and changes nothing, so a newer version of Jirst finds them again. When it can't save them, it says so and the list stays as it was.
 - "Try again" next to a problem of sync also wakes the parts that were waiting after an error.
-- **With C29:** "Drafts" lists what is on this computer. C29 adds what someone can do with one there. **With C41:** what you watch joins "What happened". **With C42:** the entry of tasks opens a screen that isn't built yet.
+- "Drafts" lists what is on this computer. Each row says where it goes and how many words it has, and its menu opens, publishes and deletes it (C29). **With C41:** what you watch joins "What happened". **With C42:** the entry of tasks opens a screen that isn't built yet.
 
 **Help** (`use-home-to-jump-into-work-and-see-whats-happening`, `what-is-the-new-navigation-in-confluence`, `save-a-page-for-later`), read on 2026-12-27.
 
@@ -373,7 +373,7 @@ Left out, because the text of the page has another way to show it: first line an
 **Behaviour**
 - **All spaces:** cards or a list, which is remembered. Filter by title, by category, and by one of: all, starred, team, personal, archived. Icon, name, star, description, categories. A category on a card filters too.
 - **A space** opens on its overview, which is a page. Above it are the name of the space, its star and its menu, next to "Edit".
-- **Blog:** posts by month, newest first, with author, date and the start of the text. "Go to month" jumps. "New blog post" comes with C29.
+- **Blog:** posts by month, newest first, with author, date and the start of the text. "Go to month" jumps. "New blog post" is above the list, and in the middle when there are none.
 - The palette has "Open the overview of this space", "Open the blog of this space" and "Open your personal space".
 
 **Decided**
@@ -400,7 +400,7 @@ Left out, because the text of the page has another way to show it: first line an
 | The menu "Spaces" with recent and starred spaces, six spaces on "For you" | C21 |
 | The overview is the first page, and you edit it like others | Built |
 | The blog by date, newest first, older ones by scrolling | Built, with months and a way to jump |
-| "+" next to "Blog" for a new post | C29 |
+| "+" next to "Blog" for a new post | Built with C29, under the pointer |
 | Your personal space, from the menu of your profile | In the palette and under "Personal spaces". Making one is for C44 |
 | Description, categories, home page, name, archiving and deleting, in the space settings | C44, with the edits of C52 |
 | Header picture of the overview | C34 |

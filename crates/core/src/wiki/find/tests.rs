@@ -647,3 +647,22 @@ fn labels_with_counts() {
         assert_eq!(site.ids(&with(Filters::labels(&[label]))).len(), count);
     }
 }
+
+#[test]
+fn places_by_name() {
+    let known = Site::new().known();
+    let named = |words: &[&str], space: u64, max: usize| {
+        let found = known.named(words, space, max, |_| true).into_iter();
+        found.map(|it| it.id).collect::<Vec<_>>()
+    };
+    assert_eq!(named(&[], 8, 10), [7], "only of the space");
+    assert_eq!(named(&["cafe", "the"], 7, 10), [4]);
+    // The archived space only when someone is in it.
+    assert_eq!(named(&["invoice"], 7, 10), [2]);
+    assert_eq!(named(&["invoice"], 8, 10), [7, 2]);
+    assert_eq!(named(&["invoice"], 8, 1), [7]);
+    // What doesn't fit takes no room from what does.
+    let first = named(&[], 7, 1)[0];
+    let fits = known.named(&[], 7, 1, |it| it.id != first);
+    assert!(fits.len() == 1 && fits[0].id != first);
+}

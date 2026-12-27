@@ -118,6 +118,34 @@ impl Known {
         found.map(|it| &*it.1)
     }
 
+    /// What has all of these words in its title and fits, for a list of places to choose from. What
+    /// is in this space comes first, and without words nothing else does. The words are as [`fold`]
+    /// gives them.
+    pub fn named(
+        &self,
+        words: &[&str],
+        space: u64,
+        max: usize,
+        fits: impl Fn(&Content) -> bool,
+    ) -> Vec<&Content> {
+        let fits = |it: &Content, title: &String| {
+            words.iter().all(|word| title.contains(word)) && fits(it)
+        };
+        let fits = &fits;
+        let found = |in_space: bool| {
+            let all = self.content.iter().zip(&self.titles);
+            let found = all.filter(move |(it, title)| match it.space == space {
+                true => in_space && fits(it, title),
+                false => {
+                    let is_asked = !words.is_empty() && !self.is_archived(it.space);
+                    !in_space && is_asked && fits(it, title)
+                }
+            });
+            found.map(|it| it.0)
+        };
+        found(true).chain(found(false)).take(max).collect()
+    }
+
     /// The titles above it, the highest first, without the overview of the space.
     pub fn above(&self, id: u64) -> Vec<&str> {
         let mut out = Vec::new();

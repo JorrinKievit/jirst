@@ -11,12 +11,15 @@ mod comment_field;
 mod comments;
 pub mod comparison;
 pub mod copy;
+pub mod create;
 mod details;
+mod drafts;
 pub mod edit;
 mod edit_bar;
 mod entries;
 mod file_forms;
 pub mod finder;
+mod first_publish;
 mod halves;
 mod header;
 pub mod home;
@@ -47,6 +50,8 @@ mod versions;
 
 #[cfg(test)]
 mod comments_tests;
+#[cfg(test)]
+mod create_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -102,6 +107,8 @@ pub(crate) struct Wiki {
     /// For everything that searches.
     pub finder: Entity<Finder>,
     pub side: side_panel::SidePanel,
+    /// The drafts on the screen that Confluence doesn't have, to know when someone leaves one.
+    pub drafts: Vec<u64>,
     /// How far someone was in pages whose view is gone, for "Back".
     pub places: Places,
     /// The login stopped working, so nothing new comes.
@@ -134,6 +141,7 @@ impl Wiki {
             tree: None,
             finder: cx.new(|_| finder),
             side: side_panel::SidePanel::default(),
+            drafts: Vec::new(),
             places: Places::default(),
             is_signed_out: false,
             problem: None,
@@ -181,8 +189,14 @@ impl Shell {
         side.filter(|_| in_side || main.is_none()).or(main)
     }
 
+    /// Something else came on the screen.
+    pub(crate) fn screen_changed(&mut self, cx: &mut Context<Self>) {
+        self.look_at_open(cx);
+        self.leave_drafts(cx);
+    }
+
     /// Has sync keep fresh what is on the screen. The side panel was opened last.
-    pub(crate) fn look_at_open(&self, cx: &App) {
+    fn look_at_open(&self, cx: &App) {
         let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki()) else {
             return;
         };
@@ -259,13 +273,13 @@ impl Shell {
         let waiting = self.side_counts().0;
         let is_free = !self.shows_side() && self.panel.read(cx).item().is_none();
         // A page has it in its own row.
-        if waiting == 0 || !is_free || self.open_page().is_some() {
-            return Vec::new();
-        }
-        let next = side_panel::next(waiting, "Show what waits in the side panel");
-        let next =
-            next.on_click(cx.listener(|shell, _, window, cx| shell.show_waiting(window, cx)));
-        vec![next.into_any_element()]
+        let has_next = waiting > 0 && is_free && self.open_page().is_none();
+        let next = has_next.then(|| {
+            let next = side_panel::next(waiting, "Show what waits in the side panel");
+            next.on_click(cx.listener(|shell, _, window, cx| shell.show_waiting(window, cx)))
+                .into_any_element()
+        });
+        next.into_iter().chain(self.create_button(cx)).collect()
     }
 
     /// Below the screens in the sidebar, in the room that they leave.

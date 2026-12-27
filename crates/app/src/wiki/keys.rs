@@ -5,7 +5,7 @@ use gpui_kit::{Context, Div};
 use crate::{
     shell::Shell,
     shortcuts::Group,
-    wiki::{comparison, edit, inline, links, page_files, side},
+    wiki::{comparison, create, edit, inline, links, page_files, side},
 };
 
 /// The shortcuts of a feature, below a heading of their own in the list.
@@ -24,6 +24,5 @@ pub const KEYS: &[Keys] = &[
     page_files::KEYS,
     inline::KEYS,
     comparison::KEYS,
-    #[cfg(test)]
-    super::tests::MADE_UP,
+    create::KEYS,
 ];

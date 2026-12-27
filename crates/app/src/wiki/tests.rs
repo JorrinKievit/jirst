@@ -1,11 +1,8 @@
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{
-    Context, Div, TestAppContext, VisualTestContext, Window, actions, prelude::*, px, size,
-};
+use gpui_kit::{Context, TestAppContext, VisualTestContext, Window, px, size};
 use jirst_core::sync::SyncEvent;
 
 use super::{
-    keys::Keys,
     screens::WikiScreen,
     side::{NOT_HERE, Side},
 };
@@ -17,29 +14,7 @@ use crate::{
     edit::tests::edits,
     screens::Screen,
     shell::Shell,
-    shortcuts::{Group, Place, Shortcut},
     testing::TestApp,
-};
-
-actions!(jirst, [MadeUpAction]);
-
-const MADE_UP_URL: &str = "https://example.com/made-up";
-
-/// Stands for what `C` does in Confluence, until a feature has it.
-pub const MADE_UP: Keys = Keys {
-    group: Group {
-        name: "Made up",
-        shortcuts: &[Shortcut {
-            name: "Made up",
-            side: Some(Side::Confluence),
-            place: Place::Main,
-            keys: &["c"],
-            action: || Box::new(MadeUpAction),
-        }],
-    },
-    act: |root: Div, cx| {
-        root.on_action(cx.listener(|_, _: &MadeUpAction, _, cx| cx.open_url(MADE_UP_URL)))
-    },
 };
 
 const KEY: &str = "secondary-alt-j";
@@ -320,14 +295,15 @@ fn one_letter_two_meanings(cx: &mut TestAppContext) {
     let makes = |app: &mut TestApp| with(app, |shell, _, _| shell.creating.is_some());
     app.click("side-confluence");
     press(&mut app, "c");
-    assert_eq!(app.cx.opened_url().as_deref(), Some(MADE_UP_URL));
+    let said = with(&mut app, |shell, _, _| shell.last_said());
+    assert!(said.starts_with("Open a space first"), "{said}");
     assert!(!makes(&mut app));
     // Its keys show first, and those of Jira say so.
     press(&mut app, "?");
     let top = |app: &mut TestApp, label: &str| {
         app.window(|window, _| window.find_by_label(label).bounds().top())
     };
-    let ours = top(&mut app, "Made up: C");
+    let ours = top(&mut app, "Create a page: C");
     assert!(ours < top(&mut app, "Create work item: C"));
     press(&mut app, "escape");
     app.wait(std::time::Duration::from_secs(1));

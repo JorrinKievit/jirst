@@ -263,7 +263,8 @@ impl Store {
         let nodes = read_nodes(&self.db, space)?;
         let nodes = with_edits(&self.db, space, nodes)?;
         let is_archived = |it: &Node| it.status == Life::Archived;
-        let (mut archived, nodes): (Vec<_>, Vec<_>) = nodes.into_iter().partition(is_archived);
+        let (mut archived, mut nodes): (Vec<_>, Vec<_>) = nodes.into_iter().partition(is_archived);
+        self.catch_drafts(space, &mut nodes)?;
         archived.sort_by_cached_key(|it| (crate::search::fold(&it.title), it.id));
         let (rows, other) = in_tree_order(nodes);
         Ok(Tree {

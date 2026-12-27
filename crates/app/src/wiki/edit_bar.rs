@@ -22,11 +22,12 @@ use gpui_kit::{
 };
 use jirst_core::wiki::{
     Life,
-    edits::{Remark, WikiEdit, WikiState},
+    edits::{MakeAs, Remark, WikiEdit, WikiState},
 };
 
 use super::{
     ask,
+    drafts::LOST,
     edit::{self, EditPage, How, Shows},
     page::{PageView, has_text},
 };
@@ -34,17 +35,27 @@ use crate::{
     panel::{time_text, when},
     shortcuts,
     theme::{ActiveRoles, lifted_shadow},
-    ui::title,
+    ui::{Hint, title},
 };
 
 // In the row above the editor.
 
 /// Whether there is something that readers don't see yet.
 pub fn state(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    let is_live = makes(it) == Some(MakeAs::LiveDoc);
     let (words, more) = match (it.has_trouble, it.has_draft) {
         (true, _) => (
             "Not stored",
             "Jirst can't write in its copy now. It tries again by itself.",
+        ),
+        _ if is_live => (
+            "Not in Confluence yet",
+            "Only you can see it, on this computer. Close it with a title, and Jirst makes it in \
+             Confluence.",
+        ),
+        _ if it.first.is_some() => (
+            "Not published yet",
+            "Only you can see it, on this computer, until you publish it.",
         ),
         (_, true) => (
             "Unpublished changes",
@@ -71,7 +82,9 @@ pub fn state(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Optio
             row.child(icon.text_color(cx.roles().warning))
         })
         .child(match (it.is_tight, words) {
-            (true, "Unpublished changes") => "Draft",
+            (true, "Unpublished changes" | "Not published yet" | "Not in Confluence yet") => {
+                "Draft"
+            }
             _ => words,
         })
         .tooltip(move |window, cx| Tooltip::new(more).build(window, cx));
@@ -95,7 +108,49 @@ pub fn preview(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Opt
     Some(button.into_any_element())
 }
 
-pub fn more(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+/// As what a page is published that is only here.
+fn makes(it: &EditPage) -> Option<MakeAs> {
+    Some(it.first?.spot.make)
+}
+
+/// What a page can be until it is published.
+pub const MAKES: [(MakeAs, &str); 3] = [
+    (MakeAs::Page, "Page"),
+    (MakeAs::LiveDoc, "Live doc"),
+    (MakeAs::BlogPost, "Blog post"),
+];
+
+/// For a page that is only here.
+fn more_of_new(now: MakeAs, cx: &mut Context<EditPage>) -> AnyElement {
+    let view = cx.weak_entity();
+    let button = Button::new("more-publishing")
+        .ghost()
+        .small()
+        .icon(IconName::Ellipsis)
+        .accessibility_label("Publish as something else, or delete")
+        .hint("Publish as something else, or delete")
+        .dropdown_menu(move |menu: PopupMenu, _, _| {
+            let menu = MAKES.into_iter().fold(menu, |menu, (make, name)| {
+                let view = view.clone();
+                let name = format!("Publish as {}", name.to_lowercase());
+                let item = PopupMenuItem::new(name).checked(make == now);
+                menu.item(item.on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.becomes(make, cx));
+                }))
+            });
+            let view = view.clone();
+            let delete = PopupMenuItem::new("Delete draft").icon(IconName::Trash);
+            menu.separator().item(delete.on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.ask_discard(window, cx));
+            }))
+        });
+    button.into_any_element()
+}
+
+pub fn more(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    if let Some(now) = makes(it) {
+        return Some(more_of_new(now, cx));
+    }
     type Act = fn(&mut EditPage, &mut Window, &mut Context<EditPage>);
     let view = cx.weak_entity();
     let item = move |name: &'static str, icon: IconName, act: Act| {
@@ -150,21 +205,30 @@ pub fn more(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<
     Some(button.into_any_element())
 }
 
-pub fn close(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+pub fn close(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
     let button = Button::new("close-editor")
         .ghost()
         .small()
         .label("Close")
-        .tooltip("Stop editing. Your draft stays")
+        .tooltip(match makes(it) {
+            Some(MakeAs::LiveDoc) => "Stop editing. With a title it goes to Confluence",
+            _ => "Stop editing. Your draft stays",
+        })
         .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
     Some(button.into_any_element())
 }
 
-pub fn publish(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+pub fn publish(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    let (label, tooltip) = match makes(it) {
+        // It has no versions to publish.
+        Some(MakeAs::LiveDoc) => ("Create live doc", "Make it in Confluence"),
+        Some(_) => ("Publish…", "Choose where it goes and publish it"),
+        None => ("Publish", "Publish"),
+    };
     let button = Button::new("publish")
         .primary()
         .small()
-        .label("Publish")
+        .label(label)
         .on_click(cx.listener(|this, _, window, cx| this.publish(How::default(), window, cx)));
     // The button itself looks for its key around the tooltip, where there is no editor.
     let around = div()
@@ -173,7 +237,7 @@ pub fn publish(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Opti
         .tooltip(move |window, cx| {
             let keys = shortcuts::keys_of(&edit::Publish, true);
             let keys = keys.map(|it| Kbd::label(shortcuts::spoken(it)));
-            Tooltip::new("Publish").key_binding(keys).build(window, cx)
+            Tooltip::new(tooltip).key_binding(keys).build(window, cx)
         });
     Some(around.into_any_element())
 }
@@ -232,6 +296,14 @@ fn all_lines(it: &EditPage, cx: &Context<EditPage>) -> Vec<Line> {
                 |it, _, cx| it.copy_text(cx),
                 cx,
             )],
+        });
+    }
+    if it.first.is_some_and(|it| it.is_lost) && !it.knows_lost {
+        all.push(Line {
+            id: "place-lost",
+            text: LOST.into(),
+            is_warning: true,
+            buttons: vec![dismiss("close-lost-place", |it| it.knows_lost = true, cx)],
         });
     }
     let page = it.page.upgrade();
@@ -373,19 +445,23 @@ fn about_publish(edit: &WikiEdit, is_conflict: bool, cx: &Context<EditPage>) -> 
 }
 
 /// Below the title, because that is what it's about.
-pub fn title_problem(problem: &'static str, cx: &App) -> AnyElement {
+pub fn title_problem(problem: SharedString, cx: &App) -> AnyElement {
     let icon = Icon::new(IconName::CircleX).size_4().flex_shrink_0();
     h_flex()
         .id("title-problem")
         .role(Role::Group)
-        .aria_label(problem)
+        .aria_label(problem.clone())
         .test_support()
         .pt_1()
         .gap_2()
         .text_sm()
         .text_color(cx.roles().danger)
         .child(icon)
-        .child(LiveRegion::new("title-problem-says", problem))
+        .child(
+            div()
+                .min_w_0()
+                .child(LiveRegion::new("title-problem-says", problem)),
+        )
         .into_any_element()
 }
 
@@ -514,6 +590,9 @@ fn note(id: &'static str, text: SharedString, buttons: Vec<Button>, cx: &App) ->
 
 /// "You have unpublished changes from 14:20", also after a crash.
 pub fn draft(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    if page.first.is_some() {
+        return Some(new_draft(page, cx));
+    }
     let at = page.draft?;
     let text = format!("You have unpublished changes from {}", moment(at));
     let discard = Button::new("discard-draft")
@@ -533,6 +612,30 @@ pub fn draft(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opt
         .label("Go on editing")
         .on_click(cx.listener(|page, _, window, cx| page.start_edit(window, cx)));
     Some(note("draft-note", text.into(), vec![discard, go_on], cx))
+}
+
+/// The same for a page that is only here.
+fn new_draft(page: &PageView, cx: &mut Context<PageView>) -> AnyElement {
+    let what = page.kind().to_lowercase();
+    let is_live = page.first.is_some_and(|it| it.spot.make == MakeAs::LiveDoc);
+    let mut text = format!("This {what} is a draft. Only you can see it, on this computer.");
+    if page.first.is_some_and(|it| it.is_lost) {
+        text += &format!(" {LOST}");
+    }
+    let button = |id: &'static str, label: &'static str| Button::new(id).small().label(label);
+    let delete = button("delete-draft", "Delete")
+        .ghost()
+        .accessibility_label("Delete this draft")
+        .on_click(cx.listener(|page, _, window, cx| page.discard_draft(window, cx)));
+    let label = match is_live {
+        true => "Create live doc",
+        false => "Publish…",
+    };
+    let publish = button("publish-draft", label)
+        .on_click(cx.listener(|page, _, window, cx| page.publish_draft(window, cx)));
+    let go_on = button("edit-draft", "Go on editing")
+        .on_click(cx.listener(|page, _, window, cx| page.start_edit(window, cx)));
+    note("draft-note", text.into(), vec![delete, publish, go_on], cx)
 }
 
 /// What there is to know about what this person published.
@@ -562,7 +665,11 @@ pub fn remarks(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> O
 
 /// In a word, and whether someone has to do something.
 pub fn word_of(edit: &WikiEdit) -> (&'static str, bool) {
+    // A folder or smart link, which has nothing to publish.
+    let is_made = edit.step == "make";
     match edit.state {
+        WikiState::Waiting | WikiState::Sending if is_made => ("Not in Confluence yet", false),
+        WikiState::Refused(_) if is_made => ("Not made", true),
         WikiState::Waiting | WikiState::Sending => ("Publishing", false),
         WikiState::Asks => ("Needs an answer", true),
         WikiState::Conflict => ("Conflict", true),

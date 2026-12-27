@@ -19,7 +19,10 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use jirst_core::wiki::{Asked, Kind, Life, PageStatus, WikiCommand};
+use jirst_core::{
+    edits::is_new,
+    wiki::{Asked, Kind, Life, PageStatus, WikiCommand},
+};
 
 use super::{
     links::{How, Link, LinkMenu, OpenAtSide, OpenBehind, look_of},
@@ -246,6 +249,8 @@ pub fn life(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
     let what = page.kind().to_lowercase();
     let (icon, text) = match content.status {
         Life::Current => return None,
+        // The note about the draft says it, with what someone can do.
+        Life::Draft if is_new(content.id) => return None,
         Life::Draft => (
             IconName::Pencil,
             format!("This {what} is a draft. It isn't published yet."),

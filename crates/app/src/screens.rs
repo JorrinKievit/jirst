@@ -418,6 +418,50 @@ impl Screens {
         pages.filter_map(|(_, view)| view.clone().downcast().ok())
     }
 
+    /// The page of Confluence that is on the main screen, also when that lists its files.
+    pub fn shown_content(&self) -> Option<u64> {
+        content_of(&self.here.as_ref()?.screen)
+    }
+
+    /// The page of Confluence that waits on the other side.
+    pub fn waiting_content(&self) -> Option<u64> {
+        content_of(self.left.as_ref()?.screen())
+    }
+
+    /// Confluence has this content now, by another id than it had here. Whether that is on the main
+    /// screen.
+    pub fn content_is_made(&mut self, was: u64, now: u64) -> bool {
+        let rename = |screen: &mut Screen| {
+            let is_it = content_of(screen) == Some(was);
+            if let Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id }) =
+                screen
+                && is_it
+            {
+                *id = now.to_string();
+            }
+            is_it
+        };
+        let ways = self.before.iter_mut().chain(&mut self.after);
+        ways.for_each(|it| _ = rename(&mut it.screen));
+        self.views.iter_mut().for_each(|it| _ = rename(&mut it.0));
+        if let Some(left) = &mut self.left {
+            rename(left.screen_mut());
+        }
+        self.here.as_mut().is_some_and(|it| rename(&mut it.screen))
+    }
+
+    /// "Back" and "Forward" don't go to this content any more, because it is gone.
+    pub fn forget_way_to(&mut self, id: u64) {
+        let is_other = |spot: &Spot| content_of(&spot.screen) != Some(id);
+        self.before.retain(is_other);
+        self.after.retain(is_other);
+        self.left.take_if(|it| content_of(it.screen()) == Some(id));
+    }
+
+    pub fn forget_view_of(&mut self, id: u64) {
+        self.views.retain(|(it, _)| content_of(it) != Some(id));
+    }
+
     /// The list of dashboards, also when another screen is open.
     pub fn dashboard_list(&self) -> Option<Entity<Dashboards>> {
         let mut views = self.views.iter();
@@ -490,6 +534,16 @@ impl Screens {
             (label.into(), (it.screen)())
         });
         tabs.chain(entries).chain(there).collect()
+    }
+}
+
+/// The page or other content of Confluence that a screen is about.
+fn content_of(screen: &Screen) -> Option<u64> {
+    match screen {
+        Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id }) => {
+            id.parse().ok()
+        }
+        _ => None,
     }
 }
 
@@ -700,6 +754,27 @@ impl Shell {
             self.show(to, window, cx);
             self.uncover_page(window, cx);
         }
+    }
+
+    /// What the open screen of Confluence was about is gone. Goes to the one before it, and with
+    /// nothing there to this.
+    pub(crate) fn leave_screen(
+        &mut self,
+        or: Option<Screen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = Side::Confluence;
+        let is_near = self.screens.before.last().is_some_and(|it| it.side == side);
+        let before = is_near.then(|| self.next_spot(|screens| &mut screens.before));
+        let to = before.flatten().unwrap_or(Spot {
+            screen: or.unwrap_or(Screen::Wiki(WikiScreen::Home)),
+            board: None,
+            side,
+        });
+        let to = self.settled(to);
+        self.show(to, window, cx);
+        self.uncover_page(window, cx);
     }
 
     pub fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -915,7 +990,7 @@ impl Shell {
             }
         }
         self.dashboard_opened(cx);
-        self.look_at_open(cx);
+        self.screen_changed(cx);
         self.follow_in_tree(window, cx);
         self.show_board(cx);
         self.follow_plan(cx);

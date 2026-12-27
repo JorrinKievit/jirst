@@ -25,6 +25,7 @@ use gpui_kit::{
     px, size,
 };
 use jirst_core::{
+    edits::is_new,
     search::fold,
     site::SiteUrl,
     store::StoreError,
@@ -35,6 +36,8 @@ use jirst_core::{
 
 use super::{
     copy::WikiCopy,
+    create::{self, Below, What},
+    drafts::untitled,
     hover::{self, About},
     links::{How, look_of},
     page::{Where, has_text},
@@ -101,6 +104,28 @@ pub const ROW_ACTIONS: &[RowAction] = &[
         icon: IconName::Pencil,
         is_there: |_, node| has_text(node.kind),
         run: |tree, id, window, cx| tree.edit(id, window, cx),
+    },
+    RowAction {
+        name: "Create below",
+        icon: IconName::Plus,
+        is_there: |tree, node| tree.may_make_below(node),
+        run: |tree, id, window, cx| {
+            let key = match tree.tree.is_home(id) {
+                true => Key::Overview,
+                false => Key::Content(id),
+            };
+            tree.create_below(key, window, cx);
+        },
+    },
+    RowAction {
+        name: "Delete draft",
+        icon: IconName::Trash,
+        is_there: |_, node| is_new(node.id) && has_text(node.kind) && node.status == Life::Draft,
+        run: |tree, id, window, cx| {
+            tree.in_shell(window, cx, move |shell, _, cx| {
+                shell.delete_new_draft(id, cx)
+            });
+        },
     },
     RowAction {
         name: "Add to shortcuts",
@@ -228,6 +253,10 @@ pub struct TreeView {
     waits_for: Option<u64>,
     /// The same for a whole space.
     waits_for_space: Option<u64>,
+    /// Someone made this, so its row comes into view when it is there.
+    shows_soon: Option<u64>,
+    /// What Confluence made, with the id from before that. For as long as the rows have the old one.
+    made: Vec<(u64, u64)>,
     search: Entity<InputState>,
     filter: Option<Filter>,
     /// What is wrong with the words in the search.
@@ -317,6 +346,8 @@ impl TreeView {
                 shown: Shown::Nothing,
                 waits_for: None,
                 waits_for_space: None,
+                shows_soon: None,
+                made: Vec::new(),
                 search,
                 filter: None,
                 wrong: None,
@@ -343,6 +374,49 @@ impl TreeView {
 
     pub fn space(&self) -> Option<u64> {
         self.space.as_ref().map(|it| it.id)
+    }
+
+    pub fn open_space(&self) -> Option<&Space> {
+        self.space.as_ref()
+    }
+
+    /// Brings the row of something new into view, as soon as it is there.
+    pub fn show_soon(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.shows_soon = Some(id);
+        self.show_new(cx);
+    }
+
+    fn show_new(&mut self, cx: &mut Context<Self>) {
+        let new = self.shows_soon.take_if(|id| self.tree.node(*id).is_some());
+        let Some(id) = new else { return };
+        self.change(|tree, look| tree.reveal(id, look), None, cx);
+        if let Some(at) = place(&self.rows, Key::Content(id)) {
+            self.go_to(at, cx);
+        }
+    }
+
+    /// Everything here that is about the old id is about the new one.
+    fn take_made(&mut self) {
+        let made = self
+            .made
+            .extract_if(.., |(_, id)| self.tree.node(*id).is_some());
+        let made: Vec<_> = made.collect();
+        for (was, id) in made {
+            if self.look.open.remove(&was) {
+                self.look.open.insert(id);
+                self.save_look();
+            }
+            for key in [&mut self.cursor, &mut self.pointed].into_iter().flatten() {
+                if *key == Key::Content(was) {
+                    *key = Key::Content(id);
+                }
+            }
+            for row in &mut self.rows {
+                if row.key == Key::Content(was) {
+                    row.key = Key::Content(id);
+                }
+            }
+        }
     }
 
     /// Whether it is in the tree of this space.
@@ -636,11 +710,13 @@ impl TreeView {
         self.has_cards = hover::is_on(&self.local);
         self.tree = Tree::new(read.tree, read.space.home, read.visits);
         self.space = Some(read.space);
+        self.take_made();
         self.arrange(cx);
         if let Some(id) = self.waits_for.filter(|id| self.tree.node(*id).is_some()) {
             self.waits_for = None;
             self.reveal(id, cx);
         }
+        self.show_new(cx);
     }
 
     /// Reads the open space again, on another thread.
@@ -686,6 +762,20 @@ impl TreeView {
 
     /// News from sync.
     pub(super) fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
+        if let WikiEvent::Made { was, id } = event {
+            self.made.push((*was, *id));
+            if self.shown == Shown::Content(*was) {
+                self.shown = Shown::Content(*id);
+            }
+            for waits in [&mut self.waits_for, &mut self.shows_soon]
+                .into_iter()
+                .flatten()
+            {
+                if *waits == *was {
+                    *waits = *id;
+                }
+            }
+        }
         // They can be about any space.
         if matches!(
             event,
@@ -1072,10 +1162,63 @@ impl TreeView {
         Some(url.into())
     }
 
-    fn open_menu_with_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = place(&self.rows, key) else {
+    /// What someone may do there is only looked up after a press.
+    fn may_make_below(&self, node: &Node) -> bool {
+        let space = self.space.as_ref();
+        let is_there = matches!(node.status, Life::Current | Life::Draft);
+        is_there && space.is_some_and(|it| it.may_make(Kind::Page))
+    }
+
+    fn new_post(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(space) = self.space.clone() else {
             return;
         };
+        let below = Below {
+            space,
+            parent: None,
+        };
+        self.in_shell(window, cx, move |shell, window, cx| {
+            shell.create_content(What::BlogPost, Some(below), window, cx);
+        });
+    }
+
+    /// Opens the menu that makes something below this row.
+    fn create_below(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(at), Some(space)) = (self.below_row(key), self.space.clone()) else {
+            return;
+        };
+        self.cursor = Some(key);
+        self.hide_card();
+        // The menu gives the keyboard back to what had it.
+        self.focus.focus(window, cx);
+        let id = self.content_of(key).filter(|id| space.home != Some(*id));
+        let content = id.map(|id| self.copy.read(|store| store.content(id)));
+        let content = content.and_then(|it| it.ok()?.flatten());
+        let shell = self.shell.clone();
+        if content.as_ref().is_some_and(|it| !it.may_make_below()) {
+            cx.defer(move |cx| {
+                let text = "Confluence doesn't let you make something below this";
+                let _ = shell.update(cx, |shell, cx| shell.say(text.into(), cx));
+            });
+            return;
+        }
+        let parent = content.map(|it| (it.id, untitled(&it.title)));
+        let below = Below { space, parent };
+        self.in_shell(window, cx, move |shell, window, cx| {
+            shell.open_create_menu(below, at, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn open_menu_with_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.below_row(key) {
+            self.open_menu(key, at, window, cx);
+        }
+    }
+
+    /// Where the menu of this row goes, which comes into view.
+    fn below_row(&mut self, key: Key) -> Option<Point<Pixels>> {
+        let at = place(&self.rows, key)?;
         let list = self.scroll.bounds();
         // The menu needs the place of the row now, and not after the next frame.
         let mut offset = self.scroll.offset();
@@ -1084,7 +1227,7 @@ impl TreeView {
         offset.y = offset.y.max(-top).min(lowest.max(-top));
         self.scroll.set_offset(offset);
         let below = list.top() + self.scroll.offset().y + ROW * (at + 1) as f32;
-        self.open_menu(key, point(list.left() + px(24.), below), window, cx);
+        Some(point(list.left() + px(24.), below))
     }
 
     fn open_menu(
@@ -1137,10 +1280,12 @@ impl TreeView {
             if self.pointed == Some(key) {
                 self.pointed = None;
                 self.close_card_soon(cx);
+                cx.notify();
             }
             return;
         }
         self.pointed = Some(key);
+        cx.notify();
         // From one row to the next the card goes along.
         let after = match self.card.is_some() {
             true => Duration::ZERO,
@@ -1268,6 +1413,40 @@ impl TreeView {
                 }));
             unseen(div().flex_shrink_0().child(more)).group_hover("content-row", seen)
         });
+        let below = match key {
+            Key::Overview => self.content_of(key).and_then(|id| self.tree.node(id)),
+            _ => node,
+        };
+        let is_blog = key == Key::Blog;
+        let may_create = match is_blog {
+            true => self
+                .space
+                .as_ref()
+                .is_some_and(|it| it.may_make(Kind::Blog)),
+            false => below.is_some_and(|it| self.may_make_below(it)),
+        };
+        // Only under the pointer, because it takes room from the title.
+        let create = (may_create && self.pointed == Some(key)).then(|| {
+            let (hint, label) = match is_blog {
+                true => ("New blog post", "New blog post".into()),
+                false => ("Create below this", format!("Create below {name}")),
+            };
+            let create = Button::new(id_of("create", key))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Plus)
+                .tab_stop(false)
+                .tooltip(hint)
+                .accessibility_label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    match is_blog {
+                        true => this.new_post(window, cx),
+                        false => this.create_below(key, window, cx),
+                    }
+                }));
+            div().flex_shrink_0().child(create)
+        });
         let mut label = match node {
             Some(node) => about(node, look_of(node.kind, node.live).1),
             None => name.to_string(),
@@ -1330,6 +1509,7 @@ impl TreeView {
             )
             .children(draft)
             .children(locked)
+            .children(create)
             .children(more);
         div()
             .id(id_of("tree-row", key))
@@ -1426,7 +1606,20 @@ impl TreeView {
                 }));
                 space::menu(menu, &about, &shell)
             });
-        h_flex().px_2().gap_1().child(open).child(star).child(more)
+        let make = space.may_make(Kind::Page).then(|| {
+            let below = Below {
+                space: space.clone(),
+                parent: None,
+            };
+            create::plus("create-in-space", below, self.shell.clone())
+        });
+        h_flex()
+            .px_2()
+            .gap_1()
+            .child(open)
+            .children(make)
+            .child(star)
+            .child(more)
     }
 
     /// The search and the orders.

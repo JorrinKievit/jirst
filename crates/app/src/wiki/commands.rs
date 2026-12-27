@@ -6,8 +6,8 @@ use crate::{
     palette::Command,
     shell::Shell,
     wiki::{
-        details, edit, inline, page, page_files, search, side, space, space_shortcuts, tree_view,
-        versions,
+        create, details, drafts, edit, inline, page, page_files, search, side, space,
+        space_shortcuts, tree_view, versions,
     },
 };
 
@@ -15,7 +15,9 @@ use crate::{
 /// adds a line, and gives nothing for what can't be done now.
 pub const COMMANDS: &[fn(&Shell, &App) -> Vec<Command>] = &[
     side::commands,
+    create::commands,
     edit::commands,
+    drafts::commands,
     page::commands,
     page_files::commands,
     details::commands,

@@ -25,13 +25,14 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf,
+    edits::is_new,
     permalink::{self, SiteLink},
     site::SiteUrl,
     store::StoreError,
     wiki::{
         Asked, Content, FileOf, Kind, LayerKind, Space, Store, Text, Version, WikiEvent,
         calls::{comments::who_likes, content::link_address},
-        edits::{DELETE_VERSION, RESTORE_VERSION, Remark, WikiEdit, WikiState},
+        edits::{DELETE_VERSION, DraftPlace, RESTORE_VERSION, Remark, WikiEdit, WikiState},
         links::{link_to, make_whole},
         reading_time,
     },
@@ -152,6 +153,8 @@ pub enum Goal {
 /// Everything around the text, read at once.
 pub struct About {
     pub content: Content,
+    /// For a draft that is only here.
+    first: Option<DraftPlace>,
     pub space: Option<Space>,
     /// The parents, the highest first, without the overview of the space.
     pub above: Vec<(u64, SharedString)>,
@@ -177,6 +180,7 @@ impl About {
         };
         let space = store.space(content.space)?;
         let home = space.as_ref().and_then(|it| it.home);
+        let first = store.draft_place(id)?;
         let mut above: Vec<(u64, SharedString)> = Vec::new();
         let mut has_hidden_parent = false;
         // A folder has another address than a page.
@@ -190,7 +194,12 @@ impl About {
         if let Some(home) = home.map(|it| store.content(it)).transpose()?.flatten() {
             link(&home);
         }
-        let mut next = content.parent;
+        let mut next = match first {
+            // A blog post isn't in the tree.
+            Some(_) if content.kind == Kind::Blog => None,
+            Some(first) => first.spot.parent,
+            None => content.parent,
+        };
         // The overview counts too, although it isn't in `above`.
         let mut seen = HashSet::from([id]);
         while let Some(parent) = next.take() {
@@ -223,6 +232,7 @@ impl About {
         let files = store.files(id)?.into_iter();
         let files = files.map(|it| (it.media, it.name.into()));
         Ok(Some(About {
+            first,
             space,
             above,
             has_hidden_parent,
@@ -291,6 +301,10 @@ pub struct PageView {
     pub version_edits: Vec<WikiEdit>,
     /// Someone chose "Edit" elsewhere, and the text may not be here yet.
     pub edits_soon: bool,
+    /// The same for "Publish".
+    pub publishes_soon: bool,
+    /// Where it goes when it is published, for a page that is only here.
+    pub first: Option<DraftPlace>,
     /// A file to open when it is on the screen again, because that takes a window.
     opens_soon: Option<adf::Media>,
     /// When this person changed it last without publishing that.
@@ -449,6 +463,8 @@ impl PageView {
                 version_asks,
                 version_edits: Vec::new(),
                 edits_soon: false,
+                publishes_soon: false,
+                first: None,
                 opens_soon: None,
                 files_over: false,
                 draft: None,
@@ -496,12 +512,14 @@ impl PageView {
 
     /// It comes on the screen, for the first time or again.
     pub fn show(&mut self, cx: &mut Context<Self>) {
-        self.edits_soon = false;
+        (self.edits_soon, self.publishes_soon) = (false, false);
         // It heard nothing while it wasn't on the screen.
         self.media.update(cx, |media, _| media.forget_lists(None));
         self.views = self.common_details.views(self.id);
         self.talks_since();
         self.read(cx);
+        // Someone goes on with what they started.
+        self.edits_soon = self.first.is_some() && self.editor.is_none();
         self.refresh_details(cx);
         self._visit = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(VISITED).await;
@@ -666,15 +684,21 @@ impl PageView {
         let read = self.copy.read(|store| {
             let about = About::read(store, &site, id)?;
             let text = match &about {
-                Some(it) if with_text && has_text(it.content.kind) => store.shown(id)?,
+                Some(it) if with_text && has_text(it.content.kind) => match store.shown(id)? {
+                    // Nobody published it yet, so what it has is a draft.
+                    None if is_new(it.content.id) => store.layers(id)?.pop().map(|it| it.text),
+                    text => text,
+                },
                 _ => None,
             };
             let edits = store.edits()?.into_iter().filter(|it| it.content == id);
             let steps = [RESTORE_VERSION, DELETE_VERSION];
             let (versions, edits): (Vec<_>, Vec<_>) =
                 edits.partition(|it| steps.contains(&&*it.step));
-            let edits = edits.into_iter().filter(|it| it.step == "publish");
-            let mut edits: Vec<_> = edits.collect();
+            let edits = edits.into_iter();
+            let mut edits: Vec<_> = edits
+                .filter(|it| ["publish", "create", "make"].contains(&&*it.step))
+                .collect();
             // The first one that waits for someone keeps the later ones from going.
             let needs_me = edits.iter().position(|it| edit_bar::word_of(it).1);
             let publish = match needs_me {
@@ -714,6 +738,7 @@ impl PageView {
                 match about {
                     Some(about) => {
                         self.is_gone = false;
+                        self.first = about.first;
                         *self.files.borrow_mut() = about.files.clone();
                         self.media.update(cx, |media, cx| media.refresh(cx));
                         self.take_rows(&about.below, cx);
@@ -984,12 +1009,30 @@ impl PageView {
         if is_about_text {
             self.tell_editor(cx);
             self.history_hears(cx);
+        } else if let Some(editor) = self.editor.clone() {
+            // Such as that what it is below is gone.
+            editor.update(cx, |it, cx| {
+                it.knows(self);
+                cx.notify();
+            });
         }
         if matches!(event, WikiEvent::Changed(ids) if ids.contains(&self.id)) {
             self.find_related(cx);
         }
         self.details_hear(event, cx);
         cx.notify();
+    }
+
+    /// Confluence has what was only here, by this id. An open editor just goes on.
+    pub fn is_made(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.id = id;
+        self.macros.is_made(id, cx);
+        self.media.update(cx, |media, _| media.is_made(id));
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |it, _| it.id = id);
+        }
+        self.read(cx);
+        self.tell_editor(cx);
     }
 
     pub(super) fn tell_editor(&mut self, cx: &mut Context<Self>) {
@@ -1326,11 +1369,15 @@ impl Render for PageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The text knows it once it is drawn, and draws again when it changed.
         self.follow_heading(cx);
-        if self.edits_soon && self.text.is_some() {
+        if (self.edits_soon || self.publishes_soon) && self.text.is_some() {
             self.edits_soon = false;
+            let publishes = std::mem::take(&mut self.publishes_soon);
             let this = cx.entity();
             window.defer(cx, move |window, cx| {
-                this.update(cx, |this, cx| this.start_edit(window, cx));
+                this.update(cx, |this, cx| match publishes {
+                    true => this.publish_draft(window, cx),
+                    false => this.start_edit(window, cx),
+                });
             });
         }
         if let Some(file) = self.opens_soon.take() {

@@ -13,6 +13,7 @@ use gpui_kit::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
     ListAlignment, ListOffset, ListState, Pixels, Point, Render, Role, ScrollHandle, SharedString,
     Subscription, Task, WeakEntity, Window,
+    assets::IconName,
     base::TestSupportExt,
     component::{
         ElementExt, Sizable,
@@ -21,6 +22,7 @@ use gpui_kit::{
         h_flex,
         input::{Escape, Input, InputEvent, InputState, MoveDown},
         live_region::LiveRegion,
+        menu::{PopupMenu, PopupMenuItem},
         scroll::ScrollableElement,
         v_flex,
     },
@@ -32,7 +34,7 @@ use jirst_core::{
     search::fold,
     store::StoreError,
     wiki::{
-        Store, Undo, WikiEvent,
+        Life, Store, Undo, WikiEvent,
         edits::NotNow,
         home::{Home, Item},
         links::link_to,
@@ -42,7 +44,7 @@ use jirst_core::{
 
 use super::{
     copy::WikiCopy,
-    entries::{Line, by_day, fits},
+    entries::{Line, by_day, fits, title_of},
     links::{How, Link, with_shell},
     page::Where,
     screens::WikiScreen,
@@ -77,6 +79,8 @@ const NEWS: &str = "What happened";
 const POPULAR: &str = "Popular this week";
 /// The part of "Starred" with content.
 pub const STARRED: &str = "Pages and other content";
+/// The part with what isn't published, which is also a screen of its own.
+pub const DRAFTS: &str = "Drafts";
 const COPYING: &str = "Jirst is still copying Confluence.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +107,7 @@ impl Tab {
             Tab::Visited => "Visited",
             Tab::WorkedOn => "Worked on",
             Tab::Owned => "Owned by me",
-            Tab::Drafts => "Drafts",
+            Tab::Drafts => DRAFTS,
         }
     }
 
@@ -124,7 +128,7 @@ impl Tab {
             ),
             Tab::Drafts => (
                 "You have no drafts",
-                "Pages with changes that you didn't publish show up here.",
+                "New pages and changes that you didn't publish show up here.",
             ),
         }
     }
@@ -268,6 +272,12 @@ impl HomePage {
         self.arrange_now(cx);
         self.has_lost = true;
         self.comes_back = true;
+        self.read(cx);
+    }
+
+    /// This person changed what is on the screen, so the rows don't wait for the pointer.
+    pub(super) fn read_now(&mut self, cx: &mut Context<Self>) {
+        self.has_lost = true;
         self.read(cx);
     }
 
@@ -436,7 +446,13 @@ impl HomePage {
                     }
                 };
                 let mine = mine.iter().filter(|it| fits(&it.item));
-                let mine = mine.map(|it| (Some(it.at), Line::mine(name, it)));
+                let mine = mine.map(|it| {
+                    let line = match self.tab {
+                        Tab::Drafts => Line::draft(name, it, home.drafted.get(&it.item.id)),
+                        _ => Line::mine(name, it),
+                    };
+                    (Some(it.at), line)
+                });
                 by_day(mine, Utc::now(), &mut lines);
             }
             Which::Starred => {
@@ -582,6 +598,20 @@ impl HomePage {
         let is_plain = !(held.control || held.alt || held.platform);
         let opens = is_on_row && (key == "enter" || key == "space" && is_plain);
         let has_menu = is_on_row && (key == "menu" || key == "f10" && held.shift);
+        if is_on_row
+            && key == "delete"
+            && is_plain
+            && let Line::Content {
+                part: DRAFTS, item, ..
+            } = &self.lines[here]
+        {
+            cx.stop_propagation();
+            let id = item.id;
+            let delete = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                shell.delete_any_draft(id, window, cx);
+            };
+            return with_shell(&self.shell, delete, window, cx);
+        }
         if opens || has_menu {
             cx.stop_propagation();
             let line = self.lines[here].clone();
@@ -680,6 +710,9 @@ impl HomePage {
         self.focus.focus(window, cx);
         cx.notify();
         let id = match line {
+            Line::Content {
+                part: DRAFTS, item, ..
+            } => return self.draft_menu(item, at, window, cx),
             Line::Content { item, .. } => item.id,
             Line::Space(space) => {
                 let key = space.key.clone();
@@ -711,6 +744,72 @@ impl HomePage {
                 }
                 None => shell.inform("Confluence has no link to this".into(), cx),
             }
+        };
+        with_shell(&self.shell, open, window, cx);
+    }
+
+    /// What someone can do with a draft, wherever it is from.
+    fn draft_menu(
+        &self,
+        item: &Item,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        type Act = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
+        let id = item.id;
+        let delete = match item.status {
+            Life::Draft => "Delete draft",
+            _ => "Discard changes",
+        };
+        let all: [(&str, IconName, Option<Act>); 4] = [
+            (
+                "Open",
+                IconName::Pencil,
+                // One whose page is gone has nothing to edit it on.
+                (!item.is_gone).then_some(|shell, id, window, cx| {
+                    shell.edit_content(id, window, cx);
+                }),
+            ),
+            (
+                "Open in side panel",
+                IconName::PanelRight,
+                (!item.is_gone).then_some(|shell, id, window, cx| {
+                    shell.open_content(id, None, How::Side, Where::Main, window, cx);
+                }),
+            ),
+            (
+                match item.live && item.status == Life::Draft {
+                    true => "Create live doc",
+                    false => "Publish…",
+                },
+                IconName::Upload,
+                (!item.is_gone).then_some(Shell::publish_content),
+            ),
+            (delete, IconName::Trash, Some(Shell::delete_any_draft)),
+        ];
+        let label = format!("Actions for {}", title_of(item));
+        let shell = self.shell.clone();
+        let open = move |this: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+                let menu = menu.accessibility_label(label).min_w(px(180.));
+                let all = all
+                    .into_iter()
+                    .filter_map(|(name, icon, act)| Some((name, icon, act?)));
+                all.fold(menu, |menu, (name, icon, act)| {
+                    let shell = shell.clone();
+                    let item = PopupMenuItem::new(name).icon(icon);
+                    menu.item(item.on_click(move |_, window, cx| {
+                        let act = move |shell: &mut Shell,
+                                        window: &mut Window,
+                                        cx: &mut Context<Shell>| {
+                            act(shell, id, window, cx);
+                        };
+                        with_shell(&shell, act, window, cx);
+                    }))
+                })
+            });
+            this.open_menu_at(at, menu, window, cx);
         };
         with_shell(&self.shell, open, window, cx);
     }

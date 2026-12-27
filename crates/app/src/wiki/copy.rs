@@ -239,6 +239,9 @@ impl Shell {
             }
             _ => {}
         }
+        if let WikiEvent::Made { was, id } = event {
+            self.content_is_made(was, id, cx);
+        }
         self.tell_pages(&event, cx);
         self.tell_tree(&event, cx);
         self.wiki

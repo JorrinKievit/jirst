@@ -29,11 +29,12 @@ use gpui_kit::{
 use jirst_core::{
     site::SiteUrl,
     store::StoreError,
-    wiki::{Post, Space, Store, WikiEvent, links::link_to},
+    wiki::{Kind, Post, Space, Store, WikiEvent, links::link_to},
 };
 
 use super::{
     copy::WikiCopy,
+    create::{Below, What},
     links::{How, Link, with_shell},
     page::Where,
     space::{self, COPYING, GONE, Part, SpaceView, message, top_row},
@@ -721,11 +722,33 @@ impl BlogView {
             let text = text.min_w_0().truncate().text_xs();
             text.text_color(cx.roles().text_muted).child(it)
         });
+        let make = space
+            .may_make(Kind::Blog)
+            .then(|| self.new_post("new-blog-post", space, cx));
         top_row(cx)
             .child(space::named(space, Part::Blog, &self.site, &self.shell, cx))
             .child(div().flex_1())
             .children(note)
             .children(month)
+            .children(make)
+    }
+
+    fn new_post(&self, id: &'static str, space: &Space, cx: &Context<Self>) -> Button {
+        let below = Below {
+            space: space.clone(),
+            parent: None,
+        };
+        Button::new(id)
+            .small()
+            .icon(IconName::Plus)
+            .label("New blog post")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let below = below.clone();
+                let make = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    shell.create_content(What::BlogPost, Some(below), window, cx);
+                };
+                with_shell(&this.shell, make, window, cx);
+            }))
     }
 
     fn nothing(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -749,7 +772,15 @@ impl BlogView {
             }));
             again.into_any_element()
         });
-        message("no-posts", title, text, again.into_iter().collect())
+        let space = self.space.as_ref();
+        let space = space.filter(|it| it.may_make(Kind::Blog) && !self.is_unread);
+        let make = space.map(|it| self.new_post("first-blog-post", it, cx).into_any_element());
+        message(
+            "no-posts",
+            title,
+            text,
+            again.into_iter().chain(make).collect(),
+        )
     }
 }
 

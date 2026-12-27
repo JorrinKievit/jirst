@@ -200,7 +200,9 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 ### Task 4: New pages and drafts (C29)
 
-**Files:** Create `crates/app/src/wiki/{create,drafts}.rs`.
+**Files:** Create `crates/core/src/wiki/edits/new_drafts.rs` and `crates/app/src/wiki/{create,drafts,first_publish}.rs`. Modify `crates/app/src/wiki/{edit,edit_bar,page,tree_view,home,entries,blog,ask}.rs`.
+
+**Public:** `Store::{start_draft, draft_place, draft_becomes, leave_draft, throw_draft, bring_back, title_taken, why_not_there}`, `Space::may_make(kind)`, `Content::may_make_below()`, `Known::named`. In the app `Shell::create_content(what, below)`, and `create::What`, a list with one line per kind.
 
 **Behaviour**
 - "Create" on the Confluence side: page, live doc, blog post, folder, smart link, **with C44** a space, and in the browser database, whiteboard and slides. `C`, the `+` in the tree, the menu of a row, the palette and a link to a page that doesn't exist.
@@ -212,9 +214,60 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - Without a title, or with one that exists: the field says so before you publish, from the copy.
 - When the parent has gone meanwhile, the draft is below the overview and says so.
 
-**Help** (`create-and-edit-content`, `create-edit-and-publish-a-page`). Left out: turning a published page into a live doc or blog post (the API ignores it).
+**Decided while building**
+- A new page is a row in the copy with a temporary id and one draft, and no waiting change until someone publishes it. When Confluence made it, `WikiEvent::Made` gives the new id, and every screen, way back, side panel and row of the tree that holds the old one gets the new one. An open editor just goes on.
+- "Leaving" is going to another screen, closing the side panel, or "Close". A page that waits on the Jira side or behind the side panel isn't left. Neither is one whose list of files is open. Only a draft without a title, a text and anything around or below it goes away by itself.
+- A live doc has "Create live doc" where a page has "Publish…". It is also made when you leave it with a title. The editor ends before it is made or an empty draft goes, so no letter comes after that. After that Jirst can only show it, until C39. One that Confluence refused waits for you, and doesn't go again each time you leave it.
+- The dialog of the first publish has "Publish as", the place, who can see it there, and a comment. The place opens a list in the dialog itself: the space, its pages, and with words also those of other spaces. Everything is filled in, so Enter publishes. A page can't go below one that isn't published yet, and the dialog says which.
+- With an empty draft open, "Create" makes the next one beside it. Below it, the empty one could never go away.
+- A title counts as taken whatever its capitals, by kind and space, as Confluence does it. Accents make another title. The editor looks 0.4 seconds after the last letter. For a page that Confluence has, "Publish" stops there. For a new one the dialog says it, because another space or kind can be the answer.
+- "Delete draft" asks nothing and has an undo of ten seconds, also for one that waits to be published. The undo gives it back as a draft, with what the copy couldn't store before. "Publish…" in "Drafts" asks for a comment when Confluence has the page already. A draft that Confluence has too asks first, because nothing brings it back.
+- Folders and smart links need a name first, so they have a small dialog. They wait in the queue like any other change, and their own screen has "Delete" until they are made.
+- The API has no word for who may make a folder or a smart link in a space, so those are there when someone may make pages.
+- Whiteboards, databases and slides open the space in the browser. Atlassian documents no address that opens their "Create".
+- A link to a page that doesn't exist only offers to make it when the whole space is copied, or the page can still come.
+- `restrictions` before the first publish come with C34. The queue sends them before the text (C15), and `bring_back` keeps them.
 
-Tests: `empty_draft_disappears`, `title_taken`, `parent_in_the_trash`, `offline_new_page_with_child` (both arrive, in order), `right_missing` (no "Create" where it isn't allowed), `two_drafts_untitled`, `keyboard`.
+**Help** (`create-and-edit-content`, `create-edit-and-publish-a-page`), read on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| "Create" at the top right, with a list of what it makes | Built, at the same place, and with `C` |
+| `+` next to the content in the sidebar, and next to a page | Built, and "Create below" in the menu of a row |
+| Create below the page that you are on | Built |
+| You need the permission to add content | Built, by what the space and the page allow |
+| Drafts store by themselves, and "Close draft" | Built in C28, for new pages here |
+| Find drafts in "Drafts" and in the tree where you started | Built |
+| Only you see a draft | Built. It is on this computer until you publish |
+| "Delete unpublished page", in the menu of the editor and of the tree | Built as "Delete draft", with an undo |
+| A page without a title is "Untitled" | Built. Publishing asks for a title |
+| "Publish…" asks for the location, the access and a comment | Built. Restrictions are for C34 |
+| Publish as a page or a blog post, and live docs | Built |
+| Every space has a blog, also a personal one | Built |
+| Live docs have no drafts, and everyone sees each change | Said in the dialog. Editing one is for C39 |
+| Whiteboards, databases and slides | In the browser |
+| Smart links and folders | Built |
+| Templates while you create | C43 |
+| An emoji and a picture above the title | C34 |
+| Drag a page to its place | C35 |
+| Typing together, avatars and inviting | Left out, no API |
+| Scheduling a publish | Left out, no API |
+| Rovo | Left out |
+| Turning a published page into a live doc or blog post | Left out, the API ignores it |
+
+| Test | Asserts |
+|---|---|
+| `empty_draft_disappears` | after leaving or "Close", and "Back" doesn't go to it. One with a letter stays, also when nobody stored that yet |
+| `title_taken` | below the title before publishing, in the dialog, and for a page that gets another title |
+| `parent_in_the_trash` | the editor says it, the tree and the dialog have it below the overview |
+| `offline_new_page_with_child` | both arrive in order, and the open editor goes on with the new id |
+| `right_missing` | no "Create" and no `+`, and `C` says why |
+| `two_drafts_untitled` | both in the tree and in "Drafts" |
+| `keyboard` | from `C` to another place in the dialog and published |
+| `deleted_and_back` | with the last letters, also from the list |
+| `live_doc`, `refused_live_doc`, `typing_while_it_goes` | stays without a title and says so, is made with one, waits after a refusal, and loses no letter |
+| `deleted_with_late_letters`, `publish_changes_from_the_list`, `places_while_it_syncs` | what the reviews found |
+| `left_behind`, `why_it_cant_go_there`, `thrown_away_and_back` | the same rules in the core |
 
 ### Task 5: Comments without a screen (C30)
 
@@ -436,7 +489,7 @@ Tests: `status_in_another_language`, `restricted_parent`, `mail_program_gets_no_
 - The dialog: a space, then the tree or a search for a parent, with the place among its children.
 - Copy, with children: a name for the copies, files, labels, restrictions. Copying to another space.
 - Rename in the row (F2). For a folder, whiteboard, database and smart link it opens the browser.
-- `+` makes a folder or smart link below the row. **With C29:** a page or live doc.
+- `+` makes something below the row. Built with C29.
 - Content next to the overview is hidden in Confluence. It is under "Other content", and moving a page there is "Hide from the tree". Pages that nothing links to are a filter in C45.
 - Trash with "Undo". The trash of a space: restore and delete for good. Archive (without a note, the API has none), and "Archived" as a list.
 - A question says what happens to what is below, and how many pages that are. It also shows what `audience` of C27 found: which pages more people will see, and "Keep it restricted".
