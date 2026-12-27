@@ -1,22 +1,117 @@
 # Confluence
 
-## Measured (block B37)
+Measured on the test site on 2026-12-26 (blocks B37 and C01) through `scripts/test-jira.sh`, unless it says otherwise. `~` stands for `/wiki/rest/api`, the old API. Everything else is below `/wiki/api/v2`.
 
-- The same host and login as Jira, below `/wiki`. `scripts/test-jira.sh` allows it.
-- `GET /wiki/api/v2/spaces?limit=1` tells sync whether this person has Confluence. A 401, 403 or 404 there means they don't. **A 401 from `/wiki` must not sign them out:** ask Jira's `myself` first.
-- `GET /wiki/api/v2/pages/{id}` has an empty `body` unless you ask for a format. The version is `version.number`. A page that is gone gives 404 with `errors` as a list. `GET /wiki/api/v2/pages?id=1&id=2` leaves out ids that don't exist, without an error.
-- `POST /wiki/api/v2/spaces` with `key` and `name` makes a space at once, with a `homepageId`. `POST /wiki/api/v2/pages` with `spaceId`, `status`, `title` and `body: {"representation": "storage", "value": "<p>..</p>"}` makes a page, below the home page without a `parentId`.
-- Searching is only in the old API: `GET /wiki/rest/api/search?cql=type = page and title ~ "quote*"`. `content.title` is plain text, the outer `title` is HTML. The space is in `resultGlobalContainer.title`. What a person typed goes into CQL as letters and digits only, one `title ~` per word.
-- `_links.webui` starts at `/spaces/..`: put the site and `/wiki` before it. `crates/core/src/permalink.rs` reads page addresses. `/wiki/x/..` needs a request to resolve.
+## What goes wrong most
 
-## Not measured: do this in the planning block
+1. **A dead login gives 404 in the new API and 403 in the old one, never 401.** So before anything is removed or reported as gone because of a 403 or 404: `check_sign_in`. A 401 or 403 from `/wiki` must not sign anyone out either: ask Jira's `myself` first.
+2. **Saving a page needs exactly the current version plus one.** Anything else is 409. Saving the same body gives 200 and the version stays as it was, so read the version from the answer and never count it yourself.
+3. **Moving, labelling, commenting, liking, starring and trashing don't change a page's version or its place in `sort=-modified-date`.** Only comparing whole lists finds a move or a removal.
+4. **Confluence drops what it doesn't know from a mark or an attribute without saying so, and refuses the whole page for an unknown node.** Compare what comes back with what you sent.
+5. **CQL lags 5 to 27 seconds,** compares times in whole minutes, and reads dates in the time zone of the account. The lists of the new API are right directly after a write.
+6. **The page body holds the places of inline comments** as `annotation` marks. Saving a text without them leaves those comments without a place.
 
-- `body-format=atlas_doc_format`: which nodes come that Jira never has (macros, layouts, inline comments), and whether a page comes back the way it was sent.
-- `PUT /wiki/api/v2/pages/{id}`: version conflicts, drafts, live docs.
-- What a dead login gets from each address you use. An empty list with 200 was the most dangerous fact about Jira.
-- How far CQL lags behind an edit, the time zone and precision of `lastmodified`, and whether a deleted or moved page or a new comment counts as a change.
-- Files and media ids, comments, mentions, restrictions, labels, page sizes, limits.
+## Finding out who may what
+
+- `GET /spaces?limit=1` tells sync whether this person has Confluence. A 401, 403 or 404 there means they don't, once `check_sign_in` says the login is alive.
+- `include-operations=true` on a page or space gives what this person may do with it.
+- On the free plan these are refused, so test them against the fake Confluence: setting restrictions (`PUT /pages/{id}/restriction-state` gives 404 "User must have permissions to update restrictions", reading works), archiving (400 "This tenant is not entitled to archiving"), a page with `private=true` (404). Classification levels are an empty list.
+- Entries of a database can only be written on sites that take part in an early access (403 `FEATURE_NOT_ENABLED` here).
+
+## Pages
+
+- List: `GET /pages?sort=-modified-date&limit=250`, next page through `Link` or `_links.next`. Without a body each has id, title, status, version, parentId, parentType, position and spaceId: 80 pages are 52 KB in 0.14 s. With `body-format=atlas_doc_format`, 100 pages of 24 KB are 1.6 MB in 0.2 s. `GET /pages?id=1&id=2` leaves out ids that don't exist.
+- `GET /pages?status=current&status=archived` takes both. `include-labels` does nothing on a list.
+- **Labels, emoji, likes, stars and restrictions of many pages at once:** `GET ~/content/search?cql=type=page&limit=200&expand=metadata.labels,metadata.properties.emoji_title_published,metadata.properties.content_state_published,metadata.likes,metadata.currentuser.favourited,metadata.currentuser.lastcontributed,restrictions.read.restrictions.user,restrictions.read.restrictions.group`, with `type in (page, blogpost, folder)` for all of them, next page through `_links.next`. The key of a property has underscores there and hyphens in the answer. Who may edit is in `restrictions.update` in the same way. 200 is the most it gives, whatever `limit` says. 79 pages with all of it took 1.5 s, with only labels 0.4 s.
+- One page with everything around it: `include-labels`, `-properties`, `-operations`, `-likes`, `-versions`, `-collaborators`, `-direct-children`, `-favorited-by-current-user-status`.
+- `body.atlas_doc_format.value` is ADF in a string. Creating also takes `storage`.
+- Creating without `parentId` puts the page below the home page of the space. A title is unique in a space: 400 "A page with this title already exists", also for blog posts. Drafts may share one.
+- `PUT /pages/{id}` needs id, status, title, body and version, and takes `version.message`, `ownerId` and `parentId`. There is no way to say that watchers shouldn't hear of it. `PUT /pages/{id}/title` renames without looking at the version, and makes one.
+- Moving: `PUT ~/content/{id}/move/{before|after|append}/{target}`, also to another space and for folders, whiteboards, databases and smart links.
+- Trash: `DELETE /pages/{id}`. The page leaves the lists, `status=trashed` has it, and `GET` still gives 200 with that status. Its children move up. `PUT` with `status: current` and the version plus one brings it back below the home page with the text and version from before. A `parentId` in that request is ignored.
+- For good: `DELETE /pages/{id}?purge=true`, only for a page in the trash. For another page it gives 404.
+- `sort=id` gives a list that doesn't shift when something changes while you read it.
+- Copy: `POST ~/content/{id}/copy`, with children `POST ~/content/{id}/pagehierarchy/copy`, which gives a task for `~/longtask/{id}`. Copying a page twice under one title gives "… (2)" behind the second. With children, the second time gives 400 about titles that exist.
+- Archiving: `POST ~/content/archive` with at most 300 ids, also a task (documented). No request brings a page back from the archive.
+- A page body can be 5 MB (documented, not tried).
+
+## What changes in a text
+
+Layouts of 2 to 5 columns, panels, expands, the `breakout` mark, placeholders, `bodiedSyncBlock`, the chart extension, cards, decisions and code come back as they were sent. Confluence changes this on saving, and `adf::same` has to know it:
+
+| Part | What it does |
+|---|---|
+| Macros | `parameters.macroMetadata.macroId` and a translated `title` come in. Inline ones also get `legacyAnchorId` and `_parentId` |
+| Status | gets `style` and `localId` |
+| Mention | its text becomes the person's real name |
+| Table cells | get `colspan: 1`, `rowspan: 1` and `colwidth: [0.0]`, and whole numbers become fractions |
+| Pictures | `mediaSingle` gets `width` and `widthType: "pixel"`, `media` gets `__fileSize` and `__fileMimeType` |
+| Links to the site itself | get `__confluenceMetadata`, and the address can become shorter |
+| `localId` | stays on paragraphs |
+
+Dropped without a word: unknown marks, unknown attributes, and `fontSize` as a mark on text (on a paragraph it stays). An unknown node gives 400 "Error converting ADF to storage format".
+
+## Drafts, live docs and versions
+
+- Draft of a published page: `PUT` with `status: draft` and version 1, always 1. No request lists it, and none throws it away. **`GET /pages/{id}?get-draft=true` reads it,** with the status `draft` also when nobody changed anything: then its text is the published one. Nothing says which version a draft started from.
+- What publishing does to someone's unpublished changes: after a small change they were merged into the new text. After a wholly different text they stayed as they were, on the old text, so publishing them in the browser puts the old text back. A `PUT` with `status: draft`, version 1 and the published text replaces them.
+- One unfinished `POST` with `status: draft` can't be found again: lists refuse that status with 400, and CQL gives nothing.
+- Page that was never published: `POST /pages` with `status: draft`, no title needed. Publish with `PUT`, `status: current`, version 1. `DELETE /pages/{id}?draft=true` removes it for good.
+- Live doc: what people type in the browser is in `get-draft=true` within seconds. The published text follows about 30 seconds later, with a new version. Before that, the version can go up while the text is still the old one. A `PUT` during that time, based on the published text, was merged into what the other person typed, and both stayed. **So start from the published text, never from the draft.**
+- Live doc: `subtype: "live"` when creating. Each `PUT` makes a version. `subtype` in a `PUT` is ignored with 200, so pages and live docs can't be turned into each other.
+- Versions: `GET /pages/{id}/versions`, with `body-format` for the texts. One old text: `GET /pages/{id}?version=3`, with status `historical`. Restore: `POST ~/content/{id}/version` with `{"operationKey":"restore","params":{"versionNumber":3,"message":"","restoreTitle":true}}`, which makes a new version. Deleting one gives the others new numbers, **also the current one, which goes down.** `createdAt` stays, so that is what identifies a version.
+
+## Everything around a page
+
+- **Comments:** nothing of your own can be sent along with a new one. `/footer-comments` and `/inline-comments`, site-wide with `sort=-modified-date`. A reply has `parentCommentId`, an edit needs the version plus one. A new inline comment needs `textSelection`, `textSelectionMatchCount` and `textSelectionMatchIndex`, and gives 400 when the text on the site doesn't match. The page then gets an `annotation` mark with the comment's `inlineMarkerRef`, in the same version. When a `PUT` without that mark follows, the comment stays `open` without a place. The mark is still in the text of the old version (`?version=`), and saving a text with it again gives the comment its place back. `PUT /inline-comments/{id}` with `resolved: true` resolves it. That changes `resolutionStatus` and `resolutionLastModifiedAt`, and leaves the version and its place in `sort=-modified-date` alone. So only the whole list shows that someone else resolved, reopened or deleted a comment. A reply has no `resolutionStatus`.
+- **Likes:** `PUT` or `DELETE ~/relation/like/from/user/current/to/content/{id}` changes the count on pages and comments. No request gives or sets another emoji.
+- **Star:** the same with `favourite`, for a space `/to/space/{key}`. Reading: `isFavoritedByCurrentUser`, and `GET /spaces?favorited-by={accountId}`.
+- **Watch:** `GET`, `POST`, `DELETE ~/user/watch/content/{id}`, also `space/{key}` and `label/{name}`. With `?accountId=` for someone else, which is for administrators of the space. Who watches: `GET ~/content/{id}/notification/child-created`, for the space `~/space/{key}/watch`. No request watches the pages below a page, or only new blog posts. Everything you watch: CQL `watcher = currentUser()`, spaces with `and type = space`.
+- **Labels:** `POST ~/content/{id}/label` and `DELETE` with the name. They become lower case, and a space makes two labels.
+- **Page status:** `GET ~/content/{id}/state/available`, `PUT ~/content/{id}/state?status=current` with a name and colour. It publishes a version. Names are translated. Reading: `GET ~/content/{id}/state?status=current`, or for many at once the property `content-state-published`, whose value is JSON in a string. CQL doesn't know it.
+- **Tasks:** `GET /tasks?assigned-to={id}&status=incomplete`, `PUT /tasks/{id}` with a status, which makes a version of the page. `dueAt` is local midnight in UTC.
+- **Restrictions:** `GET /pages/{id}/restriction-state` (`OPEN`, `EDIT_RESTRICTED`, `VIEW_RESTRICTED`) and `/pages/{id}/permissions`. Documented: `PUT` on both, `POST /pages/{id}/permissions` to add or change some people and keep the rest, and `DELETE` for some. `PUT` replaces the whole list. A person or group has one of `read` and `update`: adding `read` takes `update` away. A request that would take away your own right to edit is refused, unless it has `?allow-self-lockout=true`. So before a page goes to `VIEW_RESTRICTED` or `EDIT_RESTRICTED`, you have to be on its list yourself. What a parent restricts isn't in them.
+- **Files of the whole site:** `GET /attachments?sort=-modified-date&limit=250` with title, page, `fileId`, kind and version.
+- **Files:** `POST ~/content/{id}/child/attachment` with `X-Atlassian-Token: no-check`, for a draft with `?status=draft`. The same name again gives 400; `PUT` on the same address makes a new version (documented). In a text a file is `media` with its `fileId` and `collection: "contentId-{page}"`: first the file, then the text. Downloads and thumbnails answer 302 to another host with a token. **Never send the login along.**
+- **Emoji, width and header image** are page properties: `emoji-title-published` (a hex code point), `content-appearance-published` (`full-width` or `default`), `cover-picture-id-published`. A `PUT` needs the version plus one.
+- **Views:** `GET ~/analytics/content/{id}/views` and `/viewers`.
+- **People:** `POST /users-bulk` by id, `GET ~/search/user?cql=user.fullname~"kim"`.
+
+## Spaces and the tree
+
+- `GET /spaces?limit=250`. `POST /spaces` with key and name makes one, with a `homepageId`. The documentation says that it is only for sites with roles; others have `POST ~/space` and `~/space/_private`. `PUT ~/space/{key}` changes the name, the description and `status: archived` or `current`. Categories are labels: `POST ~/space/{key}/label` with prefix `team`. Roles: `GET /space-roles` and `/spaces/{id}/role-assignments`.
+- Folders, whiteboards, databases and smart links (`embeds`) can be made, read, moved and deleted. **None can be renamed or copied.** Two folders in a space can't have the same title (400), two smart links can. The only list for a whole site is CQL `type in (folder, whiteboard, database, embed)` with `expand=ancestors,version`. `GET /pages/{id}/descendants?depth=5&limit=250` has every type with `childPosition`.
+- What is on a whiteboard can't be read. Slides only have their permissions in the API.
+
+- `PUT ~/space/{key}` also takes the home page. `DELETE ~/space/{key}` is a long task that doesn't use the trash, although the help speaks of 60 days (documentation). Theme: `PUT ~/space/{key}/theme`. Default classification: `PUT /spaces/{id}/classification-level/default`. Old permissions: `POST` and `DELETE ~/space/{key}/permission`, of which the documentation says that apps can't use it; untried with a token. Changing a template that Confluence brings along is refused, and changing one of your own has no version to send along (documentation).
+
+## Databases
+
+- 404 `DATABASE_NOT_FOUND` until someone opened it in a browser. `entries` comes within seconds after that, `fields` and `views` about a minute later.
+- A view gives its id, name and type, without its filters, sorts or hidden fields.
+- Field types: text, aiSummary, number, checkbox, date, select, hyperlink, user, attachment, jiraIssue, pageLink, entryLink, entryDetails, backlink, pageDetails, pageLabels, pageStatus, jiraIssueDetails. A field that looks something up gives `null`.
+- Writable, where it is allowed: text, number, checkbox, date and select, 100 entries per request. No request deletes an entry. The documentation says about adding "An immediate read cannot prove that a write failed" and about changing "Retrying can overwrite intervening edits", and an entry doesn't say who made it.
+
+## Search, templates and conversion
+
+- `GET ~/search?cql=…`. `content.title` is plain text, the outer `title` is HTML, the space is in `resultGlobalContainer.title`. What a person typed goes into CQL as letters and digits only, one `title ~` per word. `recentlyViewedContent()` is empty here.
+- `GET ~/template/page?spaceKey=&expand=body` and `~/template/blueprint`, more than 200. Their body is storage format with `at:i18n`, `at:var` and `at:declarations`.
+- `POST ~/contentbody/convert/async/{to}`, then `GET ~/contentbody/convert/async/{id}`, takes 1 to 2 seconds. Storage to `atlas_doc_format` works. A template with its `at:declarations` keeps its variables as an `inlineExtension` with key `variable`, and all three kinds come back the same in the other direction. Without the declarations they are lost. ADF to `export_view` with `contentIdContext` gives HTML with **every macro worked out by Confluence**. Only `pagetree` came back empty, and an unknown macro gives a placeholder picture.
+- `_links.webui` starts at `/spaces/..`: put the site and `/wiki` before it. `crates/core/src/permalink.rs` reads page addresses. `/wiki/x/..` answers with a redirect.
+
+## No API
+
+Editing together and who is there, scheduled publishing, access links, approvals, Confluence's list of notifications, following people, calendars, Company Hub, Questions, Rovo, page to live doc or blog post, shortcuts of a space.
+
+A synced block can be sent, and the page keeps it, but a copy of it says in the browser that it "isn't available on this site" (tried 2026-12-27). So making one is for Confluence. The parameters of cards, carousels and the roadmap planner aren't documented, and its help page says that the planner can't be made by editing the storage format.
+
+## Not verified
+
+- A second person, and a site that people can read without signing in: there a dead login may get 200 with less.
+- What only paid plans have. Its shapes come from the documentation.
+- Pages from before the present editor: whether every one comes as ADF.
+- Writing entries in a database.
 
 ## Reuse
 
-`Client`, the round of sync, `check_sign_in`, `adf`, `editor`, files and the rules for pending edits. `WorkItem`, `Subject`, `facts`, the search and `compare_ids` are made for work items. A page has a version number to send along, so a conflict can also come from Atlassian itself.
+`Client`, `check_sign_in`, `adf`, `editor`, files and the rules for pending edits. `WorkItem`, `Subject`, `facts`, the search and `compare_ids` are made for work items.

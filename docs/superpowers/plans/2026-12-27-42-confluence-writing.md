@@ -1,0 +1,364 @@
+# Confluence: writing and working together implementation plan
+
+**Goal:** You write, comment and keep order in Confluence from Jirst, and nothing you typed gets lost.
+
+**Architecture:** Every change is a step in the queue of [plan 40, task 14](2026-12-27-40-confluence-foundation.md). Three blocks give the core its steps, the others are screens on the editor that exists.
+
+**Spec:** [2026-12-27-parts-6-7-8-confluence-design.md](../specs/2026-12-27-parts-6-7-8-confluence-design.md). Each task is one block in [confluence-blocks.md](../../confluence-blocks.md).
+
+The global constraints of plan 40 hold here. What Confluence really does is in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md).
+
+## Review focus
+
+1. Jirst stops while you type. At most one second of text is gone. (Task 3)
+2. You restrict a page and publish something secret in it. The restriction arrives first, or nothing does. (Tasks 1 and 4)
+3. You drag a page with 300 pages below it to another space. (Tasks 2 and 10)
+4. An inline comment is on words that you deleted. (Tasks 5 and 6)
+5. A bulk copy or archive takes minutes and Jirst closes. (Task 2)
+
+---
+
+### Task 1: Changes around a page (C26)
+
+**Files:** Create `crates/core/src/wiki/edits/{labels,stars,watch,status,owner,title_extras,tasks,restrictions,classification}.rs`.
+
+**Public:** one function per change on `Store`, such as `set_labels(id, add, remove)`, `star(id, bool)`, `like(id, bool)`, `watch(Watched::{Content, Space, Label}, bool)`, `watchers(id)`, `set_watcher(id, person, bool)`, `set_status`, `set_owner`, `set_emoji`, `set_width`, `set_cover`, `tick_task`, `restrict(id, Restrictions)`; `restrictions(id)` with those of the parents.
+
+**Behaviour**
+- Each shows at once and has an undo, except a new owner: only an administrator could turn that back, so it asks first. The overview and blog posts have no owner to change. The last value counts when someone clicks quickly.
+- Labels send what was added and what was removed. A space in a label becomes a hyphen, as the help says, because Confluence makes two labels of it otherwise.
+- Page status, a ticked task, a new owner and a rename make a version of the page. So their step and "Publish" of the same page go one after the other, and an open draft follows through `follow` of C07.
+- Emoji, width and header image are properties with a version of their own. 409: read and send again.
+- A task that is in a page is ticked with `PUT /tasks/{id}`. A task without an id on the site yet is part of the text.
+- **Restrictions:** who may see and who may edit, people and groups. What you changed goes with `POST` and `DELETE` for those people, never the whole list, so that someone whom a colleague just took off stays off. To close a page, you go on the list first with `update`, together with the people you chose, and then the state. To open it, the state goes last. Only a question that names what you lose sends `allow-self-lockout=true`. A page that isn't made yet and has restrictions is a draft first, then restricted, then published. When restricting is refused, publishing waits.
+- Stars and watches of spaces too.
+
+| Test | Asserts |
+|---|---|
+| `label_on_both_sides` | mine and theirs are both there |
+| `tick_during_a_draft` | publishing afterwards leaves the task ticked |
+| `like_twice_quickly` | one request with the last value |
+| `status_during_a_draft` | publishing afterwards doesn't conflict with my own version |
+| `restricted_before_public` | the order of requests, and with a refusal nothing is published |
+| `not_lock_yourself_out` | taking yourself off the list asks first |
+| `taken_off_meanwhile` | the dialog is open, a colleague removes Bob, I add Kim: Bob is still off |
+| `watcher_added` | an administrator of the space adds and removes someone, and others don't see the button |
+| `answer_lost` | per step: `arrived` says yes and no in the right cases |
+| `free_plan` | 404 "must have permissions" is a refusal with words, not "gone" |
+
+### Task 2: Changes in the tree (C27)
+
+**Files:** Create `crates/core/src/wiki/edits/{move_content,copy,trash,archive,folders,long_task}.rs`.
+
+**Public:** `move_to(ids, Target { space, parent, before })`, `copy(id, to, CopyWith { children, files, labels, restrictions, comments: false, title })`, `trash`, `restore`, `delete_for_good`, `delete_draft`, `archive(ids, note)`, `make_folder`, `make_link`; `LongTask { id, what, done, of }`.
+
+**Behaviour**
+- Moving uses `before`, `after` or `append`, and shows at once. Never into something below itself. To another space: the pages below go along, and a title that exists there is a refusal that names it.
+- **Who can see it afterwards:** `audience(change) -> Audience { before, after }` works out from the restrictions of the content and its parents, people and groups, if more people can see something. It asks the site for them at that moment, **and again right before sending,** because a change can wait for hours: more people than were agreed to means asking again. Another space always counts as more people. Offline the change waits with "Checked when you are back". Moving out from below a restricted parent, trashing or deleting that parent or folder, archiving, restoring, and copying without restrictions all pass through it, also from C45. When more people can, it asks before sending and names the pages, with "Keep it restricted", which first gives them restrictions of their own. When Confluence refuses that, as it does on a free plan, the action doesn't go either. When a parent can't be read, it says that it doesn't know.
+- **Lost answers:** each step here has its `arrived`. A folder by its title in the space, which is unique. A smart link by address, title and parent among those that weren't there before sending, read from `direct-children` of its parent, because CQL lags. A copy by its title below its new parent, compared with what was there before. A copy with children the same, and otherwise the running tasks from `~/longtask`. Moving, trashing and archiving by the state of the content.
+- Several at once go one after the other in the order of the tree. One refusal doesn't stop the rest, and the result names what stayed.
+- Copying one page: `copy`. With children: `pagehierarchy/copy` and its task. The id of a long task is stored before anything waits for it, so after a restart Jirst asks how it went. What was made comes in through sync.
+- Trash: children move up at once in the tree, as Confluence does. "Undo" restores it and puts it back below its parent and beside its neighbours. That is two requests, because restoring always ends below the home page (measured). Under a restricted parent the page would be open in between, so there "Undo" says that and asks. The second request goes first after a restart. The children that moved up go back too.
+- Restoring: below the home page, unless Jirst knows where it was. A title that exists asks for another.
+- Deleting for good works only from the trash. It and deleting a draft can't be undone, and ask with the title. Emptying the whole trash asks with the number.
+- Archiving at most 300 per request, with its task. Pages below go along or move up. There is no way back in the API, so the question says that restoring is in the browser.
+- Folders and smart links are made with a title and a parent. A smart link takes only `http` and `https`.
+
+| Test | Asserts |
+|---|---|
+| `into_itself` | refused before it is sent |
+| `both_move` | I move A below B while someone moves B below A: the truth of the site shows, no loop, and I hear it |
+| `undo_trash_with_children` | everything where it was |
+| `restart_during_a_task` | the copy isn't made twice |
+| `three_hundred_and_one` | two requests |
+| `lost_answer_per_step` | folder, smart link, copy, copy with children, archive: nothing is there twice |
+| `restricted_to_a_group` | counts as restricted |
+| `restricted_while_waiting` | asks again before sending |
+| `restricting_refused` | nothing moves |
+| `undo_trash_below_a_restricted_parent` | asks, and a stop between the requests goes on with the move |
+| `restricted_parent` | a page without restrictions of its own below a restricted parent, for each of the actions: it asks, and "Keep it restricted" goes before the action |
+| `title_exists_there` | names the page, nothing moved |
+
+### Task 3: Editing a page (C28)
+
+**Files:** Create `crates/app/src/wiki/{edit,edit_bar}.rs`. Modify `crates/app/src/editor.rs`, `crates/app/src/editor/{insert,look}.rs`.
+
+**Public:** `EditPage`, `edit::BAR`, `editor::TOOLBAR` and `insert::SOURCES`, lists with one line per feature. The toolbar of descriptions is there at first; task 15 completes it.
+
+**Behaviour**
+- `E` and "Edit" open the editor on the place where you read. The title is a field above it.
+- **The draft** is stored one second after typing, at once on leaving, and when the window loses focus. After a crash the page says "You have unpublished changes from 14:20".
+- **Publish** (Ctrl+Enter), "Publish with a comment" (Ctrl+Shift+Enter), "Close" (the draft stays), "Discard changes" (the draft and the editor's layer) with an undo of ten seconds and a question when there is more than a minute of work in it.
+- While the editor itself is in conflict, "Publish" asks to solve that first. It never sends the older draft instead.
+- **Before it is published** the questions of C15 are asked here: the changes that someone has in the browser, with a comparison of the two. **With C33:** "See what changed", and choosing per place when both changed the same.
+- When a new version comes in while you edit: a line "Kim published this 2 minutes ago", with "Show". What can be merged is already in the editor. When we both changed the same place, the line says that, with "Solve", and until then the editor keeps its own text and you can type on.
+- **The editor is the top layer of C07.** It keeps the text that it last stored or took as its `on`. A change below merges into it at once, with the letters that aren't stored yet, and then it stores. It keeps the cursor on its words, and undo starts again when that changed anything in the text, also a comment mark. A line says so.
+- "Preview" shows the page as readers will see it, with its macros.
+- The editor draws layouts, macros and cards, and shows them with what the reading view has.
+- A page above 2 MB, one that Confluence doesn't give as ADF, or one that this person may only read doesn't open for editing and says why.
+- Deleting words with a comment on them says "The comment of Kim loses its place", with undo.
+
+**Help** (`create-edit-and-publish-a-page`). Left out: scheduled publishing, typing together, and leaving watchers out (no API).
+
+| Test | Asserts |
+|---|---|
+| `killed_while_typing` | stop the process: at most the last second is missing |
+| `where_i_was` | Edit at block 200: block 200 is at the same height |
+| `publish_then_type` | goes on without a jump |
+| `theirs_comes_in` | the cursor stays in its word |
+| `merge_undo_publish` | Kim's paragraph came in, I undo and publish: it is on the site |
+| `comment_undo_publish` | I change a paragraph, Kim comments on it, I publish, undo and publish: the comment has its place |
+| `publish_and_type_on` | in the same open editor, with a merge in between: nothing of Kim goes at the second publish |
+| `sixteen_ms` | a letter in 30,000 characters with 20 tables |
+| `spoken` | a layout says "column 1 of 3" |
+
+### Task 4: New pages and drafts (C29)
+
+**Files:** Create `crates/app/src/wiki/{create,drafts}.rs`.
+
+**Behaviour**
+- "Create" on the Confluence side: page, live doc, blog post, folder, smart link, **with C44** a space, and in the browser database, whiteboard and slides. `C`, the `+` in the tree, the menu of a row, the palette and a link to a page that doesn't exist.
+- A page starts at once as a draft below the open page or in the open space, "Untitled", with the cursor in the title. An empty draft that you leave goes away by itself.
+- A new page can still become a live doc or blog post until it is published for the first time, because until then it is only here ("Publish as").
+- First publishing asks where, who may see it, and for a comment. The place is filled in. **With C34:** restrictions.
+- A blog post has no place in the tree. A live doc is made in Confluence when it has a title. Without one it stays a draft here, and says so.
+- **Drafts:** a list with title, place, changed and how many words, for new pages and unpublished changes. Open, publish, delete with undo.
+- Without a title, or with one that exists: the field says so before you publish, from the copy.
+- When the parent has gone meanwhile, the draft is below the overview and says so.
+
+**Help** (`create-and-edit-content`, `create-edit-and-publish-a-page`). Left out: turning a published page into a live doc or blog post (the API ignores it).
+
+Tests: `empty_draft_disappears`, `title_taken`, `parent_in_the_trash`, `offline_new_page_with_child` (both arrive, in order), `right_missing` (no "Create" where it isn't allowed), `two_drafts_untitled`, `keyboard`.
+
+### Task 5: Comments without a screen (C30)
+
+**Files:** Create `crates/core/src/wiki/comments.rs`, `crates/core/src/wiki/edits/comments.rs`.
+
+**Public:** on `Comment` of C03: `threads(page)`, `add`, `reply`, `edit`, `delete`, `resolve`, `reopen`; `place(doc, mark) -> Place::{Here(range), Lost}`.
+
+**Behaviour**
+- Footer and inline comments with their replies. An open thread, a resolved one and one that lost its place are different states.
+- A new inline comment sends the words, how often they are in the text and which one it is, counted as Confluence does over the published version. This block measures how it counts over blocks, tables and mentions. When the page changed meanwhile: count again. When the words are gone: a footer comment with the words as a quote, after asking.
+- The mark comes back with the page. Until then the comment shows at its words.
+- An inline comment on a draft waits for publishing, as in Confluence.
+- An edit sends version plus one, and 409 shows both texts. A lost answer is found by what is new: the ids of this account's comments on the page are stored before sending, and afterwards a new one with the same parent and text is it, however long that takes.
+- You can't delete your own comment when it has replies. An administrator of the space can delete any. `operations` decides, and Jirst says so before it asks.
+- Pictures in a comment go through "files, then text" of C58, **with C58** once it is there, on the files of the page.
+
+| Test | Asserts |
+|---|---|
+| `third_of_five` | the same words five times: the third gets the comment |
+| `words_changed` | asks again, never on another place |
+| `lost_answer` | one comment |
+| `resolved_by_someone` | shows without a new version of the page |
+| `lost_place` | listed under "On text that is gone" with its words |
+
+### Task 6: Comments on screen (C31)
+
+**Files:** Create `crates/app/src/wiki/{comments,inline}.rs`.
+
+**Behaviour**
+- Footer comments below the page with the components of Jira's comments: write, reply, edit, delete, like, copy a link, and Ctrl+Enter.
+- Inline comments: select words, then "Comment" or Ctrl+Alt+C. The thread shows on the right next to its words, or in a panel when it is narrow. Next and previous with keys. A colour on the words, darker for the one that is open.
+- The panel has all threads in the order of the page or by date, with filters open, resolved and unread, and a switch that hides the colours.
+- "Resolve" and "Reopen". A resolved thread leaves the page and stays in the panel.
+- **Like** on pages and comments with the names of who did. People who chose another emoji are counted where Confluence counts them.
+- What you type in a comment is kept until it is sent, per thread.
+- "Watch this page" is ticked for a first comment.
+- The word "Author" behind the name on a blog post.
+
+**Help** (`comment-on-pages-and-blog-posts`, `add-a-reaction-to-any-content`, `collaborate-on-content`). Left out: other emoji, comments on whiteboards, comments on a picture or video (the API asks for selected words; existing ones show), summaries, comments of agents while they write.
+
+Tests: `overlapping`, `select_while_sync_comes`, `narrow`, `hundred_threads`, `unread_since_my_visit`, `half_written` (survives a restart), `no_right_to_comment`, `focus_after_resolve`, `spoken`.
+
+### Task 7: Files of a page (C32)
+
+**Files:** Create `crates/app/src/wiki/page_files.rs`. Modify `crates/core/src/wiki/edits/files.rs`.
+
+**Behaviour**
+- A list as a page and, **with C25**, in the details: name, size, who, when, labels, comment, version. Sort, filter, a picture of each.
+- Add by dragging on the page, with a button or by pasting. A file with a name that exists: a new version, or another name.
+- Older versions to look at and save. Rename, comment, labels, move to another page, delete to the trash.
+- "Save all" makes a folder with files. The size limit of the site is named when Confluence refuses a file.
+- A file that is used in the text says so before it is deleted.
+- All files of a space, with a filter on kind and label.
+- Sending goes on in the background with its progress, and after a restart starts again with the file from its place on the computer. When that is gone, it says so.
+
+**Help** (`upload-a-file`, `upload-and-manage-files`, `manage-uploaded-files`). Left out: deleting one version of a file (administrators only).
+
+Tests: `same_name`, `restart_while_sending` (not twice), `hundred_files`, `file_changed_on_disk`, `deleted_but_used`, `name_with_strange_letters`, `too_large`.
+
+### Task 8: Versions (C33)
+
+**Files:** Create `crates/app/src/wiki/{versions,comparison}.rs`, `crates/core/src/wiki/edits/versions.rs`.
+
+**Behaviour**
+- A list with number, who, when and comment. Open an old one, with the bar "You are looking at version 3".
+- Compare any two, and your draft with what is published: the page with what was added and removed in it, unchanged parts folded, next and previous change by key, and a layout next to each other when there is room.
+- "Restore this version" makes a new one, with the comment filled in. The version that was current is stored before sending. After a lost answer, a newer one by this account with the restored text is it, and it is never sent again when someone else published meanwhile. "Delete this version" asks, because it can't be undone, and the numbers move. The step stores `createdAt` and the author, looks up the number just before sending, and doesn't send when that version is gone. So a lost answer never deletes the next one.
+- Who wrote which part: from the versions of the last 28 days, on hovering a change.
+- The same comparison shows a conflict from C15: per place "Mine", "Theirs", "Both", or edit it. "Publish" is there when each place has an answer.
+- Texts of old versions are kept for the session only.
+
+**Help** (`create-edit-and-publish-a-page`, `use-confluence-for-technical-documentation`). Left out: which agent wrote it, when the API doesn't say so.
+
+Tests: `restore_while_someone_publishes`, `restore_lost_answer`, `delete_renumbers` (the open comparison follows), `delete_version_lost_answer`, `delete_version_after_renumbering`, `only_a_setting_changed`, `draft_against_published`, `conflict_choices`, `five_hundred_versions`, `spoken` (added, removed), and colour is never the only sign.
+
+### Task 9: Actions of a page (C34)
+
+**Files:** Create `crates/app/src/wiki/{actions,status,restrictions,share,title_look}.rs`.
+
+**Behaviour**
+- In the header, the menu and, **with C25**, the details: page status with the suggested ones and your own (20 letters, five colours), labels with suggestions, star, watch (this page, the space), owner, classification.
+- **Restrictions:** the lock shows open, limited here, or limited by a parent, and which one. Everyone may edit, may only look, or only these people, with people and groups. It warns that someone on the list can't see a parent.
+- **Share:** "Copy link", "Copy link to this heading", and "Send by email", which opens your own mail program with title and link. No text of the page goes along.
+- **Title:** emoji, header picture (from this computer, moved up and down) and width.
+- **With C16:** `row_actions` of the tree get the same actions from here, through one list.
+- **Watchers:** the list with who watches, and for administrators of the space adding and removing people.
+- Everything that isn't allowed is grey with the reason.
+
+**Help** (`add-a-status-to-your-page-or-blog`, `use-labels-to-organize-your-content`, `watch-pages-spaces-and-blogs`, `manage-watchers`, `add-or-remove-page-restrictions`, `transfer-ownership-of-your-content-item`, `classify-a-page-or-blogpost`, `share-confluence-content`, `make-your-page-and-its-title-more-memorable`). Left out: Unsplash, watching the pages below or only new blog posts (no API), sharing with a message and notifying people (no API), access links.
+
+Tests: `status_in_another_language`, `restricted_parent`, `mail_program_gets_no_text`, `watch_and_below`, `cover_upload_fails`, `emoji_in_the_tree`, `not_allowed`, `keyboard`.
+
+### Task 10: Order in the tree (C35)
+
+**Files:** Create `crates/app/src/wiki/{tree_drag,move_dialog,tree_menu,trash}.rs`.
+
+**Behaviour**
+- Drag a row before, after or into another. A line or a frame shows which, and a closed row opens after half a second. With the keyboard: Alt+Up, Down, Left and Right, or "Move…".
+- The dialog: a space, then the tree or a search for a parent, with the place among its children.
+- Copy, with children: a name for the copies, files, labels, restrictions. Copying to another space.
+- Rename in the row (F2). For a folder, whiteboard, database and smart link it opens the browser.
+- `+` makes a folder or smart link below the row. **With C29:** a page or live doc.
+- Content next to the overview is hidden in Confluence. It is under "Other content", and moving a page there is "Hide from the tree". Pages that nothing links to are a filter in C45.
+- Trash with "Undo". The trash of a space: restore and delete for good. Archive with a note, and "Archived" as a list.
+- A question says what happens to what is below, and how many pages that are. It also shows what `audience` of C27 found: which pages more people will see, and "Keep it restricted".
+- A long task shows its progress in the list of waiting changes.
+
+**Help** (`move-copy-and-hide-pages`, `use-folders-to-organize-your-work`, `delete-restore-or-purge-a-page`, `archive-pages`, `restore-archived-pages-to-the-page-tree`, `take-quick-action-from-the-page-title`, `bring-all-your-work-into-confluence`). Left out: restoring from the archive, changing the note of an archived page and the address of a smart link (no API, browser).
+
+Tests: `drop_is_what_the_line_showed`, `sync_during_a_drag`, `drag_ten_selected`, `into_itself`, `undo_where_it_was`, `sorted_by_title` (dragging is off and says why), `focus_after_delete`, `offline`, `spoken`.
+
+### Task 11: Putting macros in a page (C36)
+
+**Files:** Create `crates/app/src/wiki/{macro_browser,macro_form}.rs`, `crates/core/src/wiki/macros/forms.rs`.
+
+**Behaviour**
+- `/` and the insert menu list the macros of `known()` that can still be inserted, with what they do. Then a form on the right that changes the macro while you look at it.
+- Fields: text, number, switch, choice, page, space, label, person, date, query with conditions as in the help, columns. Required ones first, with the default of Confluence in grey.
+- What the form writes is what Confluence writes for the same choices: this block records each macro from the browser and compares.
+- An existing macro opens the same form. Parameters that the form doesn't know stay. For a macro of an app: its body can be edited, its settings in the browser.
+- **With C24, C50, C55 and C56:** the forms of their macros, which are in `known()` once those land.
+- Excerpt, content properties and expand go around what is selected, or make an empty one.
+- Paste an address of YouTube or another known one: it becomes a widget macro after asking. The choice is remembered.
+- Copy, delete, take out of its frame.
+
+**Help** (`what-are-macros`, `insert-elements-into-a-page`, `insert-the-excerpt-macro`, `insert-the-page-properties-macro`, `create-a-custom-report`). Left out: making a synced block, cards and the roadmap planner.
+
+Tests: `every_known_macro` (form, write, read, the same), `unknown_parameter_stays`, `cancel_changes_nothing`, `include_yourself` (says so), `macro_in_a_macro` (not offered), `keyboard`, `narrow`.
+
+### Task 12: Tables and charts in the editor (C37)
+
+**Files:** Modify `crates/app/src/editor/table.rs`. Create `crates/app/src/editor/{table_menu,chart_form}.rs`, `crates/core/src/editor/charts.rs`.
+
+**Behaviour**
+- Choose the size when inserting. Handles for rows and columns: drag, insert, delete, copy, sort, numbered rows, first row and column as headings, colours, merge and split, equal widths, fixed or following widths, alignment and width of the whole table.
+- Column widths by dragging, with the width in pixels, and with keys.
+- Tab in the last cell makes a row. Pasting from Excel fills cells and adds what is missing.
+- **Chart:** "Make a chart" below the table: kind, which column, which rows, title, names of the axes, adding up rows with the same name, lying or standing bars, smooth lines, points, legend with its place, colours, height, width. It changes along while you type in the table. Deleting the table asks about its charts.
+- Also in Jira where Jira allows it: merged cells and colours yes, charts no.
+
+**Help** (`simplify-data-with-tables`, `charts-and-connected-data`): every sentence.
+
+Tests: `delete_a_column_through_merged_cells`, `paste_from_excel` (recorded), `sort_undo`, `chart_follows_its_table`, `copy_table_with_chart` (points to the copy), `hundred_columns`, `widths_come_back_the_same`, `keyboard`, `spoken`.
+
+### Task 13: Pictures, files and links in the editor (C38)
+
+**Files:** Modify `crates/app/src/editor/insert.rs`, `crates/app/src/new_files.rs`. Create `crates/app/src/wiki/{edit_media,edit_link,missing_page}.rs`.
+
+**Behaviour**
+- Drop, paste or choose pictures and files. They show at once from this computer, and go to Confluence with "Publish". A file already on the page can be used again.
+- Width by dragging or in pixels, place and text around it, border, caption, alt text, link, replace. A file as a line or as a tile.
+- **Link** (Ctrl+K): search content and headings, work items, files, people's pages, or an address. As words, link with title, card or embed. A pasted address becomes a link with its title, and Ctrl+Z makes it plain again. A choice per site is remembered.
+- A name between `[` and `]` with nothing behind it makes a page that doesn't exist yet, in red. A click starts it. When it is published, the links in your own pages point to it after asking.
+- A link inside the site keeps working after a rename, because it goes by id.
+- An anchor where you choose.
+
+**Help** (`work-with-images-videos-and-files`, `insert-and-manage-links-on-your-pages`, `insert-links-and-anchors`). Left out: signing in at other services for their previews.
+
+Tests: `picture_then_publish_offline`, `delete_and_undo_a_new_picture`, `same_picture_twice` (one file), `media_from_another_page` (copied, because Confluence shows it only there), `link_to_a_heading_that_changes`, `javascript_address`, `twenty_pictures_at_once`, `spoken`.
+
+### Task 14: Live docs, offline and conflicts on screen (C39)
+
+**Files:** Create `crates/app/src/wiki/{live,waiting}.rs`. Modify `crates/app/src/waiting_dialog.rs` by one source.
+
+**Behaviour**
+- A live doc starts from the published text. In the browser that is about 30 seconds behind what someone types there, and Confluence merges what Jirst sends into it (measured). So Jirst never takes `get-draft` as the start of an edit, or words would come twice.
+- A live doc opens for editing, as in Confluence, with "Only read" to switch (Ctrl+Shift+E). It has no "Publish". It is sent after 30 seconds without typing, when you leave it, and at the latest after 5 minutes of typing. "Saved", "Saving", "Waiting" are next to the title.
+- Versions of others come in while you type: merged when it can, otherwise the block shows both.
+- The list of waiting changes shows those of Confluence with their page: try again, look at it, take my text along, drop. The number in the sidebar counts both sides.
+- Offline: a line that says so, with the time of the copy. Everything that waits is counted. What can't be done offline is grey with the reason.
+- A login that expired while a draft is open: sign in on top of it, and the text is still there.
+
+**Help** (`create-and-collaborate-in-real-time-with-live-docs`, `configure-live-docs-in-confluence`, `edit-content-offline`). Left out: seeing others type, turning into a page.
+
+| Test | Asserts |
+|---|---|
+| `half_an_hour_of_typing` | at most 12 versions |
+| `leave_and_close` | closing the window sends it, or it waits for the next start |
+| `both_type` | another block: both. The same: two texts, none lost |
+| `day_offline` | twenty changes on ten pages go in order, one conflict doesn't hold up the other nine |
+| `signed_out_while_typing` | nothing is lost, with another account it isn't sent |
+| `no_undo_across_a_merge` | undo stops where words of others came in, as in C28 |
+
+### Task 15: Everything in the editor (C49)
+
+**Files:** Create `crates/app/src/wiki/{block_menu,find_bar,columns}.rs`. Modify `crates/app/src/editor/{toolbar,insert}.rs`.
+
+**Behaviour**
+- **Toolbar:** kind of text, bold, italic and more, small text, colours, alignment, lists, indent, link, picture, table, layout, insert, undo, redo. All shortcuts of the help page that Windows and the editor leave free. Where the page names one key twice, the first meaning that fits the place.
+- **Block handle** left of a block: drag, also next to another block to make columns, "Turn into", copy, move up and down, "Copy link", delete, "Save as template". Shift selects more. The keyboard has the same menu.
+- **Insert menu** with groups and search, and `/`. Markdown while typing and pasting. Emoji with `:`, people with `@`, dates with `//`.
+- **Find and replace** (Ctrl+F) over the page, also in closed expands.
+- Layouts have 2 to 5 columns, and with 2 or 3 also a narrow one on the left, on the right or on both sides.
+- The editor for descriptions in Jira gets what Jira knows (`allowed` for that place) and nothing else.
+
+**Help** (`format-text`, `add-formatting-to-your-page`, `transform-content-with-the-block-menu`, `how-to-use-the-new-toolbar-and-insert-elements`, `available-markdown-commands`, `keyboard-shortcuts-markdown-and-autocomplete`, `create-and-manage-layouts`, `use-symbols-emojis-and-special-characters`). Left out: Rovo.
+
+| Test | Asserts |
+|---|---|
+| `drag_to_columns` | the preview shows the columns, and the drop makes them |
+| `keys` | each key of the list, also with a Dutch keyboard where AltGr types letters |
+| `jira_stays_the_same` | the insert menu of a description has no layouts |
+| `several_blocks` | five selected blocks become a list and come back with one undo |
+| `find_in_a_closed_expand` | opens it and shows the words |
+| `menu_by_keyboard` | everything in the block menu without a mouse |
+
+### Task 16: Changes to a space, without a screen (C52)
+
+**Files:** Create `crates/core/src/wiki/edits/{spaces,space_people,space_look}.rs`, `crates/core/src/wiki/calls/space_people.rs`.
+
+**Public:** `make_space`, `change_space(name, description, home)`, `set_categories`, `archive_space`, `delete_space`, `set_role(space, who, role)`, `roles(space)`, `set_theme`, `set_default_classification`.
+
+**Behaviour**
+- A key that is free is made from the name. `POST /spaces`, and where a site without roles refuses that, `~/space` or `~/space/_private`.
+- Deleting a space is a long task and nothing comes back from it, whatever the help says about the trash. Its id is stored before waiting, and after a lost answer the space is asked for by key before anything is sent again.
+- Roles on a site that has them. On a site with old permissions this block tries `POST` and `DELETE ~/space/{key}/permission` with a token. If they work, they are a step too. If not, it writes that in confluence.md and C44 opens the browser.
+- Never without the last administrator, and taking away your own role is a separate question.
+
+| Test | Asserts |
+|---|---|
+| `space_answers_late` | making a space loses its answer: it is found by its key |
+| `delete_lost_answer` | then a restart: the task is followed and not sent again |
+| `last_administrator` | refused before it is sent |
+| `categories` | mine and those of someone else are both there |
+| `site_without_roles` | makes a private space the old way |
+
+## Five cases that must not go wrong
+
+1. You write for two hours without a connection on a page that three people change. After connecting, all four texts are there, or the page asks.
+2. "Publish" is pressed twice, and Ctrl+Enter again while it is sent. One version.
+3. A restricted page is copied to an open space. Before that, Jirst says that more people can see the copy.
+4. You empty a page of 400 blocks by accident, publish and close. The version before is two clicks away, and the comments get their places back after restoring.
+5. A colleague without Jirst sees nothing strange in a page that was edited here: no lost comments, no changed widths, no macros that became text.

@@ -5,11 +5,11 @@ description: Use when calling, testing or planning anything on Jira, Jira Softwa
 
 # Atlassian's API and the local copy
 
-Official APIs only ([ADR 0002](../../../docs/adr/0002-official-jira-apis-only.md)). Most of what was measured is in "What Jira really does" of each plan in `docs/superpowers/plans`. Read that part of the plan for your area first: `-2-` JQL and boards, `-3-` transitions, comments and rank, `-4-` creating, fields and rich text, `-5-` files, links, moving, service notes and Confluence, `-7-` sprints and versions, `-8-` filters, `-20-` history, `-21-` dashboards, `-30-` goals and projects.
+Official APIs only ([ADR 0002](../../../docs/adr/0002-official-jira-apis-only.md), for Confluence [ADR 0004](../../../docs/adr/0004-official-confluence-apis-only.md)). Most of what was measured is in "What Jira really does" of each plan in `docs/superpowers/plans`. Read that part of the plan for your area first: `-2-` JQL and boards, `-3-` transitions, comments and rank, `-4-` creating, fields and rich text, `-5-` files, links, moving, service notes and Confluence, `-7-` sprints and versions, `-8-` filters, `-20-` history, `-21-` dashboards, `-30-` goals and projects.
 
 | You work on | Read |
 |---|---|
-| Confluence | [confluence.md](confluence.md): what was measured, and what must be measured first |
+| Confluence | [confluence.md](confluence.md): what was measured, and what the API can't |
 | Sync, pending edits, the store | [local-copy.md](local-copy.md) |
 | Test data | "The test site" below |
 
@@ -48,7 +48,7 @@ scripts/test-jira.sh dead GET '/rest/api/3/myself'                         # the
 
 - A free plan, one person, Dutch, Amsterdam time. It has Jira Software, Confluence, Service Management, Goals and Projects. It lacks a second person, a customer, security levels, restriction by role, classification, development data, plans and profile pictures: use the fake Jira for those, and say so.
 - Make throwaway work items in the team-managed spaces BFOB, BFIB or BSVA. The account can't delete them in company-managed ones.
-- Spaces: BTHR (workflow with forms), BFOA and BFOB (editing), BFIA, BFIB, BFIK, BFIT (sprints, versions), BRPA and BRPB (reports), BSVA, BSVB, BSVC (views), BSDA (service). Confluence: B37. Tests against Jira use BTWO, BTWS, BTWT, BTWK and BELV: only look at those. The board of BTWO has epics; the one of BFOA can be empty.
+- Spaces: BTHR (workflow with forms), BFOA and BFOB (editing), BFIA, BFIB, BFIK, BFIT (sprints, versions), BRPA and BRPB (reports), BSVA, BSVB, BSVC (views), BSDA (service). Confluence: B37, and C01 with pages of every kind, 60 long ones below "C01 many", comments, files, a database and a whiteboard. Tests against Jira use BTWO, BTWS, BTWT, BTWK and BELV: only look at those. The board of BTWO has epics; the one of BFOA can be empty.
 - Write one after the other. Four at once gave a 429.
 - Making a space can take over a minute, so the script times out while it is made. Look before you try again.
 - "Add app" in the administration starts a trial that becomes paid. Leave it.

@@ -1,0 +1,328 @@
+# Confluence: finding and reading implementation plan
+
+**Goal:** Everything you look for or read in Confluence opens in Jirst, at once and also without a connection.
+
+**Architecture:** Screens on the store and the reading view of [plan 40](2026-12-27-40-confluence-foundation.md). Each screen is a file in `crates/app/src/wiki/` with one line in `screens.rs`, `commands.rs` and `keys.rs`. Macros are worked out in the core and drawn by the app.
+
+**Spec:** [2026-12-27-parts-6-7-8-confluence-design.md](../specs/2026-12-27-parts-6-7-8-confluence-design.md). Each task is one block in [confluence-blocks.md](../../confluence-blocks.md).
+
+The global constraints of plan 40 hold here. What Confluence really does is in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md).
+
+## Review focus
+
+1. You read a page and someone publishes it. What you read stays where it is. (Task 2)
+2. A page that you may no longer see leaves the screen, the side panel, the palette and the macros of other pages. (Tasks 1 to 4)
+3. A macro includes a page that includes the first one. (Task 11)
+4. A page says it is something else than it is: a link with the text of another address, a web page in a frame, a file with a false type. (Tasks 8, 12 and 14)
+
+---
+
+### Task 1: The content tree (C16)
+
+**Files:** Create `crates/app/src/wiki/{tree,tree_view,hover}.rs`.
+
+**Public:** `Tree { space, order: Order::{Tree, Visits, Changed, Title} }`, event `Open(id)`; `Tree::reveal(id)`; `hover::card(content)`, used by later screens.
+
+**Behaviour**
+- A virtual list in the sidebar with the open space on top: name, star, `+` and menu. Rows have the emoji or an icon of their kind, "Draft", "Live doc" for the reader's ear, and a lock when restricted.
+- What is open stays open per space, also after a restart. Opening a page shows its row and opens what is above it.
+- Right opens or goes in, Left closes or goes to the parent, letters jump to a title, Home and End.
+- The orders "My visits", "Last updated" and "Title, A to Z" are flat lists. Numbers and signs come first in the last one. The choice is remembered per space.
+- "Search by title" filters while you type, with the words joined by OR as in Confluence, and with the parents of each hit in grey. The syntax of the search box works here too (`words` of C08).
+- After half a second on a row: title, who changed it and when, owner. **With C28:** "Edit". **With C34:** "Star". A setting turns it off.
+- Archived content is behind "Archived" at the bottom, in the trash only what this person may see there.
+- The menu of a row has what a later block adds through `row_actions`, a list with one line per feature. This block has "Open", "Copy link" and "Open in browser". **With C17:** "Open in side panel".
+
+**Help** (`decide-how-you-see-pages-in-a-space`, `take-quick-action-from-the-page-title`). Dragging, `+` and changing actions are in C35. "Share" and "watch" aren't on the card in Confluence either.
+
+| Test | Asserts |
+|---|---|
+| `twenty_thousand` | one space with 20,000 pages opens in 100 ms and draws only what shows |
+| `reveal` | open a page five levels deep from the palette: its row is in view |
+| `sync_while_open` | a page that comes in above doesn't move the row under the pointer or the focus |
+| `moved_away` | the open page moves to another space: the row goes, the page stays and names the new space |
+| `loop` | shows once |
+| `keyboard` | the whole tree without a mouse, one Tab stop |
+| `spoken` | "Rounding, page, level 2, 3 of 7, closed" |
+
+### Task 2: A page on screen (C17)
+
+**Files:** Create `crates/app/src/wiki/{page,header,side_panel,links}.rs`.
+
+**Public:** `PageView::new(id, Where::{Main, Side}, …)` with `slots`: `header`, `actions`, `below`, `side`, each a list with one line per feature; `links::open(address, how)`.
+
+**Behaviour**
+- From top to bottom: where it is (breadcrumbs, the middle ones in a menu when narrow), actions, header picture, title with emoji, page status, who changed it and when, text, labels, comments. Blog posts have their date and author.
+- From the copy at once. A page without a stored text shows its title and lines that stand for text, and loads it.
+- **Someone changed it:** when the top is in view and nothing is selected, the new text comes in quietly. Otherwise a bar "Kim changed this page. Show", and the place stays: the block at the top of the window is found again in the new text.
+- "On this page" on the right has the headings, with the one you are at marked. Above 1,100 pixels it is there, below that behind a button.
+- Going back shows the page where you left it. Opening with `#heading` or a comment scrolls there.
+- A link to content opens in Jirst: plain in place, Alt or the menu in the side panel, Ctrl as a stack behind it. A work item opens in the panel of Jira. A link to elsewhere goes to the browser, and when its words are another address, it asks first.
+- The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
+- States: gone or not allowed, in the trash, archived (with the bar of Confluence), draft, offline with the time of the copy, a restricted parent.
+- Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
+- **With C31:** comments. **With C25:** details. **With C28:** editing. **With C20:** macros. **With C23, C54 and C55:** pictures and files, the card on a name, smart links and embeds. Whoever lands last joins them.
+
+**Help** (`view-a-page`, `get-to-know-the-new-and-simplified-content-layout`, `view-content-in-a-side-panel`, `insert-links-and-anchors`). Left out: who else is reading, and the names at the pointer (no API).
+
+| Test | Asserts |
+|---|---|
+| `at_once` | a page in the copy shows without one request |
+| `changed_while_reading` | scrolled to block 40, a new version with ten blocks above: block 40 is still at the top after "Show" |
+| `selection_stays` | selected text isn't lost by sync |
+| `gone` | with a live login says so and the tree goes on; with a dead one asks to sign in |
+| `false_link` | a question with the real address, as task 12 decides |
+| `side_panel` | open, resize, restart: the same width; Escape gives the focus back to the link |
+| `old_addresses` | `/spaces/KEY/pages/ID/Title`, `/pages/viewpage.action?pageId=`, `/display/KEY/Title`, `?focusedCommentId=`, `/spaces/KEY/blog/…`, `/folder/`, `/database/`, `/whiteboard/`, `/overview` |
+
+### Task 3: Search (C18)
+
+**Files:** Create `crates/app/src/wiki/{search,search_filters,labels}.rs`, `crates/core/src/wiki/find.rs`. Modify `crates/app/src/palette.rs` by one source.
+
+**Public:** `find::quick(store, words, now) -> Vec<Found>`, `find::advanced(store, &Filters, now) -> Found`; `Filters { words, spaces, kinds, people, changed, labels, under, titles_only, archived }`.
+
+**Behaviour**
+- **Quick search** in the palette: content, spaces, people and files. Title before text, starting before containing, recent and starred higher. With an empty box: what you opened last. Capitals and accents don't matter.
+- **Advanced search:** Enter on "Search for …". Filters as in Confluence, results with the words marked, the parents, who and when, and a preview at the side. "Sort by": best, last changed, created. The filters are also shown as CQL, which can be changed.
+- What the copy can't answer (texts that aren't stored, the content of files, unknown fields) goes to Confluence, below the first results with "Also in Confluence", so nothing jumps.
+- The filter on people goes to Confluence as well, because the copy only knows who made a page and who changed it last. The list of labels and its counts say so while the labels are still coming in.
+- A search can be saved under a name, on this computer.
+- **With C17:** the preview at the side and Alt+Enter.
+- Comments are a kind too. The words of the copy don't have them, so those hits come from Confluence.
+- **Labels:** all labels of a space or of the site with how often they are used, as a list or by size, and content with one or several of them.
+
+**Help** (`search-for-pages-and-posts`, `confluence-search-syntax`, `use-labels-to-organize-your-content`): each filter and sentence. Whiteboards and slides are found by title. Left out: an answer from Rovo.
+
+| Test | Asserts |
+|---|---|
+| `per_letter` | 20,000 pages, 50 ms, and an older answer never replaces a newer one |
+| `accents` | "cafe" finds "Café", and Dutch "ij" isn't special |
+| `strange_input` | `"`, `*`, `NOT`, `(`: no error on screen while typing |
+| `restricted_page` | gone from the copy: gone from the results, also from what was open |
+| `offline` | everything but "Also in Confluence", which says so |
+| `labels_before_the_first_round` | the list says that it isn't complete |
+| `keyboard` | arrows, Enter, Alt+Enter for the side panel |
+
+### Task 4: Working out macros (C19)
+
+**Files:** Create `crates/core/src/wiki/macros.rs`, `crates/core/src/wiki/macros/{contents,lists,formatting,params,convert}.rs`.
+
+**Public:** `work_out(&Macro, &Around { page, store, now, me }) -> Out::{Pages(…), Doc(Vec<Block>), People(…), Labels(…), Table(…), Contents(…), Search(…), Own { name, value, plain: Vec<Block> }, Ask}`, where `Own` is for a macro that brings its own view, so nobody has to extend this list. **`plain` is the same result as ordinary blocks,** such as a table for a chart or a Jira list, and every `Out` can give it (`Out::plain()`). Export, copying and the screen reader use that. The macros are a list with one line per file; `known() -> &'static [About { key, name, group, params: &[Param { name, kind, default }], can_insert }]`, which C36 uses for its forms; `convert(macro, page) -> Ask` for the rest.
+
+**Behaviour**, per macro with every parameter that its help page names:
+
+| Group | Macros |
+|---|---|
+| Contents | `toc`, `toc-zone`, `anchor` |
+| Lists | `children`, `pagetree`, `contentbylabel`, `content-report-table`, `blog-posts`, `recently-updated`, `recently-updated-dashboard`, `content-by-user`, `favpages`, `index`, `navmap`, `search`, `livesearch`, `pagetreesearch` |
+| Again elsewhere (C50) | `excerpt`, `excerpt-include`, `include`, `details`, `detailssummary` |
+| People and spaces (C50) | `contributors`, `contributors-summary`, `profile`, `profile-picture`, `userlister`, `spaces`, `space-details`, `change-history` |
+| Labels (C50) | `listlabels`, `popular-labels`, `recently-used-labels`, `related-labels` |
+| Formatting | `info`, `tip`, `note`, `warning`, `panel`, `code`, `noformat`, `section`, `column`, `status`, `expand`, `loremipsum`, `cheese` |
+
+- `global-reports`, `network`, `create-space-button`, `align`, `center`, `bgcolor`, `highlight` and the others of the removal list go through `Ask`.
+- Names of spaces such as `@self`, `@all`, `@favorite`, and labels with `+` and `-`. A page by title, by `KEY:Title`, a blog post by date, and `ri:page` in the parameters as Confluence stores it.
+- The names of parameters come from pages on the test site that this block makes with each macro. The help doesn't have them all.
+- `Ask`: the macro alone goes through Confluence's conversion with the id of its page, and the HTML through `editor::from_html`. Kept with the version of the page, for an hour, and thrown away as soon as any content leaves the copy, because it can have the title of a page that this person lost. Offline: what was kept, with its time. At most four at once.
+- `convert` never sends anything but the macro itself, and only to the site.
+- A text for a screen reader: "Pages with the label vat, 12 items".
+
+**Help:** all pages `insert-the-…-macro` of these macros, sentence by sentence, and `learn-which-macros-are-being-removed`.
+
+| Test | Asserts |
+|---|---|
+| `as_confluence_does` | per macro the pages of the test site give the same list as `export_view` (recorded) |
+| `kept_result_names_a_lost_page` | A has a macro that names B, B goes: no table has the title of B, and A shows nothing of it offline |
+| `plain_of_every_macro` | each known macro gives blocks that aren't empty |
+| `labels_with_signs` | `+a -b c` |
+| `speed` | a page with 20 macros over 20,000 pages in 100 ms |
+
+### Task 5: Macros on screen (C20)
+
+**Files:** Create `crates/app/src/wiki/macros.rs`, `crates/app/src/wiki/macros/{lists,contents,table,search,fallback}.rs`.
+
+**Behaviour**
+- Implements `Macros` of C05 for each `Out`. Lists are links, with previews when asked. Contents jump and follow. The tree macro opens and closes. Search macros search the copy. Reports are tables that sort by a click and have pages.
+- They are worked out outside the thread of the screen. Their room is kept from the last time, so the text below doesn't jump.
+- The rest: Confluence's own result with a thin line and its name. Then: the name, "Confluence works this out", "Open in browser". A macro from an app that isn't there any more says so.
+- Old content in a `legacy-content` macro shows through the same way.
+- A page with 200 macros asks for them when they come near the view.
+
+**Help** (`legacy-editor-content-in-the-cloud-editor`, `the-legacy-content-macro`, `use-macros-to-…`).
+
+| Test | Asserts |
+|---|---|
+| `nothing_jumps` | a macro above the view gets its result: what you read stays |
+| `offline` | known ones work, the rest shows what was kept or the name |
+| `failed_twice` | an error asks once more on "Try again", not by itself on each frame |
+| `spoken` | name and number of results |
+
+### Task 6: Home, recent, starred and the sidebar (C21)
+
+**Files:** Create `crates/app/src/wiki/{home,recent,entries}.rs`, `crates/core/src/wiki/home.rs`.
+
+**Behaviour**
+- **For you:** the five you were in last, with what you did ("You changed this yesterday"). What happened: in spaces and pages you star, **with C41** also those you watch, and "Popular" by likes and comments of 7 days.
+- **Recent:** visited, worked on, owned by me, drafts, with a filter on the title. Visits are what you opened in Jirst. "Worked on" also has `lastcontributed` from Confluence.
+- **Starred:** spaces, then content.
+- Entries of the sidebar can be hidden and moved, by dragging and with the keyboard, on this computer.
+- Shortcuts of a space: a page, a space or an address, in your own order. The menu says that they are only yours.
+- Drafts and tasks have their entry here. **With C29:** the list of drafts. **With C42:** tasks.
+
+**Help** (`use-home-to-jump-into-work-and-see-whats-happening`, `what-is-the-new-navigation-in-confluence`, `save-a-page-for-later`). Left out: announcements of administrators and following people (no API), calendars.
+
+Tests: `first_day` (empty states that say what will come), `worked_on_elsewhere`, `hidden_entry_in_the_palette` (still there), `shortcut_to_a_page_that_went`, `keyboard_order`, `restricted_page_in_recent` (its title goes too).
+
+### Task 7: Spaces, overview and blog (C22)
+
+**Files:** Create `crates/app/src/wiki/{spaces,space,blog}.rs`.
+
+**Behaviour**
+- **All spaces:** cards or a list, filter by title, category, kind (team, personal), starred and archived. Icon, name, description, categories.
+- **A space** opens on its overview, which is a page, with the name, star, "Edit" and a menu on top.
+- **Blog:** posts by year and month, newest first, with author, date and the start of the text. "New blog post" comes with C29.
+
+**Help** (`navigate-spaces`, `use-labels-to-categorize-spaces`, `customize-your-personal-space`).
+
+Tests: `three_hundred_spaces`, `archived_only_when_asked`, `no_overview` (a space without a home page), `long_blog` (3,000 posts), `keyboard`.
+
+### Task 8: Pictures and files in a page (C23)
+
+**Files:** Create `crates/app/src/wiki/{media,viewer}.rs`, `crates/core/src/wiki/files.rs`. Modify `crates/core/src/files.rs` to take ids that start with `wiki:`.
+
+**Behaviour**
+- Pictures by `fileId` with width, border, alignment, caption, link and alt text. Their room is there before they load. A small one first, then the size that fits, sharp on a screen with 150%.
+- A click opens the viewer of Jira's attachments with all pictures of the page. Files as a tile or in the text, with name, size and "Open". The rules of `may_open` hold.
+- Video and sound open in the program of the computer, from a stored file.
+- The redirect to another host is followed by hand, without the login, only to `https` and only for a file. `file_url` of a page that this person lost is forgotten with the page.
+- **With C17:** the page shows them. Whoever lands last joins the two: no page may keep grey boxes.
+
+**Help** (`display-files-and-images`).
+
+| Test | Asserts |
+|---|---|
+| `login_stays_home` | the fake's file host refuses when an `Authorization` comes along |
+| `in_a_real_page` | with C17: a page of the test site shows its pictures |
+| `picture_of_a_restricted_page` | leaves with its page |
+| `huge_picture` | 12,000 by 9,000 pixels doesn't take 400 MB |
+| `false_type` | an `.exe` that says it is a picture isn't opened |
+| `no_jump` | 30 pictures load above the view: what you read stays |
+| `not_there` | "This file is gone", with its name |
+
+### Task 9: Charts and Jira in a page (C24)
+
+**Files:** Create `crates/core/src/wiki/macros/{chart,jira}.rs`, `crates/app/src/wiki/macros/{chart,jira}.rs`.
+
+**Behaviour**
+- **Chart** of a table: bar, line and pie, with the settings that a real page has, drawn with `charts.rs`. The table is found by its `localId`. Numbers with either separator, a percent or a currency. The old `chart` macro the same way for its pie, bar, line, area and scatter kinds, and otherwise through Confluence.
+- **Jira macro:** a list with its columns, one work item, or a count, answered by the JQL engine from the local copy of Jira. It shows more than Confluence allows in one go and opens work items in Jirst. A filter, another site or a project that isn't in the copy: through Confluence. `jirachart` with the reports that exist, for pie, created and resolved, and two dimensions.
+- The old gadgets give their name and the button.
+
+**Help** (`charts-and-connected-data`, `insert-the-chart-macro`, `insert-the-jira-issues-macro`, `insert-the-jira-chart-macro`, `insert-the-jira-timeline-macro`, `use-gadgets-to-add-dynamic-content`).
+
+Tests: `chart_without_its_table`, `numbers_in_two_languages`, `jql_with_current_user`, `jira_space_you_cant_see` (nothing about it, not even a count), `spoken` (a chart gives its values as a table).
+
+### Task 10: Details, views and related pages (C25)
+
+**Files:** Create `crates/app/src/wiki/{details,related}.rs`, `crates/core/src/wiki/{related,reading_time}.rs`.
+
+**Public:** `details::SECTIONS`, one line per feature.
+
+**Behaviour**
+- "Details" in the panel on the right: owner, made by and when, contributors with their number of changes, status, classification when there are levels, labels, read time (265 words per minute, as Confluence), number of words, views and viewers, links to this page and from it, files, versions.
+- Views come when the panel opens and are kept for an hour. A refusal hides them.
+- Links to this page are found in the texts of the copy, also those by include and excerpt.
+- **Related pages** below the text: up to five, by shared labels, links between them, the same parent and rare words that both have, with the reason. A setting turns it off. Nothing for a page without words of its own.
+- **With C34:** the sections can be changed.
+- Views over time as a small chart, asked with a start date per week, only when someone opens it.
+
+**Help** (`get-to-know-the-new-and-simplified-content-layout`, `view-insights-on-pages`, `discover-relevant-content-with-related-pages`). Left out: who read it and for how long (paid, no API for the detail), Rovo.
+
+Tests: `links_to_this_page` (by id, by address, by include), `related_without_labels`, `restricted_related`, `views_refused`, `panel_at_720`, `spoken`.
+
+### Task 11: Macros that show other pages, people and labels (C50)
+
+**Files:** Create `crates/core/src/wiki/macros/{reuse,report,people,labels}.rs`, `crates/app/src/wiki/macros/{reuse,report,people}.rs`.
+
+**Behaviour**, for the rows of the table in task 4 that say C50:
+- An include in an include goes 5 deep, and a page inside itself says "This page includes itself". The body counts against one limit of 2,000 blocks.
+- A page that this person can't see is left out of lists, and an include of it says "You can't see this page".
+- A report collects the first header column or row of each table, with the rules of the help page, and sorts numbers and dates as such. A click on a column sorts, 30 rows to a page.
+- An excerpt, an include and a report show where they come from, and update when that page changes.
+- Labels as a list or by size. **With C18:** a click opens the content with that label. **With C54:** people show their card.
+- The names of parameters come from pages that this block makes on the test site.
+- `contributors` over a tree, or with those who comment, label or watch, goes through `Ask`: the copy only has the last change of each page.
+
+**Help:** the pages `insert-the-…-macro` of these macros, and `create-a-custom-report`.
+
+| Test | Asserts |
+|---|---|
+| `includes_itself` | A includes B includes A: a message, no hang |
+| `excerpt_by_name` | several excerpts, one name, one hidden |
+| `report` | 200 pages, "columns to show" with a comma in a name, a number column sorted as numbers |
+| `not_allowed` | an include of a page that isn't there or can't be seen looks the same |
+| `source_changes` | a new excerpt shows within one round |
+| `as_confluence_does` | the same pages and people as `export_view` (recorded) |
+
+### Task 12: Addresses of Confluence, without a screen (C53)
+
+**Files:** Modify `crates/core/src/permalink.rs`, and `crates/app/src/panel.rs` and `crates/app/src/panel/web_links.rs`, which use `SiteLink::Page` now. Create `crates/core/src/wiki/links.rs`.
+
+**Public:** `SiteLink::{Content { id, kind, anchor, comment, version }, ByTitle { space, title, anchor }, WikiSpace, WikiShort}`; `link_to(content, anchor, comment) -> Url`; `short_link(answer) -> Result<Url>`; `is_honest(words, address) -> bool`.
+
+**Behaviour**
+- Reads the addresses `/spaces/KEY/pages/ID/Title`, `/spaces/KEY/blog/…`, `/folder/`, `/database/`, `/whiteboard/`, `/overview`, `/pages/viewpage.action?pageId=`, `/display/KEY/Title`, `/display/KEY/2026/12/27/Title`, `?focusedCommentId=` and `#heading`, on the own site only.
+- A short link `/wiki/x/…` is asked with redirects off, and the address that comes back must be on the same site.
+- Words that look like an address and go somewhere else aren't honest, also with letters that look alike.
+
+**Help** (`insert-links-and-anchors`, the part about addresses).
+
+Tests: `old_addresses`, `short_link_elsewhere`, `plus_and_percent`, `chinese_title`, `false_link` (words "https://bank.example" with another address), `there_and_back` (every address that `link_to` makes is read again).
+
+### Task 13: People, groups and profiles (C54)
+
+**Files:** Create `crates/app/src/wiki/{people,profile}.rs`, `crates/core/src/wiki/{people.rs,calls/people.rs}`.
+
+**Behaviour**
+- Search by name, the profile with picture, e-mail when it is shared, local time, and what this person made and changed last. Groups with their members, when you may see them.
+- The same card shows on every name on the Confluence side.
+- Someone whose account is gone is "Former user".
+
+**Help** (`search-the-people-directory`, `edit-your-profile`). Left out: teams of Atlassian (no API in Confluence), changing your own profile (browser).
+
+Tests: `person_without_email`, `group_you_may_not_see`, `former_user`, `offline`, `keyboard`, `spoken`.
+
+### Task 14: Smart links, embeds and macros with files (C55)
+
+**Files:** Create `crates/app/src/wiki/{embeds.rs,macros/files.rs}`, `crates/core/src/wiki/{smart_links.rs,macros/files.rs}`.
+
+**Behaviour**
+- **Smart links:** a link to a page, work item, space, database or file shows its title and icon from the copy, as text, card or embed. An embed of a page shows its text in a frame, a work item its card. To elsewhere: the title that is in the document, else the address.
+- **Web pages, YouTube and others:** a box with the address and "Open in browser". Nothing loads by itself.
+- The macros `attachments`, `gallery`, `viewpdf`, `viewxls`, `viewdoc`, `viewppt`, `multimedia`, `space-attachments`, `widget`, `iframe`, `google-drive-…`: a list or grid of files, or the box.
+
+- **With C17:** the page shows smart links and embeds.
+
+**Help** (`get-started-with-smart-link-embeds`, `what-data-is-sent-and-received-when-pasting-a-smart-link`, and the pages of these macros).
+
+Tests: `embed_of_a_restricted_page`, `embed_in_an_embed` (one deep), `title_from_the_copy`, `nothing_loads_by_itself` (no request to another host), `files_macro_with_patterns`, `keyboard`, `spoken`.
+
+### Task 15: Task and decision reports, and synced blocks (C56)
+
+**Files:** Create `crates/core/src/wiki/macros/{tasks,synced}.rs`, `crates/app/src/wiki/macros/tasks.rs`.
+
+**Behaviour**
+- `tasks-report-macro` through `tasks(Of::…)` of C14, kept for a minute. **With C42:** ticking. `decisionreport` from the texts in the copy.
+- **Synced blocks:** reading as for descriptions (`adf/synced.rs`), with sources in pages and work items.
+
+**Help** (`insert-the-task-report-macro`, `insert-the-decision-report-macro`, `reuse-content-with-synced-blocks`).
+
+Tests: `task_ticked_elsewhere`, `report_over_two_spaces`, `synced_from_a_restricted_page`, `synced_source_changes`, `spoken`.
+
+## Five cases that must not go wrong
+
+1. A page with 400 pictures and 60 macros on a slow connection: the text is there at once and what you read never moves.
+2. You read offline on a train. Every page, list and search that was there before works, and what isn't says since when.
+3. A colleague restricts a page. Within one comparison its title is nowhere: tree, recent, search, related, macros, notifications, links in work items.
+4. An address with a long title, Chinese letters and `+` and `%2F` in it opens the right page.
+5. Everything on these screens works with only a keyboard, at 720 pixels and in dark.

@@ -1,14 +1,14 @@
 # Jirst
 
-A native desktop client for Jira Cloud. It uses Jira's own names, so anyone who knows Jira knows the words here.
+A native desktop client for Jira Cloud and Confluence Cloud. It uses their own names, so anyone who knows them knows the words here.
 
 ## Language
 
 **Site**:
-One Jira Cloud address, such as `example.atlassian.net`, with everything in it.
+One Atlassian Cloud address, such as `example.atlassian.net`, with the Jira and the Confluence on it.
 
 **Space**:
-A container of work items that share a key prefix. Jira called this a project, and its API still does.
+A container of work items that share a key prefix. Jira called this a project, and its API still does. Confluence has spaces too: see **Confluence space**.
 _Avoid_: Project
 
 **Work item**:
@@ -143,4 +143,82 @@ Everything Jirst has stored from a site on this computer.
 _Avoid_: Cache
 
 **Pending edit**:
-A change made in Jirst that Jira has not confirmed yet. That includes a new work item, which has no key until then.
+A change made in Jirst that Jira or Confluence has not confirmed yet. That includes a new work item, which has no key until then, and a page that was just published.
+
+## Confluence
+
+**Confluence space**:
+A container of content in Confluence, with a name, a key, an overview and a content tree. On the Confluence side of the screen it says "space", in code `wiki::Space`. It is unrelated to a space in Jira, unless someone chose it as the docs of one.
+
+**Content**:
+Anything in the content tree of a Confluence space or in its blog: a page, live doc, blog post, folder, whiteboard, database, smart link or slides.
+
+**Page**:
+A text that people edit and then publish. Readers see the last published version.
+_Avoid_: Document, article
+
+**Live doc**:
+A text without a publish step: every save is visible at once.
+
+**Blog post**:
+A page that belongs to a date and has no place in the tree.
+
+**Overview**:
+The home page of a Confluence space.
+_Avoid_: Homepage. Only the API calls it that
+
+**Content tree**:
+The content of a Confluence space as parents and children, in an order that everyone shares.
+_Avoid_: Page tree
+
+**Folder**:
+A place in the content tree with only a title.
+
+**Smart link**:
+A link that shows the title of what it goes to, inside the text, as a card or as an embed. It can also be content itself, with a place in the tree. The API calls that one an embed.
+
+**Draft**:
+A page that was never published, or changes to a published one that nobody else reads yet, which are its **unpublished changes**. In Jirst both are on this computer until you publish.
+_Avoid_: Pending edit, which is on its way to Confluence
+
+**Publish**:
+To make a draft the version that everyone reads. Confluence calls it Update for a page that was published before.
+
+**Version**:
+In Confluence, one published state of a page, with a number and perhaps a comment. In Jira the word means something else, see above.
+
+**Macro**:
+A block in a page that Confluence or an app works out, such as a list of the pages below it. A macro with a **body** has text inside.
+_Avoid_: Extension, which is its name in ADF. A gadget is on a dashboard
+
+**Excerpt**:
+A part of a page that has a macro around it so that other pages can show it.
+
+**Content properties**:
+A table in a page with a name and a value per row, which a report on another page collects.
+
+**Page status**:
+A name and a colour at the top of a page, such as "In progress". A **status** inside the text is only a coloured word.
+
+**Label**:
+A word on content to find it by. On a space it is a **category**.
+
+**Footer comment**:
+A comment below a page. An **inline comment** is about a piece of its text, which has its colour until someone **resolves** it.
+_Avoid_: General comment
+
+**Watch**, **Star**, **Like**:
+To hear about changes, to find something back yourself, and to tell the author that it was good.
+
+**Restriction**:
+A rule on content about who may see or edit it, on top of what its space allows. The content below it follows what it says about seeing.
+
+**Archive** and **Trash**:
+Archived content is out of the tree and stays readable. Content in the trash is gone unless someone restores it.
+
+**Database**:
+Content that is a table of **entries** with typed **fields**. Its **views** in Jirst are Jirst's own.
+_Avoid_: Row and column, except for the table layout
+
+**CQL**:
+The query language of Confluence, as JQL is the one of Jira.

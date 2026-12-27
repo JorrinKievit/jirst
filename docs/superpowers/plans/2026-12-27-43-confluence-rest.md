@@ -1,0 +1,215 @@
+# Confluence: databases, templates and the rest implementation plan
+
+**Goal:** The parts of Confluence around the pages: databases, notifications, tasks, templates, spaces, files in and out, presenting, and Jira and Confluence as one. Then everything is checked.
+
+**Architecture:** Mostly screens on the core of [plan 40](2026-12-27-40-confluence-foundation.md) and the steps of [plan 42](2026-12-27-42-confluence-writing.md).
+
+**Spec:** [2026-12-27-parts-6-7-8-confluence-design.md](../specs/2026-12-27-parts-6-7-8-confluence-design.md). Each task is one block in [confluence-blocks.md](../../confluence-blocks.md).
+
+The global constraints of plan 40 hold here. What Confluence really does is in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md).
+
+## Review focus
+
+1. The first copy of 20,000 pages tells you nothing on the desktop. (Task 2)
+2. An export has only what this person may see, and says what it left out. (Task 7)
+3. A change to 300 pages meets a refusal at number 120. (Task 6)
+4. A work item made from a page exists and the link in the page doesn't, or the other way round. (Task 9)
+
+---
+
+### Task 1: Databases on screen (C40)
+
+**Files:** Create `crates/app/src/wiki/database.rs`, `crates/app/src/wiki/database/{table,cards,board,filters,entry,sums}.rs`.
+
+**Behaviour**
+- Never opened in a browser: "Open it once in the browser, then it is here", with the button and "Try again". Fields that aren't there yet: entries with "Field 1", and they get their names by themselves.
+- Table with `table.rs`: resize and move columns, numbers in front, cells with people, tags, dates, links, pages and work items, a panel with one entry.
+- Cards in three sizes with a picture, a board by a tag, and a calendar and timeline by a date, with the components of Jira's.
+- Views on this computer: make, rename, delete, one that opens first. The names of Confluence's own views are listed with "Its filters aren't shared. Open in browser".
+- Quick search, sums below the columns, CSV and HTML, "Copy".
+- Adding and changing entries in the cell or the panel where it is allowed. Fields that can't be written are grey. "Delete" opens the browser, because no request does it.
+- **With C20:** an embedded database, entry or view in a page shows as a table of ten rows with "Open".
+
+**Help** (`create-and-edit-databases`, `database-tour`, `database-views`, `database-fields`, `layouts-and-options`, `filter-your-data`, `sort-fields`, `hide-fields-in-your-database`, `share-databases-entries-or-values`). Left out: making fields, deleting entries, importing, locking, copying the structure, versions (no API).
+
+Tests: `never_opened_in_the_browser`, `fields_come_later`, `field_deleted_elsewhere` (the view goes on and says so), `ten_thousand_entries`, `read_only_field`, `keyboard`, `spoken`.
+
+### Task 2: Notifications about pages (C41)
+
+**Files:** Create `crates/core/src/wiki/notices.rs`. Modify `crates/core/src/notices.rs`, `crates/app/src/{notifications,desktop}.rs`, `crates/app/src/notifications/settings.rs`.
+
+**Behaviour**
+- **Direct:** someone mentions you in a page or comment, replies to you, comments on your page, gives you an action item, resolves your comment. **Watching:** a page that you watch, own or wrote is changed or commented on, and a new blog post or page in a space that you watch. Confluence leaves that last one out of its own list and only sends an email; here a switch per space turns it off.
+- They are worked out in the transaction that stores the new version or comment, by comparing with the one before, as [plan 22](2026-12-24-22-notifications.md) does. The rules of that plan hold: told once, nothing about yourself, nothing from the first copy, nothing older than when you started.
+- A mention is told once per page and person, also when the page is changed later. For a page without a stored text before, only a version that is newer than the first copy counts, and it is told only when that version is by someone else.
+- What you watch comes from CQL `watcher = currentUser()` once an hour, and the spaces with `and type = space` (measured), and at once when you change it here.
+- One list for Jira and Confluence, with a filter on product. A row opens the page at the comment or the mention. Several on one page are together.
+- The switches per kind are next to those of Jira, also per space.
+- Opening the page marks them as read. A page that this person lost takes them along.
+- On the desktop: direct ones only, without texts when details are off.
+
+**Help** (`view-your-notifications`, `watch-pages-spaces-and-blogs`, `subscribe-to-email-notifications`). A like on a page that you wrote or watch is told as "3 people like this", at most once a day per page, because sync only sees the number. Left out: someone who shares a page with you, requests for access, email settings (no API).
+
+| Test | Asserts |
+|---|---|
+| `first_copy_is_quiet` | 20,000 pages with old mentions: nothing |
+| `mention_stays` | a page that mentions me is changed ten times: one notice |
+| `mention_moves` | cut and pasted in the same page: nothing new |
+| `my_own_change_elsewhere` | nothing |
+| `two_weeks_away` | one message on the desktop, everything in the list |
+| `resolved_and_reopened` | told once per time |
+| `both_products` | read in one filter is read in the other |
+
+### Task 3: Action items and tasks (C42)
+
+**Files:** Create `crates/app/src/wiki/tasks.rs`, `crates/core/src/wiki/tasks.rs`.
+
+**Behaviour**
+- **Tasks:** what is assigned to you, what you made, and per space or page. Open or done, with date, page and who gave it. Late ones first in red. Ticking works here with undo, **with C17** in the page, and **with C56** in a report.
+- Yours come from the tasks of C14, each round when the screen is open, and offline from the copy. Those of a space, page or person are asked with `tasks(Of::…)`, also between two colleagues. Offline that list says that it only has yours.
+- In a page: a tick doesn't need the editor. **With C28:** in the editor person, date, and Enter for the next one.
+- A ticked task makes a version of the page. Many ticks on one page go one by one, and an open draft follows (C26).
+
+**Help** (`add-action-items-and-mentions`, `insert-the-task-report-macro`).
+
+Tests: `tasks_of_a_space` (Kim gives Bob a task on a page that I can read: it is there), `tick_while_editing`, `tick_offline`, `late_in_my_time_zone`, `task_removed_from_its_page`, `two_hundred_tasks`, `focus_after_ticking`, `spoken`.
+
+### Task 4: Templates on screen (C43)
+
+**Files:** Create `crates/app/src/wiki/{templates,template_form,template_edit}.rs`, `crates/core/src/wiki/edits/templates.rs`.
+
+**Behaviour**
+- A panel next to a new page (**with C29**, until then from the palette): templates of this space, of the site, those that come with Confluence, and your own blocks. Search, categories, starred, a preview. It goes away when you type and comes back from the menu.
+- A form for the variables, then the page as a draft. The labels of the template come along. Instructions show in grey in the editor only.
+- **A template has no version,** so before sending, the one on the site is fetched and compared with the one the edit started from. Different: the merge of C07, or a question. The old body is kept until what comes back is `same`, and otherwise "Put the old one back" is there. Making one stores the ids that were there, and after a lost answer a new one with that name and text is it.
+- Converting takes 1 to 2 seconds. The list and the ones you used are kept, so those work offline.
+- A page that has text already asks before it is replaced, with undo.
+- **For who may:** make, change and delete templates of a space, and those of the site for administrators of Confluence. The editor writes ADF, and Confluence takes storage format, so it is converted, and compared after reading it back. Variables of all three kinds survive that in both directions (measured). A template with variables keeps them: they are single blocks in the editor, `/variable` and `/instruction` make them.
+- `create-from-template` in a page is a button that does this.
+
+**Help** (`create-a-page-from-a-template`, `create-a-template`, `edit-a-template`, `delete-or-disable-a-template`, `create-and-manage-block-templates`, `insert-the-create-from-template-macro`). Left out: promoting and turning off those of Confluence (browser).
+
+Tests: `templates_of_a_lost_space` (nothing of them stays, also not offline), `template_changed_meanwhile`, `template_answer_lost`, `template_came_back_different`, `variables_everywhere`, `convert_fails` (the page stays empty and says so), `variable_survives_editing`, `offline_used_before`, `template_deleted_meanwhile`, `keyboard`, `not_allowed`.
+
+### Task 5: Making and setting up a space (C44)
+
+**Files:** Create `crates/app/src/wiki/{space_create,space_settings,space_people}.rs`. The steps come from C52.
+
+**Behaviour**
+- Make a space: name, key, description, private or for everyone. It opens when it is there, which can take a minute.
+- Change name, description, categories and overview page. Theme and default classification, when there are any. Archive and bring back. Deleting asks to type the key, and says that it takes everything along for good.
+- **People:** who has which role, by person, group and everyone. Add, change, take away. A site with old permissions shows them, and changes them if C52 found that a token may. Otherwise "Change in browser".
+- You can't take away the last administrator, and taking away your own role asks first.
+- Content of the space that is restricted, archived or in the trash, for who may see that.
+
+**Help** (`create-a-space`, `change-the-space-name-and-logo`, `use-labels-to-categorize-spaces`, `archive-a-space`, `delete-a-space`, `add-change-or-remove-peoples-access-from-your-space`, `what-are-confluences-roles`). Left out: icon, features, rights for analytics, requests for access (no API). Opening a space to everyone on the internet stays in the browser on purpose, because one wrong click there shows a whole space.
+
+Tests: `key_exists`, `made_but_answer_lost`, `last_administrator`, `free_plan`, `old_permissions`, `delete_needs_the_key`, `keyboard`.
+
+### Task 6: Many pages at once (C45)
+
+**Files:** Create `crates/app/src/wiki/{manage,manage_bar}.rs`.
+
+**Behaviour**
+- A list of all content of a space or a search, with columns you choose: title, kind, status, owner, changed, labels, place, views when asked. Filters on contributor go to Confluence, and those on label and status say so while the first round is still going. Filters on created, not changed for some time, **with C25** nothing that links to it, owner who left, status, label, kind.
+- Select with Space, Shift, Ctrl+A, and a parent with or without what is below.
+- Move, archive, trash, owner, status, labels, star, watch, **with C46** export. Each asks once with the number and what goes along.
+- Each page is its own edit, with one progress and one undo where the API has a way back. A refusal is listed with its page, and the rest goes on.
+- 2 writes per second at most, so that 300 pages don't use up the limits of the site.
+- CSV of the list.
+
+**Help** (`manage-your-content-tree`, `manage-content-in-a-space`). Left out: turning into live docs, automation.
+
+Tests: `refusal_in_the_middle`, `restart_in_the_middle`, `selected_page_disappears`, `parent_and_child_selected` (moved once), `undo_labels` (only where it was added), `twenty_thousand_rows`, `keyboard`.
+
+### Task 7: Export and import on screen (C46)
+
+**Files:** Create `crates/app/src/wiki/{export,import}.rs`.
+
+**Behaviour**
+- **Export** of a page, with those below it, or a selection: PDF, Word, HTML in a zip or folder, Markdown. Options per kind. Macros are worked out first (`Out::plain()`) and pictures fetched, with progress and "Stop". Before it starts: how many pages, and which have no text in the copy yet.
+- What failed is named in the dialog and left out with a note in the file. Never half a file under the final name: it is written next to it and then renamed.
+- Print is PDF, opened.
+- **Import:** choose files, **with C29** drop them on a new page, **with C16** on the tree. A list shows titles and what will be lost. Then drafts, or pages below a parent. Several files come below "Imported" with the date. That one is restricted to you, as in Confluence, unless you choose otherwise (**with C26**). Until C26 is there, and when restricting is refused, imported pages are drafts.
+- A title that exists gets a number, and the list says so.
+
+**Help** (`export-content-to-word-pdf-html-and-xml`, `customize-exports-to-pdf`, `wide-tables-may-be-cut-off-in-pdf-export`, `import-content-into-confluence-cloud`, `import-data-from-html-to-confluence`). Left out: the style sheets of a space, XML and CSV of a whole space (browser), blocking by classification, which Jirst can't see: when `operations` says export isn't allowed, there is none.
+
+Tests: `stop_halfway`, `disk_full`, `file_is_open_in_word`, `no_browser`, `three_hundred_pages` (under 3 minutes, memory under 500 MB), `picture_missing`, `import_thirty_files`, `import_twice` (asks), `macro_offline`, `chart_jira_and_files` (each is in the HTML, or named as left out).
+
+### Task 8: Presenter mode (C47)
+
+**Files:** Create `crates/app/src/wiki/present.rs`, `crates/core/src/wiki/present.rs`.
+
+**Behaviour**
+- Full screen from the menu, the palette and Ctrl+Alt+P. A part per heading, table, layout and rule, as in Confluence. Next: right, down, Enter, Space, a click. Previous: left, up. A list of parts, Home and End.
+- Larger letters, wide tables that fit, macros and pictures. A light on the pointer, dark or light, a clock.
+- The computer doesn't turn off its screen, as for the wallboard. No notifications on the desktop meanwhile.
+- A QR code with the address of the page, made here with the crate `qrcode` without default features.
+- Escape goes back to the place in the page that was shown.
+
+**Help** (`present-your-page-with-presenter-mode`).
+
+Tests: `parts` (a page without headings is one part), `part_that_is_too_long` (scrolls first, then goes on), `page_changes_meanwhile` (stays at its part), `two_screens`, `keyboard`, `spoken`.
+
+### Task 9: Jira and Confluence together (C48)
+
+**Files:** Create `crates/app/src/wiki/{make_item,jira_work}.rs`, `crates/core/src/wiki/jira.rs`.
+
+**Behaviour**
+- **Make a work item** from selected words in a page: the create dialog of Jira with the words as summary and a link to the page. When it has its key, a link to it is put behind the words, as a normal publish. Several at once from the rows of a table or a list, with a look at them first.
+- When the page can't be changed (no right, conflict): the work item is there, and a message says that the link isn't, with "Copy".
+- The link goes through `send_text` with a merge into the published text. A draft of yours on that page isn't published by it, and follows through `follow` of C07.
+- **Jira work of a page**, **with C25** in the details and **with C24** also what is in its macros: work items in its text, in its macros, and work items that link to it, from both copies, with status and who has it.
+- Pages linked to a work item show their title, who and when, and open in the side panel. `edit/page.rs` searches the copy.
+- Mentions of a page in comments and descriptions show the title from the copy.
+
+**Help** (`use-jira-and-confluence-together`, `insert-the-jira-issues-macro`). Left out: suggestions by Rovo, reports by blueprint (their pages come from a template).
+
+Tests: `offline_both` (first the work item, then the link with its real key), `page_changed_meanwhile`, `own_draft_on_that_page` (not published, no conflict), `no_right_on_the_page`, `required_fields`, `twenty_rows`, `work_you_cant_see` (nothing about it), `keyboard`.
+
+### Task 10: Fetching and changing entries (C51)
+
+**Files:** Create `crates/core/src/wiki/databases/{fetch,edits}.rs`, `crates/core/src/wiki/calls/databases.rs`.
+
+**Behaviour**
+- Entries, fields and the names of views when a database opens, and kept for offline. A cell with a page, person or work item keeps the id, and its name comes from the copy. `DATABASE_NOT_FOUND` with a live login is a state of its own. Without fields it asks again after a minute, at most ten times.
+- **Adding and changing** of text, number, checkbox, date and select, at most 100 entries in a request. 403 `FEATURE_NOT_ENABLED` is remembered per site for a day.
+- This API has nothing against doubles. So the ids that were there are stored before adding. After a lost answer it reads again after 5 seconds, 30 seconds and 5 minutes, because the documentation says that one look proves nothing. One new entry with the same values is it. None after that, or several: it asks, and **never sends again by itself**. An entry doesn't say who made it.
+- **A change** whose answer got lost is looked at the same way. When the cell has another value than before and than mine, someone else was there, and it asks.
+- Two people change one entry: each field on its own, with the same rules for a conflict as a field of a work item.
+
+Tests: `not_enabled`, `lost_answer_adding` (the fake shows the entry ten seconds later: one entry), `lost_answer_and_a_colleague_changes` (theirs stays), `other_field_changed`, `dead_login_isnt_not_found`, `two_hundred_entries` (two requests), `offline_change`. Writing is only tested against the fake, and the note of the block says so.
+
+### Task 11: Docs in a space of Jira (C57)
+
+**Files:** Create `crates/app/src/space/docs.rs`. Modify `crates/app/src/space.rs` and `crates/app/src/screens.rs` by one tab.
+
+**Behaviour**
+- A tab "Docs" on a space in Jira, with the content tree of a Confluence space that you choose. The API doesn't say which one Jira shows there, so the choice is yours, on this computer, and the first time the space with the same name is on top.
+- Pages open next to the tree, without leaving the Jira side. Search in it, and **with C29** new pages.
+- Without Confluence on the site there is no tab.
+
+**Help** (`use-docs-in-jira-cloud`).
+
+Tests: `chosen_space_disappears`, `no_confluence`, `two_spaces_one_name`, `back_to_the_board`, `keyboard`, `narrow`.
+
+### Task 12: Final check of Confluence (C59)
+
+Follow the skill `swarm-final-check`.
+
+- Every sentence of every page in [the list of help pages](2026-12-27-44-confluence-help-pages.md) against the app, first. Every row of the feature map.
+- **Keyboard shortcuts of Confluence** (F217): each key on the help page `keyboard-shortcuts-markdown-and-autocomplete` works, or the list says what is used here and why.
+- The lines `**With Cxx:**` in the four plans: each is built.
+- The five cases of each plan, in the Windows app and on the test site.
+- The targets of the design, in a release build with `make_wiki_site`, on a quiet computer.
+- One day as a user: write a page with everything in it in Jirst, look at it in Confluence in the browser, change it there, and compare.
+- Small jobs that nobody had: a line in the README, the texts of the first start, which say only Jira.
+
+## Five cases that must not go wrong
+
+1. You select 300 pages, press "Trash" and see that it was the wrong space. "Undo" brings back all of them, each in its place.
+2. An export to PDF of a restricted page goes to a folder. Nothing of it stays in a temporary folder.
+3. Everyone in a space of 2,000 people comments on one page. The list of notifications has one group.
+4. A template of the site has a variable that is also in its title, with `&` and quotes in the answer.
+5. Jirst starts for the first time on a site without Confluence, and a week later the company buys it. The switch comes by itself.

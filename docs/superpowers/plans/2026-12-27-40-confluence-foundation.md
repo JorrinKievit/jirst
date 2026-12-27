@@ -1,0 +1,507 @@
+# Confluence foundation implementation plan
+
+**Goal:** Everything below the screens of Confluence: a second side in the app, a local copy that stays right, texts with all of Confluence's parts, and edits that can't get lost.
+
+**Architecture:** `crates/core/src/wiki/` gets a store, calls, sync and edits of its own, next to those of Jira and on the same `Client`. `adf` and `editor` learn what only Confluence has, for both products. `crates/app/src/wiki/` gets the screens. Eight of the fifteen tasks need nothing from each other.
+
+**Tech stack:** As it is. `flate2`, `similar` and `quick-xml` are in the lock file and become direct dependencies of the core. New: `zip` without default features, for `.docx`.
+
+**Spec:** [2026-12-27-parts-6-7-8-confluence-design.md](../specs/2026-12-27-parts-6-7-8-confluence-design.md). Each task is one block in [confluence-blocks.md](../../confluence-blocks.md).
+
+## Global constraints
+
+These hold for the plans 40 to 43.
+
+- The constraints of the plans for Jira hold here too: no titles, texts, names or queries in a log, nothing waits on the network in the thread of the screen, only documented addresses.
+- Read [confluence.md](../../../.agents/skills/atlassian-api/confluence.md) before you write a request. It is "What Confluence really does" of all four plans. A new fact goes in there.
+- Test data goes in the Confluence space C01 of the test site, with a label or title that starts with your block id.
+- An unknown node, mark or attribute stays as it was, wherever a text passes through.
+- One file per feature. A block adds one line to a shared list and keeps the rest in its own file.
+- Each screen block does its own polish (the ten points of `jirst-screens`), its own lines in the palette and in the list of shortcuts, and its own states: loading, empty, offline, refused, not allowed.
+- Which actions someone sees follows from `operations`. Unknown means that it is shown and that a refusal is handled.
+- A speed target is measured in a release build on Windows with `make_wiki_site` and nothing else running.
+
+## Review focus
+
+1. The login dies during a comparison of lists. Nothing leaves the local copy. (Task 13)
+2. Two people change the same page at the same time. Each paragraph of both is still somewhere. (Tasks 6 and 14)
+3. The answer to "publish" gets lost. The page isn't made twice, and the text of someone else isn't replaced. (Tasks 14 and 15)
+4. A page with inline comments, unknown macros and nested tables is opened in the editor and saved with one changed word. Only that word differs. (Tasks 3, 5 and 14)
+5. Someone signs out with unpublished drafts. They hear it first. (Task 2)
+
+## Not verified
+
+The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md) under that name.
+
+---
+
+### Task 1: Two sides in one window (C02)
+
+**Files:** Create `crates/app/src/wiki.rs`, `crates/app/src/wiki/{screens,side,keys,commands}.rs`, `crates/app/src/shortcuts/` with one file per group. Modify `crates/app/src/{shell,screens,sidebar,shortcuts,palette,settings}.rs`.
+
+**Public:** `Screen::Wiki(WikiScreen)` with `WikiScreen::{Home, Recent, Starred, Drafts, Tasks, Spaces, Labels { space, label }, People, Person { id }, Search, Space { space }, Blog { space }, SpaceSettings { space }, Trash { space }, Manage { space }, Content { id, comment, version }}`; `Side::{Jira, Confluence}`; `Shell::go(Screen)` as it is; `wiki::commands::COMMANDS` and `wiki::keys::KEYS`, lists of functions, one line per feature.
+
+**First: split what everyone adds to.** `shortcuts()` becomes a joined list of one `const` per group, each in its file. The palette takes its commands from a list of sources. `settings.rs` takes its sections from a list. `shell.rs` hands everything about a `WikiScreen` to `wiki.rs`, so that no later block has to change `shell.rs`.
+
+**Behaviour**
+- The switch at the top of the sidebar shows when `Store::has_confluence`. Ctrl+Alt+J and the palette switch too.
+- Each side remembers its screen and its focus. "Back" and "Forward" follow one shared list of steps.
+- After a restart the side and screen of last time open. When Confluence is gone from the site, the Jira side opens with a message.
+- `Shortcut` gets a side: Jira, Confluence or both. The same letter can be on both sides. The list of shortcuts shows the current side first.
+- A screen that isn't built yet shows its name and "Open in browser". This block makes that placeholder, and later blocks replace it.
+
+**Help** (`improved-confluence-navigation`, `navigate-around-confluence`): the top bar and the sidebar are built. Left out: chat (Rovo), Company Hub, apps, the colours an administrator chose.
+
+| Test | Asserts |
+|---|---|
+| `switch_keeps_the_place` | board scrolled, switch to a page, switch back: the same card has the focus |
+| `back_crosses_the_sides` | card, link to a page, Back: the card again |
+| `no_confluence` | no switch, no commands, and a stored Confluence screen opens the Jira side |
+| `one_letter_two_meanings` | `C` makes a work item on the one side and does the action of Confluence on the other, never both |
+| `narrow` | at 720 pixels the switch keeps both names or both icons with a tooltip |
+| `spoken` | the switch says "Confluence, selected, 2 of 2" |
+
+### Task 2: The store (C03)
+
+**Files:** Create `crates/core/src/wiki.rs`, `crates/core/src/wiki/{store,model,words}.rs`, `crates/core/src/wiki/store/{layout,content,spaces,comments,files,drafts,settings}.rs`, `crates/core/examples/make_wiki_site.rs`. Modify `crates/core/src/session.rs`, `Cargo.toml`.
+
+**Public:** `wiki::Store::{open, read_only}`; `Space`, `Content { id, kind, space, parent, position, title, status, version, owner, changed, changed_by, live, emoji, … }`, the page status and who may see and edit in `Content`, `Kind::{Page, Blog, Folder, Whiteboard, Database, Link, Slides}`, `Layer { content, kind: {Publish, Draft, Done, Editor}, on, text, changed }`, where a text has its title and, when it is a version, number and `createdAt`; `Comment { id, page, parent, by, at, version, doc, likes, about: Option<About { mark, words, resolved, by, at }> }` and `FileOf { id, page, name, kind, media, version }` with their tables, which C14, C23, C30, C32 and C41 use; `Store::{put_content, content, children, tree(space), text(id), put_text, remove, words, layers(content), put_layers, drafts, setting, set_setting, visit}`; `Session::{wiki_path, delete_copies}`.
+
+**Behaviour**
+- The file is `<stem>-wiki.db` with the key of the session. `sign_out` deletes it with `-wal` and `-shm`.
+- **Layout by name.** A table `layout(name PRIMARY KEY)` has the names of the steps that ran. Each feature has a list of `(name, sql)` in its own file, and `layout.rs` joins them. So two blocks never fight over a number. A step never changes after it landed.
+- `drafts` and the queue of edits are never dropped by a step, also not when a step makes the rest new.
+- `text` is ADF, compressed, with the version it belongs to. `words` is an FTS5 table over title, plain text and labels. `put_text` fills both in one transaction, and skips a text that is older than what is there. **A version is its number and `createdAt` together,** and older means by `createdAt`: when someone deletes a version, the number of the current one goes down. The rounds and the comparison compare both too.
+- `remove(ids)` takes everything along. **Each feature that adds a table adds its own `forget(ids)` to a list next to its steps, and `remove` runs them all.** So kept results of macros, entries of databases, tasks, notices and visits go too. `forget_spaces(ids)` does the same for what belongs to a space and isn't content, such as templates and roles, when a space goes. A table that points to content elsewhere stores its id and takes the title from the copy, never a title of its own. What another page shows can be in a kept macro result of any page, so removing anything empties all of those. It keeps drafts and pending edits, which then say that the page is gone.
+- `tree(space)` gives parents and positions of everything in one read. A parent that isn't in the copy (no rights to see it) puts its children at the top, in "Other content".
+- Before signing out: `unsent()` counts every layer of a page (draft, waiting publish, editor, "done"), half-written comments and pending edits, and the second look in `main.rs` after the question counts them again. The dialog of sign-out names them.
+- **A key that got lost** (`remember` in `session.rs`) makes both files unreadable, so both go. "Copy again" (`main.rs`) is about one product at a time: for Confluence it takes everything except those layers, comments that aren't sent and the queue.
+- `make_wiki_site` makes 300 spaces, 20,000 pages, 3,000 blog posts, comments, labels and a database, always the same.
+
+| Test | Asserts |
+|---|---|
+| `encrypted` | the bytes of the file have no title or text |
+| `an_older_text_loses` | version 5 is stored, the answer of a slow request with version 4 comes: 5 stays, in the text and in the words |
+| `space_goes` | no table has the id, name or a word of it, or of its templates |
+| `version_deleted_then_edited` | the copy has 5, someone deletes version 2 and it is 4, then edits it to 5 again: the new text comes |
+| `removing_takes_everything` | the test walks every table of the file: none has the id, title or a word of the page, except its draft and its pending edits |
+| `steps_by_name` | a file without the last step of two features gets both, in any order |
+| `sign_out_deletes_both` | no file of this site stays |
+| `copy_again_keeps_drafts` | two drafts and one pending edit are still there |
+| `parent_out_of_sight` | a page below a restricted page is in the tree |
+| `loop_in_the_tree` | two pages that are each other's parent (halfway through a move) show once each, and nothing hangs |
+| `speed` | `tree` of 20,000 in 60 ms, a word search in 20 ms |
+
+### Task 3: Texts with everything Confluence has (C04)
+
+**Files:** Modify `crates/core/src/adf.rs`, `crates/core/src/adf/{markdown,synced}.rs`. Create `crates/core/src/adf/{same,macros}.rs`, `crates/core/src/adf/confluence.json` (every node, taken from page 262340 of the test site without ids of people).
+
+**Public:** `Block::{Layout { columns: Vec<Column { width, blocks }>, look }, Macro(Macro), Card { url, look }, Chart(Macro)}`; `Macro { key, params, body: Option<Vec<Block>>, plain, id, place }`; `Inline::{Macro, Card, Placeholder, Annotation marks}`; `Look { align, indent, width, small }`; `Table` with `layout`, `widths`, `numbered`, cell `colspan`, `rowspan`, `colour`; `adf::same(a, b)`; `adf::anchors(doc)`; `adf::plain(doc)`.
+
+**Behaviour**
+- `layoutSection` with 1 to 5 columns and their widths. `breakout` for wide and full width. `alignment`, `indentation`, `fontSize` on paragraphs.
+- `extension`, `inlineExtension`, `bodiedExtension` and `multiBodiedExtension` become `Macro`, with the parameters as text and as they are (`params.raw`). The name of a parameter without a name is the empty text.
+- `annotation` marks with their ids, also when several lie over the same words. Marks on `media`.
+- `same` knows each change in the table "What changes in a text" of confluence.md, and nothing else. It says where the first real difference is.
+- `plain` gives the words for search: also those in macros with a body, table cells, expands and captions. No parameters, no hidden excerpt markers.
+- `adf::read` never fails: an unknown node is `Unknown` with its JSON.
+
+| Test | Asserts |
+|---|---|
+| `everything_from_confluence` | the whole file reads, without an `Unknown` for a node in the table |
+| `same_after_saving` | the text sent and the text that came back (both recorded on the test site) are `same` |
+| `not_the_same` | one other letter, one lost comment mark, one lost column width above 0, a macro parameter: each differs |
+| `two_comments_on_one_word` | both ids are on it |
+| `deep` | 30 nested lists give a text and no crash |
+
+### Task 4: The reading view (C05)
+
+**Files:** Modify `crates/app/src/panel/rich_text.rs`, `crates/app/src/gallery.rs`. Create `crates/app/src/panel/rich_text/{layouts,macros,wide,headings}.rs`.
+
+**Public:** `RichText` with `Around::{macros: Option<Rc<dyn Macros>>, on_heading, comments, width}`; `trait Macros { fn view(&self, one: &Macro, window, cx) -> Option<AnyElement> }`; `RichText::{headings, scroll_to_heading, scroll_to_comment, selection}`.
+
+**Behaviour**
+- Columns next to each other with their widths. Below 640 pixels of text width they go below each other, from left to right.
+- Text width: normal (760 pixels), wide and full. A table, picture or macro can be wider than the text. A table wider than its place scrolls sideways alone, with its first row and, if it has one, its first column fixed.
+- Only blocks in view are drawn (`virtual_list`), and their heights are remembered, so a page of 2,000 blocks scrolls evenly. A jump to a heading ends at the heading, also when what is above it was never drawn.
+- Text can be selected over blocks and copied as text and HTML. Hovering a heading shows "Copy link".
+- Code: language, line numbers, "Copy", wrapping. An expand remembers per page if it is open. A page printed or searched counts closed ones too.
+- A macro without a `Macros` answer is a box with its name. Its body, if it has one, shows inside.
+- Words with an inline comment have a colour, and a click gives the ids.
+- It stays the view for work items too. Nothing about descriptions changes, except that layouts now have columns.
+
+**Help** (`insert-elements-into-a-page`, `create-and-manage-layouts`, `insert-links-and-anchors`, `automatic-performance-optimization`): fixed heading row, detected language, dates in the format of the site, overdue action items in red, link of a heading. Left out: performance mode, because nothing has to be turned off.
+
+| Test | Asserts |
+|---|---|
+| `columns` | three columns at 1,280, one below the other at 640, with a tooltip on nothing that is cut |
+| `far_heading` | jump to heading 80 of a page with 2,000 blocks: it is at the top, and still after the pictures above it load |
+| `wide_table` | 40 columns scroll sideways, the page doesn't |
+| `select_over_blocks` | from a heading into a table: the copied text has both, with tabs between cells |
+| `merged_cells` | `rowspan` over a fixed first row draws once |
+| `spoken` | heading levels, "table, 3 rows, 2 columns", the title of an expand and its state |
+
+### Task 5: The editor learns layouts and macros (C06)
+
+**Files:** Modify `crates/core/src/editor.rs`, `crates/core/src/editor/{tree,act,typing,lists,table}.rs`. Create `crates/core/src/editor/{layouts,macros,look,find}.rs`.
+
+**Public:** `Holder::{Layout, Column, Macro}`, `Whole::{Macro, Card, Chart}`; `Editor::{set_layout, add_column, remove_column, set_align, indent, set_width, wrap_in_macro, set_macro, unwrap, move_block, copy_block, turn_into, find, replace, replace_all, split_cell, merge_cells, set_cell_colour, set_widths, sort_rows, headings}`.
+
+**Behaviour**
+- A layout has 2 to 5 columns. Taking a column away puts its content in the one before it. An empty layout can be deleted with Backspace.
+- Alignment and indents of paragraphs and headings, small text, colours, superscript and subscript.
+- A macro with a body is a holder that you type in. One without is a whole block or a whole word. Both keep their parameters untouched until `set_macro`.
+- Comment marks stay on their words while typing, splitting, joining, cutting and pasting inside the page. Pasting in another page or a copy of the block loses them. Deleting all their words gives `Lost(ids)`, so the screen can say so.
+- `turn_into` for the kinds in the block menu. Several blocks at once work as one step of undo.
+- What Confluence doesn't allow can't be made: a layout inside anything, a macro with a body inside another, an expand in a table that isn't a `nestedExpand`, a panel in a panel. `allowed(parent, child)` is one table, taken from ADF's published schema.
+- `find` has upper and lower case and whole words, goes through every block, and gives positions. Replacing keeps the marks.
+
+| Test | Asserts |
+|---|---|
+| `open_and_save` | `confluence.json` in and out is equal, byte for byte of the JSON value |
+| `one_word` | one changed word changes one node |
+| `comment_survives` | split a paragraph within a comment, join it again: one mark with the same id. Cut and paste: the same |
+| `comment_lost` | delete the words: `Lost` has the id, undo brings it back |
+| `random` | 10,000 random actions with a fixed seed: the document always follows `allowed`, and undo to the start gives the start |
+| `sort_with_merged_cells` | refused with a reason, nothing changes |
+| `replace_all` | 1,000 hits in 100 ms, one undo |
+
+### Task 6: Compare and merge texts (C07)
+
+**Files:** Create `crates/core/src/wiki/{merge,compare,layers}.rs`.
+
+**Public:** `merge(base, mine, theirs) -> Merge { doc, both: Vec<Both { place, base, mine, theirs }> }`; `Merge::choose(n, Choice::{Mine, Theirs, Each})`; `compare(from, to) -> Vec<Change::{Same(Block), Added, Removed, Changed { words }}>`; `follow(layers, site)`, `store(editor)`, `take_out(layer)`, `answer(layer, choices)`, `arrived(sent, made)` on `Layer` of C03.
+
+**Behaviour**
+- It works on the JSON of the texts, because `adf::Block` leaves out attributes that it doesn't know.
+- Top-level blocks are paired by `localId`, then by `same`, then by likeness (`similar` over their words). Layouts are merged per column, lists per item and tables per row, as deep as the pair is clear. Otherwise the block is one piece.
+- Changed by one: that one. Changed by both in the same way: once. Changed by both differently, or changed by one and removed by the other: `both`, and `doc` has mine first with theirs behind it until someone chooses, so the document never misses a text.
+- A block that one person moved and the other changed is moved and changed when the pair is clear by `localId`. Otherwise both stay.
+- Comment marks: a mark that they removed goes, also from a block that I changed. A mark that is only in theirs comes onto my words when those words are the same. If not, the comment goes on the list "lost its place".
+- The result always follows the schema that Confluence takes.
+- A title is merged by the same three: changed by one, that one. Changed by both, a conflict.
+- `compare` works on the same pairs and gives the words that differ, also attributes ("picture is smaller", "macro has another setting").
+
+**The layers of a page.** A text only says what I changed when the text it was written on is next to it. So everything of mine is a layer, `Layer { on, text, kind }`, and they lie on each other:
+
+1. The site: the version that the copy has. It has only a text.
+2. Each publish that waits, in order, with the text of the moment of the click.
+3. The draft.
+4. The open editor. The words it hasn't stored yet are a layer too.
+
+`on` is the text below at the moment of writing. A title is part of a text. When something below changes, **one function moves everything, `follow`:** from the bottom up, for each layer whose `on` isn't what is below it now, `merge(on, text, below)` becomes the text, and `below` its `on`.
+- A conflict stops it there. That layer and the ones above stay as they are, and **having another `on` than what is below is the conflict.** Nothing else is stored about it, and its three texts are always at hand.
+- An answer for every place gives that layer its new text, and `follow` goes on from there. Only the words of that layer are in the question. So an answer about a waiting publish never brings along what was typed after it.
+- A draft that is `same` as what is below it goes.
+- Everything in one transaction, with the editor's layer included when there is one. Closing the editor stores it and takes its layer away, unless it is in conflict.
+
+**`store`** writes the editor's text into the draft only when the editor's `on` is the text of the draft, or of what is below when there is no draft. Otherwise the draft stays as it is, because its `on` may have words of others that the editor never showed. **The editor's layer is always stored too, with its own `on`,** also in a conflict, so a crash costs at most a second of typing. After a restart the editor opens on that layer.
+
+**`take_out`** is the one way to remove a waiting publish that isn't under way, so also one that was refused: for "Cancel", and when a second "Publish" replaces the last waiting one. The layer above gets its `on`, and without a layer above it is the draft again. It only works when the `on` of the layer above is the text of the layer that goes. Otherwise there is a conflict in between, and giving it another `on` would hide that. Then "Cancel" asks to solve it first, and the second publish stays a layer of its own.
+
+**When a publish has arrived,** `arrived(sent, made)`: `made` is the version that this `PUT` made, **never the newest one.** `kept` is what really arrived of `sent`, compared per block, mark and attribute:
+- The same in what was fetched and in `sent`, so I didn't change it: that, whatever `made` has. The next lines are only about what I changed.
+- The same in `sent` and `made`, by `adf::same`: that.
+- Not in `made` at all: not in `kept` either. Confluence dropped it.
+- `made` has something else there, and the `PUT` had an answer: what `made` has. Only Confluence can have changed it, so a message is enough.
+- `made` has something else there, after a lost answer: `kept` has what was fetched before sending. So when `made` still has the old value, my change counts as not sent and stays mine. That is also how formatting that I took away stays away. When it has a third value, `follow` makes it a question.
+- Comment marks stay in `kept`: when one isn't in `made`, someone deleted that comment.
+- **A live doc:** `kept` is `sent`. The rule for live docs in task 14 has checked that every change of mine is in the answer, and all other differences are the work of others.
+
+Then:
+- The layer goes, the bottom becomes `made`, and `follow`. Comments and words of others that are in `made` come along that way.
+- When `kept` isn't `sent`, the layer above gets `kept` as its `on` first, and keeps its text. So what didn't arrive still counts as my change, it is in the draft, and the page says "Confluence changed something in this page". Without a layer above, the publish itself becomes the draft, on `kept`. When the layer above is in conflict, the publish stays as a layer "done", on `kept`, and is never sent again. When the conflict is solved, the layer above gets the `on` of "done", and then "done" goes.
+- The newest version comes after that, as an ordinary `follow`.
+
+Undo in the editor starts again when `follow` changes anything in its text, also a comment mark or an attribute. When only the layers below changed, the steps stay.
+
+These rules were tried in a small model with 80,000 random orders for pages and 60,000 for live docs, of typing, storing, publishing, cancelling, restricting, undo, a crash of the editor, versions by someone else and by this account elsewhere, comments that come and go, formatting, dropped content, and requests that arrive, arrive late, never arrive or lose their answer. Of these, 50,000 and 38,000 had no answer to a conflict, and there nothing was lost, came back or went too early. In the others it was 20 and 17 times. The ones that were looked at had an undo that brought back words which the answer had rejected, and the answer stayed. The model doesn't have words inside a block, so also no two people in one paragraph of a live doc, nor dropped content or half an answer in a live doc, browser changes, titles, and steps that aren't a text. Those have their own tests.
+
+| Test | Asserts |
+|---|---|
+| `different_paragraphs` | both changes are in it, `both` is empty |
+| `same_paragraph` | one conflict, with three texts, and `doc` has both sentences |
+| `i_delete_you_change` | a conflict, never a silent delete |
+| `mark_removed_by_them` | goes, without a conflict |
+| `comment_by_them` | they add only a comment on a word: my publish keeps its mark |
+| `table_row` | I add a row, you change another cell: both |
+| `reordered` | a moved block isn't there twice |
+| `nothing_disappears` | random edits on both sides, fixed seeds: every inserted word is in `doc` or in `both` |
+| `large` | 2,000 blocks in 200 ms |
+| `layers_never_lose` | the same random orders with fixed seeds, for pages and live docs, with two kinds of formatting. At each `PUT`: no text of someone else goes that I never replaced myself, nothing that someone removed comes back, and nothing typed after a waiting restriction is in it. At the end every word is on the site, in the draft, or was removed by someone |
+| `the_check_can_fail` | the same test finds each of these mistakes: `made` is the newest version, `made` may have less than what went out, dropped content isn't kept, undo survives `follow`, all layers follow the site instead of the layer below, `store` always writes, `take_out` always works. These are rare by chance, so each has a fixed order: `made` with less in it, a `kept` that only leaves out, a `kept` that looks at what I didn't change, and the rule for pages in a live doc |
+| `cancel_below_a_conflict` | a draft in conflict above a waiting publish: "Cancel" asks to solve it first, and Kim's words are on the site at the end. The same with a second publish |
+| `letters_conflict_with_what_came_in` | the editor is in conflict and I type for a minute, the process is killed, I start again, solve and publish: my letters are there, and Kim's new paragraph too |
+| `conflict_below` | a conflict in a waiting publish asks only about that publish, and then the ones above follow |
+
+### Task 7: CQL (C08)
+
+**Files:** Create `crates/core/src/wiki/cql.rs`, `crates/core/src/wiki/cql/{parse,answer,fields}.rs`, `crates/core/examples/compare_cql.rs`.
+
+**Public:** `parse(text) -> Result<Cql, CqlError { at, message }>`; `answer(&Cql, &dyn Pages, &Now) -> Answer::{Known(Vec<Hit>), Ask}`; `trait Pages` with what a query needs, so this block doesn't wait for the store; `words(text) -> Words`, the syntax of the search box; `suggest(text, at)`.
+
+**Behaviour**
+- Reuse the shape of `jql/parse.rs`. Fields: `ancestor`, `parent`, `content`, `id`, `created`, `creator`, `contributor`, `favourite`, `label`, `lastmodified`, `mention`, `owner`, `space`, `space.key`, `space.title`, `space.type`, `space.category`, `text`, `title`, `siteSearch`, `type`, `watcher`, `status`. Operators `=`, `!=`, `~`, `!~`, `in`, `not in`, `<`, `>`, `<=`, `>=`, with `and`, `or`, `not`, `order by`. Functions `currentUser()`, `currentSpace()`, `now()`, `startOfDay()` and the other starts and ends, `favouriteSpaces()`, `recentlyViewedSpaces()`.
+- Dates in the time zone of the account. What the copy can't know (`type = custom`, a text that isn't stored, other fields) gives `Ask`. So does `contributor`: the copy knows who made a page and who changed it last, and not who came in between. The hits that it does know can show first.
+- The syntax of the search box: words together, `"a phrase"`, `AND`, `OR`, `NOT` in capitals, brackets, `?` and `*` but not at the start.
+- `compare_cql` asks the test site and the copy the same 60 queries and prints the differences. It waits 30 s after the last write, because CQL lags.
+
+**Help** (`confluence-search-syntax`): every sentence, including that a phrase ignores special characters.
+
+| Test | Asserts |
+|---|---|
+| `precedence` | `a or b and not c` as Confluence reads it |
+| `not_equal_and_empty` | what `label != x` does with a page without labels, as measured by this block on the test site |
+| `time_zone` | `lastmodified >= startOfDay()` for an account in Tokyo |
+| `unknown_field` | `Ask`, with the text unchanged |
+| `contributor_before_the_last` | Kim made the change before Bob's: `Ask`, with what is known |
+| `error_place` | `label = ` points behind the `=` |
+| `phrase_with_a_slash` | `"Dev/Prod"` finds "Dev & Prod" |
+
+### Task 8: A fake Confluence (C09)
+
+**Files:** Create `crates/core/src/fake_wiki.rs`, `crates/core/src/fake_wiki/{pages,lists,comments,files,around,tree}.rs`.
+
+**Public:** `FakeWiki::start() -> FakeWiki` with `client()`, `space`, `page`, `blog`, `comment`, `label`, `trouble(Trouble)`, `sign_out()`, `forbid(operation)`, `plan(Plan::{Free, Paid})`, `other_person()`, `requests()`.
+
+**Behaviour:** it answers as the real one was measured to. Each line of confluence.md with a status or an odd shape is in it:
+- Resolving a comment leaves its place in the list.
+- A restriction that would lock out the caller is refused, and `read` for someone takes their `update` away.
+- 404 in the new API and 403 in the old one after `sign_out`, also in the middle of a list.
+- 409 for a wrong version, 200 without a new version for the same body, 400 for a title that exists, 400 for an unknown node, dropped attributes, the changes of the table on saving.
+- `sort=-modified-date` that doesn't move for a label or a move; search that lags behind by a number that the test chooses.
+- Trash, archive with a task, copy with a task, drafts, live docs, `annotation` marks for new inline comments, 302 for files to another port that checks that no login comes along.
+- `Trouble::{Refuse, DoAndAnswer, LoseBefore, LoseAfter}` as in `fake_jira`, plus `SlowDown`.
+- A request that isn't in the documentation gives a failing test, not a 404.
+
+Tests: one per bullet, each with the request and answer that was recorded on the test site next to it.
+
+### Task 9: Write a page as a file (C10)
+
+**Files:** Create `crates/core/src/wiki/export.rs`, `crates/core/src/wiki/export/{html,word,markdown,pdf,styles.css}`.
+
+**Public:** `Pack { pages: Vec<ExportPage { title, level, doc, macros, files }>, options }`; `html(&Pack, folder)`, `word(&Pack) -> Vec<u8>`, `markdown(&Pack, folder)`, `pdf(&Pack, to, browser)`; `find_browser() -> Option<PathBuf>`; `Options { contents, page_break, paper, landscape, comments }`.
+
+**Behaviour**
+- One HTML writer for all of ADF: layouts as columns, panels, expands open, tables with their widths and colours, code, charts and drawings as pictures, macros as the result that was handed over. Every text is escaped, and an address with another scheme than `http`, `https` or `mailto` becomes text.
+- Word: that HTML in a `.doc` with pictures inside, which is what Confluence's own export is too.
+- PDF: Edge or Chrome with `--headless --print-to-pdf` and a profile folder of its own that is deleted afterwards. It needs no network. A limit of 60 seconds plus 1 per page, after which the process and its children are stopped. Without a browser: "Install Edge or Chrome, or export HTML and print it".
+- Several pages in one file: a list of contents, headings one level deeper per level of the tree, links between the pages work. A wide table gets smaller letters, down to 6 points, and then the option landscape is named.
+- Markdown goes through `adf::to_markdown`, with pictures in a folder next to it.
+- Names of files go through `files::safe_name`, two equal titles get a number.
+- Seen on 2026-12-27: Edge made a PDF of two pages in 1.6 s with `--headless --no-first-run --user-data-dir --no-pdf-header-footer --print-to-pdf`. Links inside the page and letters such as é, 日 and 😀 came along. It writes an error about a pipe to its log although it worked, so go by the file and the exit code.
+
+| Test | Asserts |
+|---|---|
+| `scripts_are_text` | `<script>` in a title, a link `javascript:` and an attribute with a quote stay harmless |
+| `everything` | `everything.json` and `confluence.json` as HTML have every word |
+| `links_between_pages` | a link to a page in the same pack goes to its place, one outside to the site |
+| `browser_hangs` | a program that never ends is stopped, no process and no folder stays |
+| `strange_titles` | `CON`, `a/b`, 300 letters and an emoji give files on Windows |
+| `on_windows` | Edge makes a PDF with two pages, letters outside ASCII and a picture |
+
+### Task 10: Read Word, HTML and Markdown (C11)
+
+**Files:** Create `crates/core/src/wiki/import.rs`, `crates/core/src/wiki/import/{docx,html,folder}.rs`. Modify `Cargo.toml`.
+
+**Public:** `read(path) -> Result<Vec<Imported { title, doc, files: Vec<(name, bytes)>, children, left_out: Vec<String> }>, ImportError>`.
+
+**Behaviour**
+- `.docx` with `zip` and `quick-xml`: headings, lists by their numbering, tables with merged cells, bold, italic, underline, strike, colours, links, pictures, line and page breaks, footnotes at the end. Shapes and equations leave a note in the text and a line in `left_out`.
+- HTML through `editor::from_html`, with pictures from its folder. A zip of HTML files gives a page per file, with folders as parents, as Confluence's own export is made.
+- Markdown through `adf::from_markdown`, with the first heading as title, and a folder of files as a tree.
+- Limits from the help: 100 MB per file, 30 files at once. In a zip: at most 10,000 files and 1 GB unpacked, no path outside its folder, no symbolic links. XML without external entities.
+
+**Help** (`import-content-into-confluence-cloud`, `import-data-from-html-to-confluence`). Left out: Google Docs, OneDrive and Notion, which need an account there. A Notion export as HTML or Markdown works as such.
+
+| Test | Asserts |
+|---|---|
+| `word_file` | a file from Word with everything above, checked in as a test file |
+| `zip_bomb` | stops at the limit with a message, and memory stays below 200 MB |
+| `path_out_of_the_zip` | `../../x` is left out |
+| `broken_file` | an error with words, never a crash. Also a `.doc` renamed to `.docx` |
+| `nested_lists` | three levels, numbers that start at 4 |
+
+### Task 11: Databases without a screen (C12)
+
+**Files:** Create `crates/core/src/wiki/databases.rs`, `crates/core/src/wiki/databases/{read,view,sums,export}.rs`.
+
+**Public:** `Database { fields, entries }`, `Field { id, name, kind, options }`, `Value`, `Unknown`; `View { name, layout: Layout::{Table, Cards, Board, Calendar, Timeline}, filters: Filter, sorts, hidden, widths, sums, cover, group }`; `View::apply(&Database) -> Shown`; `csv`, `html`; `sum(kind, values)`.
+
+**Behaviour**
+- Reads all 18 field types in confluence.md, and keeps a type it doesn't know as `Unknown` with its text. A looked-up field that comes as `null` shows "Open in Confluence to see this" and never as empty.
+- Filters are groups of "all" or "any" inside each other, with operators that fit the type: is, is not, contains, doesn't contain, is empty, isn't empty, before, after, more, less. A filter on a field that is gone is left out and named.
+- Sorting on several fields. Numbers as numbers, dates as dates, empty last, tags in the order of their options.
+- Sums: count, unique, empty, percent empty, and for numbers sum, average, smallest, largest.
+- CSV as in `all_work/export.rs`, with the same protection against formulas. HTML as a table.
+
+**Help** (`filter-your-data`, `sort-fields`, `perform-simple-calculations-on-your-data`, `export-your-database-data`).
+
+Tests: one per operator and type in a table; `null_is_not_empty`; `field_is_gone`; `formula_in_csv`; `ten_thousand_entries` filtered, sorted and summed in 100 ms.
+
+### Task 12: Templates without a screen (C13)
+
+**Files:** Create `crates/core/src/wiki/templates.rs`, `crates/core/src/wiki/templates/{storage,built_in}.rs`.
+
+**Public:** `Template { id, name, about, labels, from: From::{Space, Site, Blueprint}, variables: Vec<Variable { name, kind: Kind::{Line, Lines, Choice(Vec<String>)} }>, storage }`; `read(json)`; `fill(&Template, &answers) -> String`; `title(pattern, now, space)`.
+
+**Behaviour**
+- Reads `at:declarations` and `at:var` with `quick-xml`. The same name is asked once and filled in everywhere. An answer is escaped before it goes into the storage format. A line break in an answer of several lines becomes `<br/>`.
+- `at:i18n` keys get the text from the answer of Confluence when it gives one, and otherwise the last part of the key as words.
+- Instructions (`at:placeholder`) become ADF placeholders.
+- `title` knows `@currentDate`, `@spaceName` and `@spaceKey`.
+
+**Help** (`create-a-template`, `create-a-global-template`): variables, instructions, labels. "No pictures or files in templates" is a rule of Confluence, so a refusal says that.
+
+| Test | Asserts |
+|---|---|
+| `recorded_blueprints` | the ten most used of the test site read without leftovers of `at:` |
+| `escaping` | the answer `<b>&"` is that text on the page |
+| `one_name_three_places` | asked once, filled three times |
+| `choice_without_answer` | the first choice, as in Confluence |
+
+### Task 13: Keeping the copy right (C14)
+
+**Files:** Create `crates/core/src/wiki/{sync,calls}.rs`, `crates/core/src/wiki/calls/{lists,content,comments,files,spaces,tasks}.rs`, `crates/core/src/wiki/sync/{first,changes,compare,extras,comments}.rs`, `crates/core/examples/copy_wiki.rs`. Modify `crates/core/src/sync.rs` only to start and stop it and to pass on `focused`.
+
+**Public:** `WikiSync::{start, look, stop}`; `WikiCommand::{Focus, Open(id), Watch(space), Now}`; `WikiEvent::{Tree(space), Changed(Vec<id>), Gone(Vec<id>), Progress { texts, of }, Problem, SignIn}`; `calls/` with one file per feature, where later blocks add theirs; `ask(call) -> Result<T, Asked>`, the one way for a screen to ask something. It does the login check of 401, 403 and 404 for everyone, so no other block writes its own.
+
+**Behaviour**
+- **First copy:** spaces, then all pages (`status` current and archived, 250 per request, no text), blog posts, and by CQL folders, whiteboards, databases and smart links. The lists are read with `sort=id`, so nothing slips from one page to another. The tree shows after the first space is whole. Then texts by `sort=-modified-date`, 100 per request, up to 20,000, and after that labels and the other extras. It goes on where it stopped after a restart.
+- **Changes:** every 15 s focused and 60 s in the background: the first 50 of pages, blog posts, footer and inline comments by `-modified-date`, further back until one that is known with the same version. For these the text and everything around it are fetched.
+- **Files:** name, page and version of all files, by `-modified-date` as the rest, so that search finds them. The whole list is compared every hour, so a file deleted elsewhere goes. Their bytes come when someone looks at them.
+- **Comparison of comments:** the lists of inline and footer comments without their texts, every 10 minutes, as for pages. It finds what was resolved, reopened or deleted, because none of those moves a comment in the list.
+- **Comparison:** every 10 minutes, the lists without texts for all spaces. It finds moves, renames, new and missing content, and changes that a round missed. For a page with another version the text is fetched.
+- **Removing:** only when all requests of a list came, the last one had no `next`, and `check_sign_in` afterwards says that the login is alive. What is on the list for removal is then asked for once by id: pages and blog posts 250 in a request, and each folder, smart link, whiteboard and database at the address of its kind, because their only list is CQL, which lags. More than a quarter of the copy at once waits for a second comparison that agrees.
+- **Extras:** labels, emoji, likes, stars, who last contributed and page status and restrictions (people and groups, seeing and editing, for the lock in the tree) don't show up as changes. One request of 200 per minute goes round over everything (the measured search with `expand`, for pages, blog posts and folders). The open page and what you change are asked at once. Labels of the texts that came last go first. For 20,000 pages the first round takes 100 minutes. Until it is done, CQL about a label, a like or a star answers `Ask`, and `Store::extras_complete()` is false. Every list, count and filter on labels, status, stars or restrictions asks that and says "Still reading labels" next to its result.
+- **Open(id):** at once, with `include-…` and the comments. A page that isn't in the copy (new, or without a stored text) works the same. A 404 asks `check_sign_in`, then says "Gone, or you can't see it".
+- A time is the one that Confluence gives, never the clock of the computer. Overlapping by 50 is why no marker is needed.
+- **Tasks:** what is assigned to you, and what you made, every 5 minutes and when a screen asks. `calls/tasks.rs` and the table `task` are the one place for them. Its `tasks(Of::{Me, Space, Page, Person})` asks Confluence for what isn't yours, for C42 and the reports of C56.
+- 429: the shared wait of `Client`. Jira's own round goes first when both wait.
+- Someone's rights change: their view shows after the next comparison. Pages that come back are fetched again.
+- A space that this person leaves disappears with everything in it, by the same rules as removing.
+- An own change is written by task 14. Sync doesn't replace a content that has a pending edit with something older.
+
+**Help** (`view-a-page`, `delete-restore-or-purge-a-page`, `archive-pages`): what counts as gone, archived or in the trash.
+
+| Test | Asserts |
+|---|---|
+| `dead_login_in_the_middle` | page 3 of 5 of a list gives 404: nothing is removed, `SignIn` comes once |
+| `dead_login_everywhere` | every list gives 404: the same |
+| `missed_change` | more than 50 pages change while the computer sleeps: all of them come |
+| `moved_page` | shows at its new place within one comparison, without fetching its text again |
+| `trashed_parent` | its children move up |
+| `archived_isnt_gone` | stays, with that status |
+| `restricted_from_now_on` | leaves with its words, comments and files |
+| `list_changes_while_reading` | a page is changed between request 2 and 3 and slips to the front: it isn't removed |
+| `restart_in_the_first_copy` | goes on at the text where it was, 20 requests are not done twice |
+| `restricted_to_a_group` | a lock in the tree for a page that was never opened. Limited for editing only: another sign |
+| `status_by_someone_else` | on a page that was never opened, after one round |
+| `label_by_someone_else` | shows after one round of extras, and at once on the open page |
+| `resolved_by_someone` | a known comment on a page that isn't open is resolved: the copy has it after one comparison, and C41 can tell it. Deleted: gone |
+| `file_deleted_elsewhere` | gone from search within an hour |
+| `file_never_opened` | a file on a page that was never opened is found by name, offline |
+| `folder_made_just_now` | a folder that CQL doesn't have yet isn't removed |
+| `label_before_the_first_round` | `label = x` gives `Ask` |
+| `slow_down` | a 429 for Confluence makes the round of Jira wait too |
+| `without_confluence` | 403 on the first request and a live login: no thread, asks again after an hour |
+
+`copy_wiki` prints the times for the test site. The targets with 20,000 pages are measured against the fake with 100 ms per request.
+
+### Task 14: The queue and publishing (C15)
+
+**Files:** Create `crates/core/src/wiki/{edits,publish}.rs`, `crates/core/src/wiki/edits/{queue,send,lost}.rs`. Modify `crates/core/src/edits.rs` only for what both can use.
+
+**Public:** `WikiEdit { id, content, step: name, data, state }` with the states of `edits.rs`. The kinds of change are a list of `(name, &dyn Step)`, one line per feature, so nobody extends one enum; `trait Step { fn send(&self, …), fn arrived(&self, …) -> Arrived::{Yes, No, Unknown} }`, one file per kind of change; `Store::{publish(draft, message), edits, retry, drop_edit, conflict(id)}`; the steps `publish` and `rename`.
+
+**Behaviour**
+- One queue, in order per content. Content that waits for a parent that isn't made yet waits too. Other content goes on.
+- **Publish** goes through `send_text`, like every step that sends a whole text, and works on the layers of C07.
+**Publishing is a row of stored states,** each written before its request, so that a restart, a lost answer and a normal answer go the same way:
+1. **Look.** Fetch title, text and version, and with `get-draft=true` what someone has in the browser. The version becomes the bottom layer, and `follow`, **also when the number is the same,** because a new inline comment puts its mark in the text without a new version. When this publish is in conflict nothing is sent, and it asks.
+2. **Ask,** when the browser has changes that aren't published. State "asks", with the page in the list of waiting changes, so it also works when the page isn't open. "Look at them", "Take them along", "Publish mine". Nothing says which version those changes started from. So for each block that differs: when the browser's is the same as that block in an earlier version, it is old, and it counts as the published one. If I changed that block too, mine stays. Otherwise it is a question, with both. A block that only the browser has, and no earlier version, is added. **A block that is published and isn't in them is a question, never a removal.** The result becomes the text of the publish layer, and `follow` brings it to the draft and the editor. "Publish mine" says that their text goes, and offers "Copy their text". The answer holds for the changes that were shown and for more typing by the same person in the next ten minutes. After that it asks again. For a live doc this isn't asked: there the published text is the bottom, and Confluence merges.
+3. **Send.** Store the fetched text and version, the browser text, and the exact number, title and text that go out. `PUT` with the fetched version plus one, and for a page that was never published version 1. From here until step 5 no new version goes under the layers. A 409 goes back to 1, at most five times, and then waits for the next round. A 409 after an earlier answer got lost goes to 4, because the first request may have arrived late.
+4. **Lost answer.** Look in the list of versions for the one after the fetched one, by `createdAt`, also when there are newer ones. By this account, and with the same blocks and words as what went out, after the known list of `adf::same`: that is `made`. Marks and attributes may differ, because Confluence drops those. `arrived` finds out which of them are there, so a change of only formatting isn't lost when this version turns out to be something else. **A version by this account with less in it isn't mine:** it can come from the browser or another computer, while the request never arrived. No newer version: send again after two minutes. Something else: back to 1.
+5. **Tidy up,** after an answer and after 4: `arrived(sent, made)`. Then read the text of the version it was based on once more. A comment mark that wasn't in the fetched text came in between, and is put back in the newest version with another `PUT`, which goes under the layers like any version. After **both** answers of step 2, read `get-draft` again. When it still has exactly the text that was shown or taken along, the published text goes over it, because otherwise "Update" in the browser undoes mine. When it has more, the page says that someone still has changes on an old version.
+
+**A live doc** can come back with words of others in the same paragraph, so this rule replaces "the same words" of step 4 as well. When every word, mark and attribute that I added or changed is in the answer, and what I removed isn't, it has arrived: `kept` is `sent`, and `made` goes under the layers. Otherwise it hasn't: the layer stays with its own `on`, `made` becomes the bottom, and `follow` sends the rest again or asks. If the same thing is missing twice, it stops and says so, also when Confluence itself changed it. Never does the text that was sent go on top of an answer that has more in it.
+
+**A step that isn't a text** (a tick, status, owner, label) works on what the site has when its turn comes. The version that comes out goes under the layers.
+
+**Cancelling a waiting publish** goes through `take_out`, and so does replacing it.
+
+- **Refused:** 400 with an unknown node or a text that is too long, 403 and 404 with a live login: "refused" with the reason, and the draft stays. A dead login: waits, without counting as an attempt.
+- The page shows the new text at once, with "Waiting".
+- Deleting or trashing a page elsewhere while an edit waits: "This page is in the trash", with "Restore and publish" and "Copy my text".
+- **Each step names what it is about:** the page with a label, a task, a person in a list, a field. A later change to exactly that replaces an earlier one that wasn't sent, **only when it is the last waiting change of that content,** and for a publish only when `take_out` allows it. Otherwise it goes behind it: publish, restrict and publish again keep that order, and a secret text never goes before its restriction. Comments and files never replace each other.
+
+**Help** (`edit-content-offline`): conflicts, "keep mine, theirs, or combine". Left out: creating offline is impossible in Confluence and works in Jirst.
+
+| Test | Asserts |
+|---|---|
+| `both_changed_different_blocks` | published with both, version is theirs plus one |
+| `both_changed_one_block` | conflict, nothing sent, draft there |
+| `typed_after_publish` | a colleague's new paragraph was merged in while it was sent, and I typed on: publishing the rest keeps that paragraph and doesn't conflict with myself |
+| `live_doc_answer_has_their_words` | also in the same paragraph: no question, no draft left, and the second save keeps them |
+| `live_doc_they_delete` | Kim deletes a paragraph that I didn't touch, during my save: it stays away after my second save |
+| `answer_lost_after` | not twice, no second version |
+| `answer_lost_and_someone_published` | theirs stays, merged |
+| `dropped_mark` | the fake drops an attribute: message, the draft still has the attribute, and the comparison shows it |
+| `changed_by_confluence` | the fake makes a width of 333 into 334: a message, no question, and 333 in the draft |
+| `status_during_a_draft` | a new status with unpublished words in the draft: they are still there |
+| `typed_on_in_the_same_paragraph` | and a colleague's change was merged into it while it was sent: it asks, and the paragraph is never there twice |
+| `request_lost_and_i_delete_elsewhere` | my publish never arrives, and I delete a paragraph in the browser: both are true at the end. The same with a tick by this account |
+| `request_lost_and_only_formatting` | I take bold away, the request never arrives, and I set the status in the browser: the bold is gone at the end, or gone in the draft. The same for a changed date, and in a live doc. Other bold that I take away in the browser meanwhile stays away after the next publish |
+| `refused_then_shorter` | a text that is too long is refused, and the shorter one goes |
+| `late_arrival` | the first request arrives after I looked, and the second gets 409: one version, and what Kim removed since stays away |
+| `comment_deleted_while_sending` | no draft with a dead mark |
+| `answer_lost_then_kim_edits_and_adds` | and a restart: I type and publish again, and Kim's sentence and paragraph are there |
+| `live_doc_same_paragraph` | we both type in it, and Kim adds another one: the second save keeps both |
+| `dropped_attribute_and_comment_between` | the draft has the attribute, the site has the mark, also after the next publish |
+| `publish_label_delete_publish` | what I deleted after the first publish is gone at the end |
+| `two_publishes_one_sentence` | no question about my own words, also with a new picture in both |
+| `conflict_before_a_restriction` | publish, restrict, type a secret, publish, and the first is a conflict: the secret isn't in the answer, and in no request before the restriction is there |
+| `typed_while_the_answer_comes` | letters between the last store and the answer are in the editor and in the draft |
+| `take_along_then_browser_publishes` | my text stays, also with a lost answer and a restart |
+| `solved_once` | "Mine" in a conflict, then publish: one version, and it doesn't ask again |
+| `old_browser_changes` | they started from version 3, Bob published a very different 4, I take them along: Bob's new paragraph is there or asked about, and so is the sentence that he changed and the browser person never touched |
+| `publish_restrict_publish` | all offline: the second text goes last, and not at all when restricting is refused |
+| `dead_login` | 404 on `PUT` with a dead login: waits, doesn't say "gone" |
+| `comment_while_editing` | draft on version 5, a comment is added on version 5, publish without sync in between: its mark is in what is published |
+| `renamed_meanwhile` | a colleague renames, I publish a text: the new title stays. Both rename: a conflict |
+| `my_own_rename` | F2 while a draft is open: publishing keeps the new title and doesn't conflict |
+| `unpublished_in_the_browser` | the question comes, and each of its answers does what it says |
+| `lost_answer_then_a_colleague_deletes` | the site is two versions ahead of my draft, my publish loses its answer, Jirst restarts, a colleague deletes my paragraph: it doesn't come back |
+| `publish_mine` | and then someone publishes the old changes in the browser: my text stays. Also with a lost answer and a restart |
+| `browser_changed_after_the_answer` | it asks again |
+| `comment_between_get_and_put` | its mark is back within the same step. Also with a lost answer and a restart |
+| `two_labels_offline` | both, and also two ticks, two comments, and Kim added and Bob removed |
+| `signing_out_and_in` | another account never sends the edits of the first |
+
+### Task 15: New pages and files (C58)
+
+**Files:** Create `crates/core/src/wiki/edits/{create,files}.rs`.
+
+**Public:** the steps `create` and `file`; `Store::{create(draft, place), add_file(content, path or bytes)}`.
+
+**Behaviour**
+- **New pictures and files, on a new page and on an existing one:** first every file, each `fileId` stored when its answer is there, then their ids go into the text, then the text goes. C32, C38 and pictures in comments use this. A new file gets a name that is free on the page ("image 2.png") before it goes, because the same name is refused and would hold up the whole text. The files that were there are stored first, so after a lost answer only a new one with that name and size is it.
+- **Create:** first look for the title in the space, because creating twice is refused by its title. With a page of that title by this account, with the same text, and made after the last answer that the site gave before the edit was sent (its time, never this computer's): arrived. Otherwise: "There is a page with this title already", with "Open it" and another title. When this person can't see that page, only another title. Creating with files is a draft in Confluence, then the files, then publishing. When the answer to making that draft gets lost, an empty draft stays on the site that no request can find. That is accepted. A crash in between goes on with the id that was stored before each next step.
+- A page or file that waits behind a parent or page that isn't made yet gets the real id when that is there.
+
+| Test | Asserts |
+|---|---|
+| `create_lost_after` | one page |
+| `title_exists` | refused, with the draft. After another title it goes |
+| `power_cut_between_steps` | for each step of creating with two files: start again, one page, two files |
+| `same_name` | `image.png` on a page that has another `image.png`: published with both, also after a lost answer |
+| `two_pictures_on_an_old_page` | a crash after each step: two files, one version |
+| `child_of_a_new_page` | both made offline: both arrive, in order |
+
+## Five cases that must not go wrong
+
+1. A page of 400 blocks is open in the editor for a day. Meanwhile three people publish it, one renames it and one moves it. "Publish" gives one version with everything, under the new title, at the new place.
+2. Confluence is down for an hour and gives 500, 404 and empty lists in turn. Afterwards the copy, the drafts and the waiting changes are as they were.
+3. Two copies of Jirst run on two computers with the same account and the same page. Neither overwrites the other.
+4. A page has a macro of an app that Jirst never saw. After ten edits around it, its JSON is what it was, apart from what Confluence itself adds.
+5. The computer goes to sleep during "Publish" and wakes up on another network with an expired login. After signing in, the text arrives once.
