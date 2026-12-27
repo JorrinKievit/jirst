@@ -434,6 +434,22 @@ Tests: `picture_then_publish_offline`, `delete_and_undo_a_new_picture`, `same_pi
 - Roles on a site that has them. On a site with old permissions this block tries `POST` and `DELETE ~/space/{key}/permission` with a token. If they work, they are a step too. If not, it writes that in confluence.md and C44 opens the browser.
 - Never without the last administrator, and taking away your own role is a separate question.
 
+**For the screen (C44):** `calls::spaces::{free_key, themes, theme}`, `calls::space_people::of` and `calls::classification::default_of` ask the site. `Store::{space_people, theme, default_classification}` lay over that what waits, and `Store::{space, spaces}` have the rest. After each change `WikiCommand::Send`.
+
+**Decided while building:**
+- **Old permissions can't be changed with a token here:** 403, and the documentation forbids it to apps. So there is no step, and C44 opens the browser when `SpacePeople::roles` is empty.
+- `make_space` gives a temporary id, and `WikiEvent::Made` the real one. Until then it isn't in `spaces()`. A key that Jirst made changes when it turns out to be taken, also by a space that this person can't see. One that someone typed is `Why::KeyTaken`. A lost answer is found by key, name and maker.
+- Every refusal of `POST /spaces` with 403 or 404 tries the old way, because the free plan refuses only the private ones. A private space never falls back to an open one.
+- Name, description, overview and archive are each an edit of their own, so a change of someone else in another part stays. For the same part the last one counts: a space has no version.
+- Deleting drops what waited about the space, because a refused change would hold it up. It looks whether the key still belongs to that space. The space stays in the copy until Confluence is done, and while it is at work the edit can't be taken back and nothing else about the space can change. When Confluence says that it's done and the space still shows after ten minutes, the edit is `Unsure`.
+- An app is an administrator of every space, so it doesn't count for the last one. A group does, although it can be empty. The check goes once when someone asks and once more before sending.
+- Only everyone on the site and the administrators can get a role as a class. Anything wider is `OnlyInBrowser`, as plan 43 says. Taking such a role away has no undo.
+- A role that someone else changed meanwhile is a `Conflict` with `theirs` in the data, because a right that was taken away may not come back by itself. "Try again" goes over it, and choosing what they made of it ends it.
+- An undo that takes away this person's own role gives `OwnRole`. The screen asks, and calls `set_role` with `own`.
+- After "Copy again" the copy has no spaces for a moment. A change that waits asks the site for the key then.
+
+**Tried on the test site**, as requests with `scripts/record-wiki.py`: making both ways, name, description, overview, categories, archive and deleting. Changing roles, themes and default classification is refused there, so those are tested against the fake, which follows the documentation.
+
 | Test | Asserts |
 |---|---|
 | `space_answers_late` | making a space loses its answer: it is found by its key |
@@ -441,6 +457,14 @@ Tests: `picture_then_publish_offline`, `delete_and_undo_a_new_picture`, `same_pi
 | `last_administrator` | refused before it is sent |
 | `categories` | mine and those of someone else are both there |
 | `site_without_roles` | makes a private space the old way |
+| `delete_takes_long` | the task is followed after a restart, and a task that failed says why |
+| `delete_only_that_one` | another space that has the key by now stays |
+| `key_of_a_hidden_space` | a made key becomes another one, a typed key doesn't |
+| `own_role_with_a_lost_answer` | who can't see the space any more is done |
+| `copy_again_with_changes` | what waits about a space still goes when the copy is empty |
+| `undo_never_opens_a_space` | a role of people outside the site doesn't come back |
+| `role_that_someone_else_changed` | stops, and doesn't let someone in again |
+| `delete_behind_a_change` | a change that is refused doesn't hold up the deletion |
 
 ## Five cases that must not go wrong
 

@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use super::{
-    ADD_ENTRIES, CHANGE_ENTRIES, COVER, EMOJI, FILE, LABEL, LIKE, NotNow, PUBLISH, RENAME,
-    RESTRICT, STAR, STAR_SPACE, STATUS, WIDTH, Why, WikiEdit, WikiState, refuse,
-    restrictions::shows_more, rows, step,
+    ADD_ENTRIES, CATEGORY, CHANGE_ENTRIES, COVER, DELETE_SPACE, EMOJI, FILE, LABEL, LIKE, NotNow,
+    PUBLISH, RENAME, RESTRICT, ROLE, SPACE, STAR, STAR_SPACE, STATUS, WIDTH, Why, WikiEdit,
+    WikiState, refuse, restrictions::shows_more, rows, space_people::opens_up, step,
 };
 use crate::{
     store::StoreError,
@@ -69,8 +69,11 @@ impl Set {
 
     fn back(&self) -> Set {
         let mut back = self.clone();
-        back.data["from"] = self.data["to"].clone();
-        back.data["to"] = self.data["from"].clone();
+        for (name, other) in [("from", "to"), ("loses", "loses_back")] {
+            if let (Some(one), Some(two)) = (self.data.get(name), self.data.get(other)) {
+                (back.data[name], back.data[other]) = (two.clone(), one.clone());
+            }
+        }
         back
     }
 }
@@ -120,12 +123,16 @@ impl Store {
         Ok(Ok(Undo(undo)))
     }
 
-    /// Takes a change back. What it gives does it again.
+    /// Takes a change back. What it gives does it again. [`NotNow::OwnRole`] when that takes away
+    /// something of this person: ask, and use [`Store::set_role`].
     pub fn undo(
         &mut self,
         undo: &Undo,
         now: DateTime<Utc>,
     ) -> Result<Result<Undo, NotNow>, StoreError> {
+        if undo.0.iter().any(|it| it.data["loses"] == true) {
+            return Ok(Err(NotNow::OwnRole));
+        }
         self.set(&undo.0, now)
     }
 
@@ -167,6 +174,14 @@ fn put(
     now: DateTime<Utc>,
 ) -> Result<Result<bool, NotNow>, StoreError> {
     let kind = step(set.step).ok_or(StoreError::Damaged)?;
+    // Every way to give a role passes here, also taking back that one was taken away.
+    if opens_up(set) {
+        return Ok(Err(NotNow::OnlyInBrowser));
+    }
+    let is_deletion = |it: &WikiEdit| it.step == DELETE_SPACE && (it.is_going() || !it.is_here());
+    if rows::edits_of(change, set.content)?.iter().any(is_deletion) {
+        return Ok(Err(NotNow::BeingDeleted));
+    }
     if set.step == RESTRICT {
         let words = meant_for_fewer(rows::edits_of(change, set.content)?, set);
         if let Err(why) = hold_words(change, words)? {
@@ -220,6 +235,10 @@ fn is_known(change: &Transaction, set: &Set) -> Result<bool, StoreError> {
         // An old copy has the rest and not these two.
         WIDTH | COVER => extras()?.is_some_and(|it| it.wide.is_some()),
         LIKE => extras()?.is_some_and(|it| it.liked.is_some()),
+        // What a space has no value for can't be put back.
+        ROLE => !opens_up(&set.back()),
+        SPACE => read_space(change, set.content)?.is_some() && !set.data["from"].is_null(),
+        CATEGORY => read_space(change, set.content)?.is_some_and(|it| it.categories.is_some()),
         STAR_SPACE => read_space(change, set.content)?.is_some_and(|it| it.starred.is_some()),
         _ => true,
     })

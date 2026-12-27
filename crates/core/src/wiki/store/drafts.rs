@@ -47,9 +47,9 @@ pub(super) const FEATURE: Feature = Feature {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Unsent {
-    /// The page that it is about.
+    /// The page or space that it is about.
     pub content: u64,
-    /// Empty for a page without a title, `None` when the page isn't in the copy any more.
+    /// Empty for a page without a title, `None` when that isn't in the copy any more.
     pub title: Option<String>,
     /// Tells it apart from every other change of that page. For a text it's about the text, so it
     /// stays the same when closing the editor stores that again or makes it the draft.
@@ -149,7 +149,11 @@ impl Store {
             SELECT content, ifnull(
                 (SELECT title FROM layer WHERE layer.content = unsent.content
                     ORDER BY place DESC LIMIT 1),
-                (SELECT title FROM content WHERE id = unsent.content)),
+                ifnull((SELECT title FROM content WHERE id = unsent.content),
+                ifnull((SELECT iif(json_valid(data), data ->> 'name', NULL) FROM space
+                    WHERE id = unsent.content),
+                (SELECT iif(json_valid(data), data ->> 'name', NULL) FROM edit
+                    WHERE edit.content = unsent.content AND step = 'make space')))),
                 kind || ' ' || place, words
             FROM unsent ORDER BY content";
         let mut query = self.db.prepare_cached(sql)?;

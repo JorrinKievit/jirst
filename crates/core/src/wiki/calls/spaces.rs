@@ -4,9 +4,10 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{V2, address, id_in, labels_in, operations_in, text_in, whole};
+use super::{V1, V2, address, id_in, labels_in, operations_in, text_in, whole};
 use crate::{
     api::{ApiError, Client},
+    search::fold,
     wiki::Space,
 };
 
@@ -70,7 +71,100 @@ pub(crate) fn one(client: &Client, id: u64) -> Result<Space, ApiError> {
     Ok(space)
 }
 
-fn read(it: &Value) -> Option<Space> {
+/// The one with this key, whatever its capitals, and who made it.
+pub(crate) fn by_key(
+    client: &Client,
+    key: &str,
+) -> Result<Option<(Space, Option<String>)>, ApiError> {
+    let query = [("keys", key), ("description-format", "plain")];
+    let found = whole(client, address(&format!("{V2}/spaces"), &query))?;
+    let Some(it) = found.first() else {
+        return Ok(None);
+    };
+    let space =
+        read(it).ok_or_else(|| ApiError::Unexpected("a space without what it needs".into()))?;
+    Ok(Some((space, text_in(&it["authorId"]))))
+}
+
+/// How many keys it tries for one name.
+const TRIES: usize = 50;
+
+/// A key for a new space, made from its name, that no space has which this person can see.
+/// `None` when all that it can think of are taken.
+pub fn free_key(client: &Client, name: &str) -> Result<Option<String>, ApiError> {
+    free_key_but(client, name, &[])
+}
+
+/// The same, without these.
+pub(crate) fn free_key_but(
+    client: &Client,
+    name: &str,
+    taken: &[String],
+) -> Result<Option<String>, ApiError> {
+    let first = key_of(name);
+    let more = (2..=TRIES).map(|n| format!("{first}{n}"));
+    let all: Vec<String> = [first.clone()].into_iter().chain(more).collect();
+    let query = all.iter().map(|it| ("keys", &**it));
+    let query: Vec<_> = query.chain([("limit", "250")]).collect();
+    let found = whole(client, address(&format!("{V2}/spaces"), &query))?;
+    let found: Vec<&str> = found.iter().filter_map(|it| it["key"].as_str()).collect();
+    let is_free =
+        |key: &String| !taken.contains(key) && !found.iter().any(|it| it.eq_ignore_ascii_case(key));
+    Ok(all.into_iter().find(is_free))
+}
+
+/// The first letters of the words, or the start of a single one.
+fn key_of(name: &str) -> String {
+    let name = fold(name);
+    let words = name.split(|it: char| !it.is_ascii_alphanumeric());
+    let words: Vec<&str> = words.filter(|it| !it.is_empty()).collect();
+    let key: String = match words.as_slice() {
+        [] => "space".into(),
+        [one] => one.chars().take(10).collect(),
+        all => all
+            .iter()
+            .filter_map(|it| it.chars().next())
+            .take(10)
+            .collect(),
+    };
+    key.to_ascii_uppercase()
+}
+
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Theme {
+    pub key: String,
+    pub name: String,
+}
+
+/// Those to choose from, without Confluence's own look. Many sites have none.
+pub fn themes(client: &Client) -> Result<Vec<Theme>, ApiError> {
+    let all = whole(client, format!("{V1}/settings/theme"))?;
+    let read = |it: &Value| {
+        let key = text_in(&it["themeKey"])?;
+        let name = text_in(&it["name"]).unwrap_or_else(|| key.clone());
+        Some(Theme { key, name })
+    };
+    Ok(all.iter().filter_map(read).collect())
+}
+
+/// The key of the theme of a space, by the key of that space. `None` is Confluence's own look. Also
+/// for a space that is gone. A login that stopped working is not allowed, so that isn't `None`.
+pub fn theme(client: &Client, space: &str) -> Result<Option<String>, ApiError> {
+    match client.get(&theme_path(space), &[]) {
+        Ok(it) => text_in(&it["themeKey"])
+            .map(Some)
+            .ok_or_else(|| ApiError::Unexpected("a theme without a key".into())),
+        Err(ApiError::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn theme_path(space: &str) -> String {
+    format!("{V1}/space/{space}/theme")
+}
+
+pub(crate) fn read(it: &Value) -> Option<Space> {
     Some(Space {
         id: id_in(&it["id"])?,
         key: text_in(&it["key"])?,
@@ -83,4 +177,23 @@ fn read(it: &Value) -> Option<Space> {
         starred: None,
         operations: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_from_names() {
+        for (name, key) in [
+            ("Team plans", "TP"),
+            ("Één twee-drie", "ETD"),
+            ("Documentation", "DOCUMENTAT"),
+            ("  2026  ", "2026"),
+            ("計画", "SPACE"),
+            ("", "SPACE"),
+        ] {
+            assert_eq!(key_of(name), key, "{name}");
+        }
+    }
 }

@@ -39,7 +39,7 @@ pub(crate) use self::{
     macros::MacroResult,
     new::{
         change_texts, copy_file, drop_file, file_is_there, fill_in, goes_to, new_file, real_id,
-        take_real_id,
+        take_real_id, take_real_space,
     },
     progress::Known,
     spaces::read_space,

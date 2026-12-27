@@ -1,9 +1,10 @@
-//! What Confluence goes on with after its answer: copying a tree, and archiving. The id of the task is
+//! What Confluence goes on with after its answer: copying a tree, archiving, and deleting a
+//! space. The id of the task is
 //! stored before anything waits for it, so a restart only asks how it went.
 
 use serde::{Deserialize, Serialize};
 
-use super::{ARCHIVE, COPY, Next, WikiEdit, archive, copy};
+use super::{ARCHIVE, COPY, DELETE_SPACE, Next, archive, copy, spaces::is_deleting};
 use crate::{
     store::StoreError,
     wiki::{
@@ -19,6 +20,7 @@ use crate::{
 pub struct LongTask {
     /// The edit that waits for it.
     pub edit: i64,
+    /// Or the space that is deleted.
     pub content: u64,
     pub what: Doing,
     pub done: u64,
@@ -30,6 +32,8 @@ pub struct LongTask {
 pub enum Doing {
     Copying,
     Archiving,
+    /// Confluence doesn't say how much there is.
+    DeletingSpace,
 }
 
 /// The task of an edit, as far as it is known.
@@ -94,8 +98,8 @@ impl Store {
     /// What Confluence is busy with for this person.
     pub fn long_tasks(&self) -> Result<Vec<LongTask>, StoreError> {
         let mut found = Vec::new();
-        for edit in edits_of_steps(&self.db, &[COPY, ARCHIVE])? {
-            let WikiEdit { id, content, .. } = edit;
+        for edit in edits_of_steps(&self.db, &[COPY, ARCHIVE, DELETE_SPACE])? {
+            let (id, content) = (edit.id, edit.content);
             let (what, done, of) = match &*edit.step {
                 COPY => {
                     let now: Option<copy::Progress> = progress(&self.db, id)?;
@@ -105,6 +109,8 @@ impl Store {
                     let done = now.of.unwrap_or(0) * now.percent / 100;
                     (Doing::Copying, done, now.of)
                 }
+                DELETE_SPACE if is_deleting(&edit) => (Doing::DeletingSpace, 0, None),
+                DELETE_SPACE => continue,
                 _ => {
                     let now: Option<archive::Progress> = progress(&self.db, id)?;
                     let Some(now) = now.filter(|it| it.task.id.is_some()) else {

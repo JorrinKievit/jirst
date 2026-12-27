@@ -13,8 +13,8 @@ You write the steps, this fills in `status` and `answer`:
   "login"   "dead" for one that doesn't work
   "wait"    ask again for at most this many seconds, until there are results or the task is done
 What differs each time becomes "*", and the storage format that comes along unasked is left out.
-Everything made here has a title that starts with the block that wrote the steps, such as "C09 ". What
-starts with that is removed afterwards.
+Everything made here has a title, or a name for a space, that starts with the block that wrote the
+steps, such as "C09 ". What starts with that is removed afterwards.
 """
 import base64, json, os, pathlib, re, subprocess, sys, tempfile, time
 
@@ -111,7 +111,7 @@ def main(file):
     _, space = call({"send": "GET /wiki/api/v2/spaces?keys=C01"}, {})
     names.update(space=space["results"][0]["id"], home=space["results"][0]["homepageId"])
     made = []
-    label = re.search(r'"title": "(C\d+ )', json.dumps(steps))[1]
+    label = re.search(r'"(?:title|name)": "(C\d+ )', json.dumps(steps))[1]
     try:
         for step in steps:
             time.sleep(step.get("pause", 0))
@@ -138,6 +138,10 @@ def main(file):
         for kind, one in reversed(list(dict.fromkeys(made))):
             for end in ("", "?purge=true", "?draft=true"):
                 call({"send": f"DELETE /wiki/api/v2/{kind}/{one}{end}"}, {})
+        _, spaces = call({"send": "GET /wiki/api/v2/spaces?limit=250"}, {})
+        for it in spaces["results"]:
+            if it["name"].startswith(label) and any(it["key"].upper() in step["send"].upper() + json.dumps(step.get("body", "")).upper() for step in steps):
+                call({"send": f"DELETE /wiki/rest/api/space/{it['key']}"}, {})
     write(file, steps, names["mail"])
 
 

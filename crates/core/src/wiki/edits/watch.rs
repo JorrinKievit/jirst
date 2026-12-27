@@ -85,14 +85,14 @@ impl Store {
 }
 
 /// The address of what an edit is about, or why there is none.
-fn path(to: &WikiSyncer, edit: &WikiEdit) -> Result<Result<String, Why>, StoreError> {
+fn path(to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Result<String, Why>, Halt> {
     Ok(Ok(match &*edit.step {
         WATCH => watch::path("content", &edit.content.to_string(), None),
         WATCHER => watch::path("content", &edit.content.to_string(), Some(&edit.about)),
         WATCH_LABEL => watch::path("label", &edit.about, None),
-        _ => match to.store.space(edit.content)? {
-            Some(space) => watch::path("space", &space.key, None),
-            None => return Ok(Err(Why::Gone)),
+        _ => match to.key_of(edit.content)? {
+            Some(key) => watch::path("space", &key, None),
+            None => return Ok(Err(Why::SpaceGone)),
         },
     }))
 }

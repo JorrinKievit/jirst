@@ -101,9 +101,9 @@ pub(super) struct StarSpace;
 
 impl Step for StarSpace {
     fn send(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
-        match to.store.space(edit.content)? {
-            Some(space) => relate(to, edit, "favourite", &format!("space/{}", space.key)),
-            None => Ok(super::refuse(Why::Gone)),
+        match to.key_of(edit.content)? {
+            Some(key) => relate(to, edit, "favourite", &format!("space/{key}")),
+            None => Ok(super::refuse(Why::SpaceGone)),
         }
     }
 

@@ -17,6 +17,9 @@ mod owner;
 mod rename;
 mod restrictions;
 mod send;
+mod space_look;
+mod space_people;
+mod spaces;
 mod stars;
 mod status;
 mod tasks;
@@ -44,6 +47,7 @@ pub use self::{
     labels::label,
     long_task::{Doing, LongTask},
     move_content::Target,
+    spaces::{NewSpace, SpaceChange},
 };
 pub(super) use self::{
     around::{lay, lay_space, lay_these},
@@ -92,6 +96,13 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (MAKE, &folders::Make),
     (ADD_ENTRIES, &Add),
     (CHANGE_ENTRIES, &Change),
+    (MAKE_SPACE, &spaces::MakeSpace),
+    (SPACE, &spaces::Detail),
+    (CATEGORY, &spaces::Category),
+    (DELETE_SPACE, &spaces::DeleteSpace),
+    (ROLE, &space_people::Role),
+    (THEME, &space_look::Look),
+    (NEW_LEVEL, &space_look::NewLevel),
     #[cfg(test)]
     ("untold", &tests::Untold),
 ];
@@ -135,6 +146,16 @@ fn read_data<T: DeserializeOwned>(edit: &WikiEdit) -> Result<T, StoreError> {
 /// Of a database. See `databases/edits.rs`.
 pub(super) const ADD_ENTRIES: &str = "add entries";
 pub(super) const CHANGE_ENTRIES: &str = "change entries";
+/// Of a space that Confluence doesn't have.
+pub(super) const MAKE_SPACE: &str = "make space";
+/// The name, description, overview or archive of a space.
+const SPACE: &str = "space";
+const CATEGORY: &str = "category";
+const DELETE_SPACE: &str = "delete space";
+const ROLE: &str = "role";
+const THEME: &str = "theme";
+/// The classification of new pages in a space.
+const NEW_LEVEL: &str = "new level";
 
 pub(super) fn step(name: &str) -> Option<&'static dyn Step> {
     STEPS.iter().find(|it| it.0 == name).map(|it| it.1)
@@ -237,7 +258,7 @@ pub enum WikiState {
     /// more people would see something after a change in the tree, see [`WikiEdit::asks`].
     Asks,
     /// Someone else changed the same. For a text see [`Store::conflict`], and for a title
-    /// `theirs` in the data.
+    /// and a role `theirs` in the data.
     Conflict,
     /// Nobody can see whether it arrived. "Try again" sends it once more.
     Unsure,
@@ -291,6 +312,13 @@ pub enum Why {
     NotRestricted,
     /// The copy has the change, and it is damaged.
     Unreadable,
+    SpaceGone,
+    /// Another space has the key, maybe one that this person can't see.
+    KeyTaken,
+    NoSpaces,
+    /// The site is on a free plan or has old permissions, or this person may not.
+    RolesStay,
+    LastAdministrator,
     /// Another page or blog post in the space has this title. `None` when this person can't see
     /// that one.
     TitleTaken(Option<u64>),
@@ -344,6 +372,14 @@ impl fmt::Display for Why {
                  see the page may see it"
             }
             Why::Unreadable => "Jirst can't read this change any more",
+            Why::SpaceGone => "This space is gone, or you can't see it any more",
+            Why::KeyTaken => "Another space has this key already",
+            Why::NoSpaces => "Confluence doesn't allow you to make a space",
+            Why::RolesStay => {
+                "Confluence doesn't let you change who can use this space. It needs a paid plan \
+                 with roles, and an administrator of the space"
+            }
+            Why::LastAdministrator => LAST_ADMINISTRATOR,
             Why::TitleTaken(_) => "There is a page with this title already",
             Why::NoPlace => "The place for this page is gone, or you can't see it any more",
             Why::AboveIsNew => "Publish the page above this one first",
@@ -366,6 +402,8 @@ impl fmt::Display for Why {
         })
     }
 }
+
+const LAST_ADMINISTRATOR: &str = "Nobody could set up this space any more after this";
 
 /// What a page says after something was published. It stays until someone read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,6 +497,21 @@ pub enum NotNow {
     AnswerFirst,
     #[error("Type an address that starts with http:// or https://")]
     NotALink,
+    #[error("Give this space a name first")]
+    NoName,
+    #[error("A key has only letters without accents and digits, and not {0}")]
+    InKey(char),
+    #[error("Publish this page first")]
+    NotPublished,
+    #[error("This space is being deleted")]
+    BeingDeleted,
+    #[error("{LAST_ADMINISTRATOR}")]
+    LastAdministrator,
+    /// See `own` of [`Store::set_role`].
+    #[error("This takes away what you can do in this space")]
+    OwnRole,
+    #[error("Do this in the browser, because it can show the space to people outside your site")]
+    OnlyInBrowser,
 }
 
 impl Store {
@@ -673,6 +726,7 @@ fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, Sto
     {
         rows::remove(change, create.id)?;
     }
+    spaces::drop_new(change, edit)?;
     if edit.step == FILE {
         files::take_back(change, edit)?;
     }

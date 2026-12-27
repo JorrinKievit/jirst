@@ -109,11 +109,28 @@ Dropped without a word: unknown marks, unknown attributes, the `title` of a link
 
 ## Spaces and the tree
 
-- `GET /spaces?limit=250`. `POST /spaces` with key and name makes one, with a `homepageId`. The documentation says that it is only for sites with roles; others have `POST ~/space` and `~/space/_private`. `PUT ~/space/{key}` changes the name, the description and `status: archived` or `current`. Categories are labels: `POST ~/space/{key}/label` with prefix `team`. Only `GET /spaces/{id}?include-labels=true` gives them, so one request per space. `GET ~/space` is gone (410). Roles: `GET /space-roles` and `/spaces/{id}/role-assignments`.
+- `GET /spaces?limit=250`. Making and changing one is below, under "Changing a space". Categories are labels: `POST ~/space/{key}/label` with prefix `team`. Only `GET /spaces/{id}?include-labels=true` gives them, so one request per space. `GET ~/space` is gone (410). Roles: `GET /space-roles` and `/spaces/{id}/role-assignments`.
 - Folders, whiteboards, databases and smart links (`embeds`) can be made, read, moved and deleted. **None can be renamed.** `~/content/{id}/copy` refuses them, and `pagehierarchy/copy` takes them, also a folder or smart link by itself with `copyDescendants: false`. Two folders in a space can't have the same title (400), two smart links can. The only list for a whole site is CQL `type in (folder, whiteboard, database, embed, slide)`. With `expand=space,ancestors,extensions,version,history,history.createdBy,history.ownedBy` it has everything that a list of pages has: the last of the ancestors is the parent, and `extensions.position` the same number as `position`. Whether slides come along was not seen. Where a smart link goes is only in `GET /api/v2/embeds/{id}`, as `embedUrl`. `createdAt` of a folder and the like is a number of milliseconds, unlike that of a page. `GET /pages/{id}/descendants?depth=5&limit=250` has every type with `childPosition`.
 - What is on a whiteboard can't be read. Slides only have their permissions in the API.
 
-- `PUT ~/space/{key}` also takes the home page. `DELETE ~/space/{key}` is a long task that doesn't use the trash, although the help speaks of 60 days (documentation). Theme: `PUT ~/space/{key}/theme`. Default classification: `PUT /spaces/{id}/classification-level/default`. Old permissions: `POST` and `DELETE ~/space/{key}/permission`, of which the documentation says that apps can't use it; untried with a token. Changing a template that Confluence brings along is refused, and changing one of your own has no version to send along (documentation).
+- Changing a template that Confluence brings along is refused, and changing one of your own has no version to send along (documentation).
+
+### Changing a space
+
+Measured by C52 on 2026-12-27, in `recorded/spaces.json`, unless it says otherwise.
+
+- `POST /spaces` with key, name and a plain description gives 201 with a `homepageId`, in under a second. A key has only letters and digits, whatever its capitals. One that is taken gives 400 "A space already exists with the provided key", in English on a Dutch account. `GET /spaces?keys=` finds it at once, whatever the capitals and also in the archive.
+- `createPrivateSpace: true` gives 404 on the free plan. `POST ~/space/_private` works there, and `POST ~/space` too, although the site has roles. In a private space the roles are this person and the apps.
+- `GET /space-role-mode` gives `ROLES` here, and by the documentation `PRE_ROLES` or `ROLES_TRANSITION` elsewhere.
+- `GET /spaces/{id}/role-assignments` has people, groups and classes (`all-licensed-users`, `all-product-admins`). **Apps are in it as people, and two of them are administrators of every space.** Only `accountType` of `users-bulk` tells them apart. The role with `manage/space` is the one of the administrators; names are translated.
+- `POST /spaces/{id}/role-assignments` changes the ones in it, and takes away a role when `roleId` is left out (documentation). On the free plan it always gives 404.
+- **Old permissions:** `POST` and `DELETE ~/space/{key}/permission` give 403 "User isn't authorized to modify permissions because they are using the Free Edition". The documentation says that apps can't use them at all. So Jirst only shows those, from `GET /spaces/{id}/permissions`, and changing them is for the browser.
+- `PUT ~/space/{key}` changes only what is in it: `name`, `description.plain`, `homepage.id`, `status`. Also in the archive. A key that isn't there gives 400, not 404.
+- `POST ~/space/{key}/label` with a space in the name makes the first word a category and the others an ordinary label. Taking off one that isn't there gives 204.
+- `DELETE ~/space/{key}` gives 202 with a task, and a second one gives the same task. It took a second, and then the key is free again: **so look at the id behind the key before deleting.** It doesn't use the trash (documentation), although the help speaks of 60 days. A task has `finished` and `successful`.
+- Theme: `GET ~/space/{key}/theme` gives 404 for Confluence's own look, and so does taking away one that isn't there. `GET ~/settings/theme` is an empty list here, so giving one is untried.
+- Default classification: `/spaces/{id}/classification-level/default` gives 404 "Feature is disabled" on the free plan.
+- A refusal of the old API has its words in `data.errors[].message.translation`.
 
 ## CQL
 

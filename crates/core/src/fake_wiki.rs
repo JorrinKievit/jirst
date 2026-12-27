@@ -12,10 +12,14 @@ mod files;
 mod lists;
 mod pages;
 mod saving;
+mod spaces;
 mod tests;
 mod tree;
 
-pub use self::pages::doc;
+pub use self::{
+    pages::doc,
+    spaces::{ADMINISTRATOR, APP, MEMBER},
+};
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -140,6 +144,10 @@ struct State {
     /// By label.
     label_watchers: HashMap<String, Vec<String>>,
     long_tasks: HashMap<String, Value>,
+    /// By task, the space that goes when it is done.
+    deleting: Vec<(String, u64)>,
+    /// `ROLES`, `ROLES_TRANSITION` or `PRE_ROLES`.
+    role_mode: &'static str,
     jobs: HashMap<String, convert::Job>,
     /// How many have to be in before any of them gets done.
     jobs_first: usize,
@@ -223,6 +231,8 @@ impl FakeWiki {
             tasks: BTreeMap::new(),
             label_watchers: HashMap::new(),
             long_tasks: HashMap::new(),
+            deleting: Vec::new(),
+            role_mode: "ROLES",
             jobs: HashMap::new(),
             jobs_first: 0,
             most_jobs: 0,
@@ -755,6 +765,7 @@ fn worked_out(ask: &Ask) -> Vec<&'static str> {
         ("GET", ["v1", .., "search"]) => [&list[..], &["cql", "expand"]].concat(),
         ("POST", ["v1", .., "copy"]) => vec!["expand"],
         (_, ["v1", "content", _, "label"]) => vec!["name"],
+        ("DELETE", ["v1", "space", _, "label"]) => vec!["name", "prefix"],
         (_, ["v1", "user", "watch", ..]) => vec!["accountId"],
         // A page and its draft have one status here, and a file of a draft is one of its page.
         (_, ["v1", "content", _, "state"] | ["v1", .., "attachment"]) => vec!["status"],
@@ -818,6 +829,7 @@ impl State {
             self.now += chrono::Duration::seconds(1);
         }
         let answer = self.pages(ask);
+        let answer = answer.or_else(|| self.spaces(ask));
         let answer = answer.or_else(|| self.lists(ask));
         let answer = answer.or_else(|| self.comments(ask));
         let answer = answer.or_else(|| self.files(ask));

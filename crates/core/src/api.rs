@@ -1009,8 +1009,14 @@ pub(crate) fn messages(answer: &Value) -> Vec<String> {
     let bulk = bulk.chain(per_field.clone());
     // Confluence calls it a title.
     let bulk = bulk.flat_map(|it| [&it["message"], &it["title"]]);
-    // The old API of Confluence has one, behind the name of a class.
-    let old = answer["statusCode"].is_u64().then_some(&answer["message"]);
+    // The old API of Confluence has these, or one message behind the name of a class.
+    let said = answer["data"]["errors"].as_array().into_iter().flatten();
+    let said: Vec<_> = said
+        .map(|it| &it["message"]["translation"])
+        .filter(|it| it.as_str().is_some_and(|it| !it.is_empty()))
+        .collect();
+    let is_old = answer["statusCode"].is_u64() && said.is_empty();
+    let old = said.into_iter().chain(is_old.then_some(&answer["message"]));
     let all = general.chain(per_field).chain(bulk).chain(old);
     let mut messages = Vec::new();
     for message in all.filter_map(Value::as_str) {
@@ -1188,6 +1194,10 @@ mod tests {
         let messages = vec!["No such field".to_string(), "Not a date".to_string()];
         let old = json!({"statusCode": 400, "message": "com.example.BadException: Not here"});
         assert_eq!(super::messages(&old), ["Not here"]);
+        let translated = json!({"message": {"translation": "The key is taken"}});
+        let old = json!({"statusCode": 400, "message": "com.example.BadException: No",
+            "data": {"errors": [translated]}});
+        assert_eq!(super::messages(&old), ["The key is taken"]);
         let expected = ApiError::Refused {
             status: 400,
             messages,

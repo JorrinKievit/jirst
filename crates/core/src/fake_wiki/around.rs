@@ -79,7 +79,7 @@ pub(super) const TASK_FILTERS: [&str; 14] = [
 const LEVELS: [(&str, &str); 2] = [("level-1", "Public"), ("level-2", "Secret")];
 
 /// What Confluence refuses in a label.
-const NOT_IN_LABELS: &str = "!#&()*,.:;<>?@[]^";
+pub(super) const NOT_IN_LABELS: &str = "!#&()*,.:;<>?@[]^";
 
 /// What one can do with a page, in the order of the test site.
 const OPERATIONS: [(&str, &str); 16] = [
@@ -453,7 +453,17 @@ impl State {
             let ids = ids
                 .filter_map(Value::as_str)
                 .filter(|it| self.is_person(it));
-            let all: Vec<_> = ids.map(user).collect();
+            let mut all: Vec<_> = ids.map(user).collect();
+            let has_app = |it: &Value| *it == super::APP;
+            if ask.body["accountIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(has_app)
+            {
+                all.push(json!({"accountId": super::APP, "accountType": "app",
+                    "accountStatus": "active", "displayName": "Chat"}));
+            }
             return Some((200, json!({"results": all})));
         }
         let (_, id, rest) = match path.as_slice() {
@@ -1012,6 +1022,10 @@ impl State {
 fn level((id, name): &(&str, &str)) -> Value {
     json!({"id": id, "status": "PUBLISHED", "order": 1, "name": name, "description": "",
         "guideline": "", "color": "RED"})
+}
+
+pub(super) fn level_json(id: &str) -> Value {
+    level(LEVELS.iter().find(|it| it.0 == id).unwrap())
 }
 
 fn likes(state: &State, ask: &Ask, all: &[String], rest: &str) -> Option<Answer> {

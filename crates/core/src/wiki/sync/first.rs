@@ -175,7 +175,7 @@ impl WikiSyncer {
     }
 
     /// Has the categories and rights of a space come next.
-    pub(super) fn want_details(&mut self, space: u64) {
+    pub(in crate::wiki) fn want_details(&mut self, space: u64) {
         self.details.retain(|it| *it != space);
         self.details.push_front(space);
         self.wake(Part::Details);

@@ -350,6 +350,12 @@ impl Store {
         let change = self.change()?;
         let id = real_id(&change, draft)?;
         let is_made = !is_new(id);
+        // A screen can still have the id from before the space was made.
+        let space = real_id(&change, spot.space)?;
+        if is_new(space) {
+            return Ok(Err(NotNow::NoPlace));
+        }
+        let spot = &Spot { space, ..*spot };
         let placed = match is_made {
             true => move_to(&change, id, spot)?,
             false => place(&change, id, spot, now)?.map(|()| None),

@@ -96,6 +96,14 @@ pub(crate) fn take_real_id(
     put_layers(change, id, &all)
 }
 
+/// The same for a space. Until it is made, only the queue has its temporary id.
+pub(crate) fn take_real_space(change: &Transaction, was: u64, id: u64) -> Result<(), StoreError> {
+    let ids = params![was as i64, id as i64];
+    change.execute("UPDATE edit SET content = ?2 WHERE content = ?1", ids)?;
+    change.execute("INSERT OR REPLACE INTO made (was, id) VALUES (?1, ?2)", ids)?;
+    Ok(())
+}
+
 pub(crate) fn new_file(db: &Connection, mark: &str) -> Result<Option<NewFile>, StoreError> {
     let sql = "SELECT name, size, page, media, place, width, height FROM new_file WHERE mark = ?1";
     let mut query = db.prepare_cached(sql)?;

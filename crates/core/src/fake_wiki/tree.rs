@@ -186,6 +186,7 @@ impl State {
                 task["finished"] = json!(true);
                 task["successful"] = json!(true);
                 task["percentageComplete"] = json!(100);
+                self.task_is_done(id);
                 (200, answer)
             }
             _ => return None,
@@ -405,7 +406,7 @@ impl State {
         self.long_task("STATUS_COPIED_PAGES", "BulkPageCopyTaskRunner", more)
     }
 
-    fn long_task(&mut self, status: &str, runner: &str, more: Value) -> Answer {
+    pub(super) fn long_task(&mut self, status: &str, runner: &str, more: Value) -> Answer {
         let id = self.new_id().to_string();
         let runner = format!("com.atlassian.confluence.api.impl.service.longtasks.{runner}");
         let task = json!({"id": id, "name": {"key": runner, "args": []}, "elapsedTime": 1,

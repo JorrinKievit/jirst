@@ -207,6 +207,9 @@ A name and a colour at the top of a page, such as "In progress". A **status** in
 **Label**:
 A word on content to find it by. On a space it is a **category**.
 
+**Role**:
+What someone, a group or everyone on the site may do in a Confluence space, such as "Viewer". Confluence has a fixed list, and the names are in the language of the account. The **administrator** of a space has the role that can change the space itself. Older sites have separate permissions in its place.
+
 **Footer comment**:
 A comment below a page. An **inline comment** is about a piece of its text, which has its colour until someone **resolves** it.
 _Avoid_: General comment

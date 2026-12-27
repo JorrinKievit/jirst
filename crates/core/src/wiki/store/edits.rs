@@ -11,7 +11,7 @@ use super::{
 use crate::{
     edits::is_new,
     store::StoreError,
-    wiki::edits::{CREATE, MAKE, Remark, Why, WikiEdit, WikiState},
+    wiki::edits::{CREATE, MAKE, MAKE_SPACE, Remark, Why, WikiEdit, WikiState},
 };
 
 /// `edit` itself is in `drafts.rs`.
@@ -58,7 +58,8 @@ impl Store {
     /// content can go, so one that someone has to look at holds up the later ones: a text must
     /// never go before the restriction that it waited for. A new page goes before all else about it,
     /// and after the page above it is published. Until it is there, nothing else about it can go.
-    /// One that is halfway goes first: what it already did can be in the wrong place.
+    /// One that is halfway goes first: what it already did can be in the wrong place. Deleting a
+    /// space only waits for what is on its way.
     /// Labels aren't content, so what is about those has 0, and each label its own order.
     ///
     /// A cell or entry of a database that someone has to look at doesn't hold up the others. But a
@@ -74,6 +75,7 @@ impl Store {
                        AND iif(it.step IN ('create', 'make'), 0,
                            step IN ('create', 'make') OR id < it.id)
                        AND (it.content <> 0 OR about = it.about)
+                       AND (it.step <> 'delete space' OR state IN ('waiting', 'sending'))
                        AND NOT (step IN ('add entries', 'change entries')
                            AND it.step IN ('add entries', 'change entries')
                            AND (state IN ('refused', 'conflict') OR state = 'unsure'
@@ -90,7 +92,7 @@ impl Store {
             let edit = read(row)?;
             // Confluence has to have the page first.
             if edit.is_unreadable()
-                || is_new(edit.content) && ![CREATE, MAKE].contains(&&*edit.step)
+                || is_new(edit.content) && ![CREATE, MAKE, MAKE_SPACE].contains(&&*edit.step)
                 || crate::wiki::edits::step(&edit.step).is_none()
             {
                 continue;

@@ -14,6 +14,7 @@ pub(super) type Contents = BTreeMap<u64, Arc<Content>>;
 pub(super) struct Space {
     pub key: String,
     pub name: String,
+    pub description: String,
     pub home: u64,
     pub created: DateTime<Utc>,
     pub owner: String,
@@ -23,6 +24,10 @@ pub(super) struct Space {
     pub archived: bool,
     /// Its labels with the prefix `team`.
     pub categories: Vec<String>,
+    pub roles: Vec<super::spaces::HasRole>,
+    pub theme: Option<String>,
+    /// The classification of its new pages.
+    pub level: Option<String>,
 }
 
 impl Space {
@@ -152,24 +157,7 @@ pub fn doc(paragraphs: &[&str]) -> Value {
 impl FakeWiki {
     /// Gives its id. It has a home page.
     pub fn space(&self, key: &str, name: &str) -> u64 {
-        let mut state = self.state();
-        let (id, home) = (state.new_id(), state.new_id());
-        let space = Space {
-            key: key.into(),
-            name: name.into(),
-            home,
-            created: state.now,
-            owner: self.account.into(),
-            stars: Vec::new(),
-            watchers: Vec::new(),
-            archived: false,
-            categories: Vec::new(),
-        };
-        state.spaces.insert(id, space);
-        let title = format!("{name} Home");
-        let content = state.content("page", id, None, self.account, &title, doc(&[]));
-        state.contents.insert(home, Arc::new(content));
-        id
+        self.state().add_space(self.account, key, name, false)
     }
 
     pub fn archive(&self, space: u64) {
@@ -661,7 +649,7 @@ impl State {
         self.content_mut(id).status = status;
     }
 
-    fn forget(&mut self, id: u64) {
+    pub(super) fn forget(&mut self, id: u64) {
         self.contents.remove(&id);
         self.comments.retain(|_, it| it.page != id);
         self.files.retain(|_, it| it.page != id);

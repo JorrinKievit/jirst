@@ -34,6 +34,16 @@ pub fn of(client: &Client, kind: Kind, id: u64) -> Result<Level, ApiError> {
     read(&it).ok_or_else(|| ApiError::Unexpected("a level without a name".into()))
 }
 
+/// The level that a space gives new pages, with the same answers as [`of`].
+pub fn default_of(client: &Client, space: u64) -> Result<Level, ApiError> {
+    let it = client.get(&default_path(space), &[])?;
+    read(&it).ok_or_else(|| ApiError::Unexpected("a level without a name".into()))
+}
+
+pub(crate) fn default_path(space: u64) -> String {
+    format!("{V2}/spaces/{space}/classification-level/default")
+}
+
 pub(crate) fn path(kind: Kind, id: u64) -> Result<String, ApiError> {
     let plural = plural(kind).ok_or(ApiError::NotFound)?;
     Ok(format!("{V2}/{plural}/{id}/classification-level"))

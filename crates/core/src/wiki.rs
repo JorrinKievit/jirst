@@ -23,7 +23,7 @@ mod words;
 
 pub use self::{
     calls::{Asked, WikiAsk, tasks::Of, watch::Watched},
-    edits::Undo,
+    edits::{NewSpace, SpaceChange, Undo},
     model::*,
     publish::{BrowserAnswer, BrowserChanges},
     store::{Lock, NewFile, Node, Store, Tree, Unpublished, Unsent},

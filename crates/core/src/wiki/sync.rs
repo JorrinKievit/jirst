@@ -933,7 +933,11 @@ impl WikiSyncer {
     }
 
     /// Takes content out of the copy.
-    pub(super) fn remove(&mut self, gone: Vec<u64>, spaces: HashSet<u64>) -> Result<(), Halt> {
+    pub(in crate::wiki) fn remove(
+        &mut self,
+        gone: Vec<u64>,
+        spaces: HashSet<u64>,
+    ) -> Result<(), Halt> {
         if gone.is_empty() {
             return Ok(());
         }

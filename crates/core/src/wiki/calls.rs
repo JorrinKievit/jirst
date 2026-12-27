@@ -11,6 +11,7 @@ pub mod pages;
 pub mod people;
 pub mod restrictions;
 pub mod search;
+pub mod space_people;
 pub mod spaces;
 pub mod states;
 pub mod tasks;

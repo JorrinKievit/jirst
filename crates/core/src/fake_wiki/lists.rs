@@ -138,7 +138,8 @@ impl State {
                 let all = self.spaces.keys().filter(|id| {
                     let space = &self.spaces[id];
                     let fits = |name, value: &str| {
-                        ask.get(name).is_none() || ask.all(name).any(|it| it == value)
+                        let mut all = ask.all(name);
+                        ask.get(name).is_none() || all.any(|it| it.eq_ignore_ascii_case(value))
                     };
                     let who = ask.get("favorited-by");
                     !self.has_left(**id, ask.who())
@@ -199,7 +200,7 @@ impl State {
         })
     }
 
-    fn space_json(&self, id: u64, ask: &Ask) -> Value {
+    pub(super) fn space_json(&self, id: u64, ask: &Ask) -> Value {
         let it = &self.spaces[&id];
         let mut space = json!({
             "id": id.to_string(), "key": it.key, "name": it.name, "type": "global",
@@ -216,7 +217,8 @@ impl State {
             space["operations"] = super::pages::included(all);
         }
         if ask.get("description-format").is_some() {
-            space["description"] = json!({"plain": {"representation": "plain", "value": ""}});
+            space["description"] =
+                json!({"plain": {"representation": "plain", "value": it.description}});
         }
         if ask.is("include-labels") {
             let all = it.categories.iter();
