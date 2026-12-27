@@ -349,24 +349,40 @@ Tests: one per operator and type in a table; `null_is_not_empty`; `field_is_gone
 
 ### Task 12: Templates without a screen (C13)
 
-**Files:** Create `crates/core/src/wiki/templates.rs`, `crates/core/src/wiki/templates/{storage,built_in}.rs`.
+**Files:** Create `crates/core/src/wiki/templates.rs`, `crates/core/src/wiki/templates/{storage,built_in,tests}.rs`, `recorded.json`.
 
-**Public:** `Template { id, name, about, labels, from: From::{Space, Site, Blueprint}, variables: Vec<Variable { name, kind: Kind::{Line, Lines, Choice(Vec<String>)} }>, storage }`; `read(json)`; `fill(&Template, &answers) -> String`; `title(pattern, now, space)`.
+**Public:** `Template { id, name, about, labels, from: From::{Space(id), Site, Blueprint}, variables: Vec<Variable { name, kind: Kind::{Line, Lines, Choice(Vec<String>)} }>, storage }`; `read(json) -> Option<Listed { templates, unreadable }>`; `keys(&Template)`, `ask_words(keys)`, `heard(keys, adf)`; `fill(&Template, &Filling { answers, words, today, me }) -> Result<String, Unreadable>`; `title(pattern, today, space_name, space_key)`.
+
+**The way to a page:** `keys` of the template, 500 at a time through `ask_words`, that text to `convert/async/atlas_doc_format`, `heard` for the words, which can be kept. Then `fill`, and its text to the same address. A template of someone's own has no keys and goes straight to `fill`.
 
 **Behaviour**
-- Reads `at:declarations` and `at:var` with `quick-xml`. The same name is asked once and filled in everywhere. An answer is escaped before it goes into the storage format. A line break in an answer of several lines becomes `<br/>`.
-- `at:i18n` keys get the text from the answer of Confluence when it gives one, and otherwise the last part of the key as words.
-- Instructions (`at:placeholder`) become ADF placeholders.
-- `title` knows `@currentDate`, `@spaceName` and `@spaceKey`.
+- Reads `at:declarations` and `at:var` with `quick-xml`. The same name is asked once and filled in everywhere, and its first declaration counts. A variable that isn't in the text isn't asked. An answer is escaped before it goes into the storage format, and characters that XML doesn't allow are left out, because one of them spoils the page. A line break in an answer of several lines becomes `<br/>`, and a space inside a setting of a macro or an instruction. Names and options are read with the entities of HTML, because Confluence writes `é` as `&eacute;`.
+- Everything else in the storage format stays as it was, letter for letter.
+- `at:i18n` keys get the text from the answer of Confluence when it gives one, and otherwise the last part of the key that says something, as words. Words with `at:rawxhtml` can have markup, so they are asked first and put in before the conversion. Left to the conversion of the page, `<a href=...>` would be readable on it. Some Dutch words of Confluence are broken: those lose their tags and keep their text.
+- Instructions are `ac:placeholder`, and the conversion makes ADF placeholders of them.
+- What a blueprint fills in itself: today, who makes the page, and an empty place for the list of articles with the same labels, because the template doesn't say which labels. Only a variable with `at:rawxhtml` is one of these, so someone's own variable with that name is asked.
+- Left out of the list: 147 of the 286, the pages with an overview that a blueprint puts above its pages, and "Share a link". Only Confluence can fill those. A name or description that is only a key gets words or stays empty, but only when it comes with Confluence.
+- Some emoji in templates are written as `\uD83D\uDCCB`. They become the emoji. Comments in the storage format go, because the conversion makes a block of them that it can't read.
+- `title` knows `@currentDate`, `@spaceName` and `@spaceKey`. The date is `2026-12-27`, as Confluence writes it.
 
-**Help** (`create-a-template`, `create-a-global-template`): variables, instructions, labels. "No pictures or files in templates" is a rule of Confluence, so a refusal says that.
+**Help** (`create-a-template`, `create-a-global-template`), sentence by sentence: variables of three kinds, one name in several places, instructions and labels are built. The size of a field of several lines is left out, because our fields grow. Making and changing templates, their description and who may do that is C43. "No pictures or files in templates" is a rule of Confluence, and C43 says so when someone tries.
 
 | Test | Asserts |
 |---|---|
-| `recorded_blueprints` | the ten most used of the test site read without leftovers of `at:` |
+| `recorded_blueprints` | eleven well-known ones of the test site come out without leftovers of `at:`. No request tells which are used most |
 | `escaping` | the answer `<b>&"` is that text on the page |
 | `one_name_three_places` | asked once, filled three times |
 | `choice_without_answer` | the first choice, as in Confluence |
+| `plain_in_a_setting` | no tags inside a setting of a macro |
+| `own_variable_with_a_known_name` | it is asked |
+| `words_of_confluence` | known, unknown, with markup and with broken markup |
+| `emoji_and_comments` | also an emoji of several parts, and half of one stays as it is |
+| `one_broken_template` | the others are read, and it is counted, not gone |
+| `recorded_own_template` | accents in names and options, and a name with a dot stays |
+| `every_kind_of_entity` | Greek letters, numbers, and what only looks like an entity |
+| `plain_in_an_instruction` | a space for a line break |
+| `list_without_a_name` | its options don't go to another list |
+| `title_of_a_button` | each word once, also when the name of a space has one in it |
 
 ### Task 13: Keeping the copy right (C14)
 

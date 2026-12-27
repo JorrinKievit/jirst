@@ -4194,6 +4194,7 @@ dependencies = [
  "imagesize",
  "keyring",
  "markdown",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",

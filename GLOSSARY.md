@@ -222,3 +222,6 @@ _Avoid_: Row and column, except for the table layout
 
 **CQL**:
 The query language of Confluence, as JQL is the one of Jira.
+
+**Confluence template**:
+A text to start a page from. It belongs to a Confluence space, to the whole site, or comes with Confluence as part of a **blueprint**. It can have **variables**, which are asked first and filled in, and **instructions**, which only show while you edit. The templates of the editor are something else, see **Template**.

@@ -43,6 +43,7 @@ pub mod summary;
 pub mod sync;
 pub mod templates;
 pub mod timeline;
+pub mod wiki;
 
 #[cfg(test)]
 mod fake_jira;
