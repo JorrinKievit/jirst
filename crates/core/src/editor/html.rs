@@ -10,8 +10,9 @@ use super::{
 };
 use crate::adf::{self, Inline, Marks};
 
-/// Html that is nested deeper goes on at this level.
-const DEEPEST: usize = 100;
+/// Html that is nested deeper goes on at this level. Each level is two in JSON, and `serde_json`
+/// reads at most 128 of those.
+const DEEPEST: usize = 50;
 /// Each can become a block of its own, which takes about a kilobyte of memory.
 const MOST_TAGS: usize = 300_000;
 

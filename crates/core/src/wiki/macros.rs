@@ -1,0 +1,236 @@
+//! Works out the macros of a page from the local copy, the way Confluence would. What Jirst can't
+//! work out goes to Confluence, one macro at a time, see [`Converter`].
+//!
+//! What Confluence really does is measured, and written down in `macros/recorded.json`. The help
+//! pages are wrong about several of these.
+
+mod contents;
+mod convert;
+mod formatting;
+mod lists;
+mod out;
+mod params;
+mod preview;
+mod site;
+
+#[cfg(test)]
+mod tests;
+
+use std::{cell::OnceCell, collections::HashSet};
+
+use serde_json::Value;
+
+use self::site::Site;
+pub use self::{
+    contents::{Bullet, Contents, Flat, Heading, Place},
+    convert::{Converter, Kept, NoResult, kept},
+    lists::{SearchBox, Shows},
+    out::{Cell, Entry, Happened, Label, Listing, Out, Pages, Person, Row, Table, TableRow},
+    params::Params,
+};
+use super::{Content, Store, Text, cql};
+use crate::{adf::Macro, site::SiteUrl, store::StoreError};
+
+/// The macros that Jirst works out, one line per file.
+const FILES: &[File] = &[contents::FILE, lists::FILE, formatting::FILE];
+
+struct File {
+    about: &'static [About],
+    work_out: fn(&Macro, &Params, &Around) -> Result<Out, StoreError>,
+}
+
+/// A macro that Jirst knows.
+#[derive(Clone, Copy, Debug)]
+pub struct About {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub group: Group,
+    pub params: &'static [Param],
+    /// Whether someone can still put a new one in a page. Confluence keeps the others working.
+    pub can_insert: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// To find the way in a page or a space.
+    Navigation,
+    /// Lists of content.
+    Content,
+    Formatting,
+}
+
+/// Something to choose for a macro.
+#[derive(Clone, Copy, Debug)]
+pub struct Param {
+    /// As it is in the page. Empty for the one without a name.
+    pub name: &'static str,
+    /// Names that older pages have for it.
+    pub old: &'static [&'static str],
+    pub label: &'static str,
+    pub kind: ParamKind,
+    /// What Confluence does without it. Empty when that is nothing.
+    pub default: &'static str,
+    pub required: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamKind {
+    Text,
+    /// Several can be given, with commas.
+    Labels,
+    Number {
+        most: Option<u64>,
+    },
+    /// `true` or `false`.
+    Switch,
+    /// Each with the words for it.
+    Choice(&'static [(&'static str, &'static str)]),
+    /// Several of these, with commas.
+    Several(&'static [(&'static str, &'static str)]),
+    /// A title, or `KEY:Title` for one in another space.
+    Page,
+    Space,
+    /// Keys and words such as `@self`, with commas.
+    Spaces,
+    /// Account ids, with commas.
+    People,
+    Cql,
+    /// Such as `3d` or `2h 30m`.
+    Period,
+    Colour,
+    /// A pattern that has to fit the whole text.
+    Pattern,
+}
+
+const fn param(name: &'static str, label: &'static str, kind: ParamKind) -> Param {
+    Param {
+        name,
+        old: &[],
+        label,
+        kind,
+        default: "",
+        required: false,
+    }
+}
+
+impl Param {
+    const fn or(self, default: &'static str) -> Param {
+        Param { default, ..self }
+    }
+
+    const fn old(self, old: &'static [&'static str]) -> Param {
+        Param { old, ..self }
+    }
+
+    const fn required(self) -> Param {
+        Param {
+            required: true,
+            ..self
+        }
+    }
+}
+
+/// Every macro that Jirst works out itself. The others are [`Out::Ask`].
+pub fn known() -> impl Iterator<Item = &'static About> {
+    FILES.iter().flat_map(|file| file.about)
+}
+
+/// Where a macro is, and who looks at it. All macros of a page can share one, because it reads the
+/// list of content only once.
+pub struct Around<'a> {
+    pub page: u64,
+    /// The text that is on the screen, when that isn't the one of the copy, such as a draft.
+    pub doc: Option<&'a Value>,
+    pub store: &'a Store,
+    /// Also who looks. The space in it doesn't count: that is the one of the page.
+    pub now: &'a cql::Now,
+    pub site: &'a SiteUrl,
+    all: OnceCell<Site>,
+    here: OnceCell<Option<Content>>,
+    text: OnceCell<Option<Text>>,
+    texts: OnceCell<HashSet<u64>>,
+}
+
+impl<'a> Around<'a> {
+    pub fn new(
+        page: u64,
+        doc: Option<&'a Value>,
+        store: &'a Store,
+        now: &'a cql::Now,
+        site: &'a SiteUrl,
+    ) -> Around<'a> {
+        Around {
+            page,
+            doc,
+            store,
+            now,
+            site,
+            all: OnceCell::new(),
+            here: OnceCell::new(),
+            text: OnceCell::new(),
+            texts: OnceCell::new(),
+        }
+    }
+
+    fn all(&self) -> Result<&Site, StoreError> {
+        once(&self.all, || Site::read(self.store))
+    }
+
+    /// What has its text in the copy. Only a filter needs it.
+    fn texts(&self) -> Result<&HashSet<u64>, StoreError> {
+        once(&self.texts, || self.store.with_texts())
+    }
+
+    /// The page itself. `None` when it isn't in the copy.
+    fn here(&self) -> Result<Option<&Content>, StoreError> {
+        Ok(once(&self.here, || self.store.content(self.page))?.as_ref())
+    }
+
+    /// `None` when Jirst doesn't have it yet.
+    fn doc(&self) -> Result<Option<&Value>, StoreError> {
+        if self.doc.is_some() {
+            return Ok(self.doc);
+        }
+        let text = once(&self.text, || self.store.text(self.page))?;
+        Ok(text.as_ref().map(|text| &text.doc))
+    }
+
+    fn cql(&self) -> Result<cql::Now, StoreError> {
+        Ok(cql::Now {
+            at: self.now.at,
+            zone: self.now.zone,
+            me: self.now.me.clone(),
+            week_start: self.now.week_start,
+            space: self.here()?.map(|it| it.space),
+        })
+    }
+}
+
+fn once<T>(
+    cell: &OnceCell<T>,
+    read: impl FnOnce() -> Result<T, StoreError>,
+) -> Result<&T, StoreError> {
+    if let Some(it) = cell.get() {
+        return Ok(it);
+    }
+    let it = read()?;
+    Ok(cell.get_or_init(|| it))
+}
+
+/// What Confluence would show for a macro. It reads the local copy, so call it outside the thread
+/// of the screen.
+pub fn work_out(it: &Macro, around: &Around) -> Result<Out, StoreError> {
+    // An app can have a macro with the same name.
+    if it.app != CORE {
+        return Ok(Out::Ask);
+    }
+    for file in FILES {
+        if let Some(about) = file.about.iter().find(|about| about.key == it.key) {
+            return (file.work_out)(it, &Params::new(it, about), around);
+        }
+    }
+    Ok(Out::Ask)
+}
+
+/// The app that Confluence's own macros are from.
+const CORE: &str = "com.atlassian.confluence.macro.core";

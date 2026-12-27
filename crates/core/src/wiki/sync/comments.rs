@@ -9,13 +9,12 @@ use crate::wiki::{
     calls::{comments, id_in},
 };
 
-const COMMENTS_DONE: &str = "sync.comments_done";
 /// From here on it takes fewer requests to read the whole lists again, with their texts.
 const MANY: usize = 20;
 
 impl WikiSyncer {
     pub(super) fn has_all_comments(&self) -> Result<bool, Halt> {
-        Ok(self.store.setting(COMMENTS_DONE)?.is_some())
+        Ok(self.store.comments_complete()?)
     }
 
     pub(super) fn compare_comments(&mut self) -> Result<(), Halt> {
@@ -59,7 +58,7 @@ impl WikiSyncer {
         let gone = agreed(&mut self.comments_doubt, gone.collect(), known.len());
         self.store.remove_comments(&gone)?;
         pages.extend(gone.iter().filter_map(|it| Some(known.get(it)?.page)));
-        self.store.set_setting(COMMENTS_DONE, "yes")?;
+        self.store.set_comments_complete()?;
         self.tell_changed(pages);
         Ok(())
     }

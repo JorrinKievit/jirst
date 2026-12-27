@@ -151,6 +151,24 @@ Measured on 2026-12-27 (block C08) with some 400 queries. `crates/core/src/wiki/
 - `_links.webui` starts at `/spaces/..`: put the site and `/wiki` before it. `wiki::links` reads and makes addresses.
 - **Addresses** (C53, 2026-12-27): `/display/KEY/Title`, `/display/KEY/2026/12/27/Title` and `viewpage.action?spaceKey=&title=` find a page by its title, whatever the capitals, and redirect. A blog post needs its day, and 404 without. `viewpage.action?pageId=` redirects to pages and blog posts, keeps the rest of the query, and gives 403 for a folder or smart link. `/wiki/x/{code}` redirects to `tinyurl.action`, and that to the content. The code is the id: eight bytes in base64, lowest first, without the `A`s at the end, which was right for 100 of 100 pages.
 
+## What macros really do
+
+Measured by C19 on 2026-12-27 in the space C19 of the test site, by converting a macro to `export_view`. All 128 answers are in `crates/core/src/wiki/macros/recorded.json`, and `scripts/record-macros.py` makes that file again. The help pages are wrong about several of these.
+
+- **Never convert two macros with the same key at once.** 7 of 24 then came back with the choices of another one. One after the other was always right, and so were different macros next to each other. Two of the same in one body come out right. One inside another macro next to a loose one was right 5 times out of 5, which is too few to count on.
+- A dead login gives 403 on the `POST` and 401 on the `GET`. A page that doesn't exist gives 404. The context, such as the headings for a `toc`, comes from the page as it was saved, not from the text that you send.
+- **Sorting:** `sort` in `children`, `contentbylabel` and `blog-posts` goes up, and `reverse=true` down, dates too. `blog-posts` without `sort` has the newest first and ignores `reverse`. `content-report-table` goes down unless `reverse` is `false`.
+- **`children`:** `depth` wins over `all`, and `depth=0` is every level. `first` counts only the first level. `excerptType=simple` shows the first paragraph of the excerpt. On a blog post it's an error.
+- **`contentbylabel`:** `cql` wins over the old `labels`, `spaces`, `type`, `author` and `operator`. It shows 15 from the whole site. Without `sort` the best match comes first.
+- `content-report-table` splits labels at commas only, and `+` and `-` are part of the label. `navmap` takes one label.
+- **`blog-posts`:** 15 of the own space, whole texts. A `time` without a unit is minutes. A wrong space key shows every space.
+- `recently-updated` has pages, comments, files, folders and the space itself, 15 of them. With `labels` it also shows files that have the label (tried once by hand, not in the recording). `content-by-user` is the same list for one person. `recently-updated-dashboard` can't be converted.
+- **`index`** leaves out titles that start with an accent or a sign.
+- **`toc`** has the headings in panels, expands and other macros too, but not those in a `toc-zone`. `include` and `exclude` have to match a whole heading. A wrong pattern is an error, and so is `outline` when the first heading is deeper than a later one. A skipped level gets an empty one in between, so `1.1.1`.
+- `status` without a title shows the name of its colour, and capitals unless `mixedCase` is on. `loremipsum` gives at most 30 paragraphs, and 3 for `0` or no number.
+- In ADF a page is `Title` or `KEY:Title`, a blog post `/2026/12/27/Title`, a person an account id, and spaces are `C19,C01`.
+- After saving, `info`, `section`, `code`, `status`, `panel`, `noformat` and `expand` are ordinary blocks, not macros.
+
 ## No API
 
 Editing together and who is there, scheduled publishing, access links, approvals, Confluence's list of notifications, following people, calendars, Company Hub, Questions, Rovo, page to live doc or blog post, shortcuts of a space.

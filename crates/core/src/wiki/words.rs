@@ -76,12 +76,41 @@ impl Store {
         // letters, digits and spaces.
         let quoted: Vec<String> = all.iter().map(|it| format!("\"{}\"", it.text)).collect();
         let query = format!("({}{start})", quoted.join(" "));
+        self.fits(&query)
+    }
+
+    /// Everything with at least one of these words and phrases, best first. The last word can be
+    /// the start of one, as in the search of Confluence.
+    pub(crate) fn any_word(&self, typed: &str) -> Result<Vec<Fit>, StoreError> {
+        let (_, all) = terms(typed);
+        let Some(last) = all.last() else {
+            return Ok(Vec::new());
+        };
+        let start = (!last.is_phrase).then(|| format!("\"{}\" *", last.text));
+        let quoted = all.iter().map(|it| format!("\"{}\"", it.text));
+        let query: Vec<String> = quoted.chain(start).collect();
+        self.fits(&format!("({})", query.join(" OR ")))
+    }
+
+    /// The ids of everything with a word that starts with these letters and digits.
+    pub(crate) fn starting(&self, letters: &str) -> Result<Vec<u64>, StoreError> {
+        let mut found = self
+            .db
+            .prepare_cached("SELECT rowid FROM words WHERE words MATCH ?1")?;
+        let ids = found.query_map([format!("\"{letters}\" *")], |row| {
+            Ok(row.get::<_, i64>(0)? as u64)
+        })?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What a query of the index finds, best first.
+    fn fits(&self, query: &str) -> Result<Vec<Fit>, StoreError> {
         let sql = "SELECT rowid FROM words WHERE words MATCH ?1 ORDER BY rowid DESC";
         let ids = |query: &str| -> rusqlite::Result<Vec<i64>> {
             let mut found = self.db.prepare_cached(sql)?;
             found.query_map([query], |row| row.get(0))?.collect()
         };
-        let all = ids(&query)?;
+        let all = ids(query)?;
         if all.len() > RANKED {
             let fit = |id, rank| Fit {
                 id: id as u64,

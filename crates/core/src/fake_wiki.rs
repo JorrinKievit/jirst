@@ -6,6 +6,7 @@
 
 mod around;
 mod comments;
+mod convert;
 mod files;
 mod lists;
 mod pages;
@@ -136,6 +137,9 @@ struct State {
     files: BTreeMap<u64, files::File>,
     tasks: BTreeMap<u64, around::Task>,
     long_tasks: HashMap<String, Value>,
+    jobs: HashMap<String, convert::Job>,
+    converts: HashMap<String, String>,
+    on_convert: Option<convert::Look>,
     /// By account, what it can't do, such as `update` or `create comment`.
     forbidden: Vec<(String, String)>,
     signed_out: Vec<String>,
@@ -206,6 +210,9 @@ impl FakeWiki {
             files: BTreeMap::new(),
             tasks: BTreeMap::new(),
             long_tasks: HashMap::new(),
+            jobs: HashMap::new(),
+            converts: HashMap::new(),
+            on_convert: None,
             forbidden: Vec::new(),
             signed_out: Vec::new(),
             left: Vec::new(),
@@ -738,6 +745,10 @@ impl State {
                     "Client must be authenticated to access this resource.".into(),
                 ),
             };
+        }
+        // This one has its own words for nobody.
+        if let Some(answer) = self.convert(ask) {
+            return answer;
         }
         if ask.who.is_none() {
             return match ask.is_new() {

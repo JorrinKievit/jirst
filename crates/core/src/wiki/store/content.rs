@@ -147,6 +147,73 @@ impl Store {
         Ok(all)
     }
 
+    /// All content that isn't a draft, archived or in the trash, in no order. Without who may do
+    /// what with it, because reading that for everything takes too long.
+    pub(crate) fn current(&self) -> Result<Vec<Content>, StoreError> {
+        #[derive(Deserialize)]
+        struct Part {
+            made_by: Option<String>,
+            owner: Option<String>,
+            changed_by: Option<String>,
+            extras: Option<Extras>,
+        }
+        let sql =
+            "SELECT id, kind, space, parent, position, title, version, version_at, live, made,
+                       data FROM content WHERE status = 'current'";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([])?;
+        let (mut all, mut data) = (Vec::new(), Vec::new());
+        while let Some(row) = rows.next()? {
+            data.push(row.get::<_, String>(10)?);
+            all.push(Content {
+                id: row.get::<_, i64>(0)? as u64,
+                kind: read_kind(row.get_ref(1)?)?,
+                space: row.get::<_, i64>(2)? as u64,
+                parent: row.get::<_, Option<i64>>(3)?.map(|id| id as u64),
+                position: row.get(4)?,
+                title: row.get(5)?,
+                status: Life::Current,
+                version: read_version(row.get(6)?, row.get(7)?)?,
+                live: row.get(8)?,
+                made: row.get::<_, Option<i64>>(9)?.map(from_time).transpose()?,
+                made_by: None,
+                owner: None,
+                changed_by: None,
+                extras: None,
+                limits: None,
+                contributed: None,
+                operations: None,
+            });
+        }
+        // This takes eight times as long as the reading.
+        let fill = |(all, data): (&mut [Content], &[String])| {
+            for (it, data) in all.iter_mut().zip(data) {
+                let part: Part = from_json(data)?;
+                it.made_by = part.made_by;
+                it.owner = part.owner;
+                it.changed_by = part.changed_by;
+                it.extras = part.extras;
+            }
+            Ok(())
+        };
+        let size = all.len().div_ceil(4).max(1000);
+        std::thread::scope(|scope| {
+            let parts = all.chunks_mut(size).zip(data.chunks(size));
+            let threads: Vec<_> = parts.map(|part| scope.spawn(move || fill(part))).collect();
+            // A thread that stopped didn't read its rows.
+            let mut done = threads.into_iter().map(|it| it.join());
+            done.try_for_each(|it| it.unwrap_or(Err(StoreError::Damaged)))
+        })?;
+        Ok(all)
+    }
+
+    /// The ids of everything that has its text in the copy.
+    pub(crate) fn with_texts(&self) -> Result<HashSet<u64>, StoreError> {
+        let mut query = self.db.prepare_cached("SELECT content FROM text")?;
+        let ids = query.query_map([], |row| Ok(row.get::<_, i64>(0)? as u64))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Everything in a space except blog posts and the trash, in one read.
     pub fn tree(&self, space: u64) -> Result<Tree, StoreError> {
         let sql = "SELECT id, kind, parent, title, status, version, version_at, live, made,

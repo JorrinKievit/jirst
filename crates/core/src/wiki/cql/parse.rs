@@ -28,6 +28,35 @@ pub struct Cql {
     pub(super) order: Vec<Order>,
 }
 
+impl Cql {
+    /// The labels that it looks for, to say what a list is about.
+    pub(in crate::wiki) fn labels(&self) -> Vec<&str> {
+        fn add<'a>(clause: &'a Clause, out: &mut Vec<&'a str>) {
+            match clause {
+                Clause::And(parts) | Clause::Or(parts) => {
+                    parts.iter().for_each(|part| add(part, out));
+                }
+                Clause::Term { field, op, value }
+                    if field.eq_ignore_ascii_case("label") && matches!(op, Op::Equal | Op::In) =>
+                {
+                    let values = match value {
+                        Value::List(all) => &all[..],
+                        one => std::slice::from_ref(one),
+                    };
+                    out.extend(values.iter().filter_map(|value| match value {
+                        Value::Word(text) | Value::Quoted(text) => Some(&**text),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        add(&self.clause, &mut out);
+        out
+    }
+}
+
 /// What can come next at the end of a query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Place {

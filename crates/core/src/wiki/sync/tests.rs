@@ -1345,7 +1345,7 @@ fn twenty_thousand_pages() {
 fn damaged_file() {
     use std::io::{Seek, SeekFrom, Write};
     const PAGE: u64 = 4096;
-    for (what, wanted) in [("texts", &[false][..]), ("content", &[false, true])] {
+    for (what, wanted) in [("rows", &[false][..]), ("pages", &[false, true])] {
         let mut it = setup();
         let pages: Vec<u64> = (0..50)
             .map(|n| it.wiki.page(it.space, &format!("Page {n}"), doc(&["x"])))
@@ -1355,20 +1355,20 @@ fn damaged_file() {
         let db = &it.store().db;
         db.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
             .unwrap();
-        let size = std::fs::metadata(&path).unwrap().len();
-        let (from, length) = match what {
-            "texts" => (size / 4, size / 2),
-            _ => {
-                let copy = Store::open(&path, &it.key).unwrap();
-                let sql = "SELECT rootpage FROM sqlite_schema WHERE name = 'content'";
-                let root: i64 = copy.db.query_row(sql, [], |row| row.get(0)).unwrap();
-                ((root as u64 - 1) * PAGE, PAGE)
-            }
-        };
-        let mut file = std::fs::File::options().write(true).open(&path).unwrap();
-        file.seek(SeekFrom::Start(from)).unwrap();
-        file.write_all(&vec![7; length as usize]).unwrap();
-        drop(file);
+        let copy = Store::open(&path, &it.key).unwrap();
+        if what == "rows" {
+            // Jirst can't read these, but it can empty the table.
+            let sql = "UPDATE content SET kind = 'nonsense'";
+            copy.db.execute(sql, []).unwrap();
+        } else {
+            let sql = "SELECT rootpage FROM sqlite_schema WHERE name = 'content'";
+            let root: i64 = copy.db.query_row(sql, [], |row| row.get(0)).unwrap();
+            let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.seek(SeekFrom::Start((root as u64 - 1) * PAGE))
+                .unwrap();
+            file.write_all(&[7; PAGE as usize]).unwrap();
+        }
+        drop(copy);
 
         let (sync, events) = start(&it, &path);
         let mut lost = Vec::new();

@@ -1,5 +1,7 @@
 //! Which files the pages have. Their bytes are in [`Files`](crate::files::Files).
 
+use std::collections::HashSet;
+
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, content::is_here, from_time, layout::Feature, time, to_json};
@@ -10,13 +12,19 @@ use crate::{
 };
 
 pub(super) const FEATURE: Feature = Feature {
-    steps: &[(
-        "files",
-        "CREATE TABLE file (id TEXT PRIMARY KEY, page INTEGER NOT NULL, name TEXT NOT NULL,
+    steps: &[
+        (
+            "files",
+            "CREATE TABLE file (id TEXT PRIMARY KEY, page INTEGER NOT NULL, name TEXT NOT NULL,
             kind TEXT NOT NULL, media TEXT NOT NULL, version INTEGER NOT NULL,
             version_at INTEGER NOT NULL);
         CREATE INDEX file_page ON file (page);",
-    )],
+        ),
+        (
+            "files by time",
+            "CREATE INDEX file_time ON file (version_at, id, page);",
+        ),
+    ],
     forget: &["DELETE FROM file WHERE page IN (SELECT value FROM json_each(?1))"],
     forget_spaces: &[],
     mine: &[],
@@ -58,6 +66,26 @@ impl Store {
             }
         }
         Ok(found)
+    }
+
+    /// The last changed files of current content in these spaces, newest first.
+    pub(crate) fn last_files(
+        &self,
+        spaces: &HashSet<u64>,
+        most: usize,
+    ) -> Result<Vec<FileOf>, StoreError> {
+        let sql = "SELECT file.id, page, name, file.kind, media, file.version, file.version_at
+                   FROM file CROSS JOIN content ON content.id = file.page
+                   WHERE content.status = 'current'
+                       AND content.space IN (SELECT value FROM json_each(?1))
+                   ORDER BY file.version_at DESC, file.id DESC LIMIT ?2";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query(params![to_json(spaces)?, most as i64])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            all.push(read(row)?);
+        }
+        Ok(all)
     }
 
     /// Adds or changes files. Leaves out the same ones as [`Store::put_comments`].

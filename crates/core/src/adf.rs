@@ -5,7 +5,7 @@ pub(crate) mod markdown;
 mod same;
 pub(crate) mod synced;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use chrono::{DateTime, NaiveDate};
 use serde_json::{Map, Value, json};
@@ -792,9 +792,17 @@ pub struct Anchor {
 
 /// The headings and anchors in a document, in order. Also those in columns, macros and so on.
 pub fn anchors(document: &Value) -> Vec<Anchor> {
+    anchors_with(document, &mut |_, _| {})
+}
+
+/// The same, and tells of every part of the document which of the anchors are in it.
+pub(crate) fn anchors_with<'a>(
+    document: &'a Value,
+    inside: &mut impl FnMut(&'a Value, Range<usize>),
+) -> Vec<Anchor> {
     let mut all = Vec::new();
     for (block, node) in content(document).iter().enumerate() {
-        add_anchors(node, block, &mut all);
+        add_anchors(node, block, &mut all, inside);
     }
     // A name that was there before gets a number, as in Confluence.
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -808,7 +816,13 @@ pub fn anchors(document: &Value) -> Vec<Anchor> {
     all
 }
 
-fn add_anchors(node: &Value, block: usize, out: &mut Vec<Anchor>) {
+fn add_anchors<'a>(
+    node: &'a Value,
+    block: usize,
+    out: &mut Vec<Anchor>,
+    inside: &mut impl FnMut(&'a Value, Range<usize>),
+) {
+    let start = out.len();
     match kind(node) {
         "heading" => {
             let words = plain(node);
@@ -833,8 +847,9 @@ fn add_anchors(node: &Value, block: usize, out: &mut Vec<Anchor>) {
         _ => {}
     }
     for child in content(node) {
-        add_anchors(child, block, out);
+        add_anchors(child, block, out, inside);
     }
+    inside(node, start..out.len());
 }
 
 /// Whether a link may be opened: web pages and mail only.

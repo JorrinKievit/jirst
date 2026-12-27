@@ -5,6 +5,7 @@ pub mod cql;
 pub mod databases;
 pub mod import;
 pub mod links;
+pub mod macros;
 pub mod model;
 pub mod store;
 pub mod sync;

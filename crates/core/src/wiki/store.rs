@@ -6,6 +6,7 @@ mod content;
 mod drafts;
 mod files;
 mod layout;
+mod macros;
 mod people;
 mod progress;
 mod settings;
@@ -22,7 +23,7 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::{Serialize, de::DeserializeOwned};
 
-pub(crate) use self::{content::read_doc, progress::Known};
+pub(crate) use self::{content::read_doc, macros::MacroResult, progress::Known};
 pub use self::{
     content::{Lock, Node, Tree},
     drafts::{Unpublished, Unsent},

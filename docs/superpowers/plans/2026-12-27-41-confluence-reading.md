@@ -105,9 +105,16 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 ### Task 4: Working out macros (C19)
 
-**Files:** Create `crates/core/src/wiki/macros.rs`, `crates/core/src/wiki/macros/{contents,lists,formatting,params,convert}.rs`.
+**Files:** Create `crates/core/src/wiki/macros.rs`, `crates/core/src/wiki/macros/{contents,lists,formatting,params,site,preview,out,convert}.rs`, `crates/core/src/wiki/store/macros.rs`, `scripts/record-macros.py`.
 
-**Public:** `work_out(&Macro, &Around { page, store, now, me }) -> Out::{Pages(…), Doc(Vec<Block>), People(…), Labels(…), Table(…), Contents(…), Search(…), Own { name, value, plain: Vec<Block> }, Ask}`, where `Own` is for a macro that brings its own view, so nobody has to extend this list. **`plain` is the same result as ordinary blocks,** such as a table for a chart or a Jira list, and every `Out` can give it (`Out::plain()`). Export, copying and the screen reader use that. The macros are a list with one line per file; `known() -> &'static [About { key, name, group, params: &[Param { name, kind, default }], can_insert }]`, which C36 uses for its forms; `convert(macro, page) -> Ask` for the rest.
+**Public** in `wiki::macros`:
+
+- `work_out(&Macro, &Around) -> Out`, with `Out::{Pages(…), Doc(Vec<Block>), People(…), Labels(…), Table(…), Contents(…), Search(…), Own { name, value, plain }, Problem(text), Ask}`. `Own` is for a macro that brings its own view, so nobody has to extend this list. `Problem` is a sentence for the person, such as that a page isn't there.
+- `Around::new(page, doc, store, now, site)`: one for all macros of a page, because it reads the list of content once. `doc` is the text on the screen when that isn't the one in the copy.
+- **`Out::plain()` is the same result as ordinary blocks.** Export, copying and the screen reader use that. `Out::spoken()` is a line for a screen reader, such as "Content with the label vat, 12 items".
+- `known()` gives every `About { key, name, group, params, can_insert }`, with a `Param { name, old, label, kind, default, required }` for each choice. C36 uses it for its forms. The macros are a list with one line per file.
+- `Converter::new(ask).convert(macro, page, doc, store, now) -> Kept` for `Out::Ask`, and `kept(…)` for what is there already. **Share one `Converter` for the whole app:** it keeps two of the same macro apart.
+- `Pages` and `Table` have `gaps`, a sentence about what can be missing, and `empty`, the words for nothing. Previews never have macros in them, so a page can't show itself without end.
 
 **Behaviour**, per macro with every parameter that its help page names:
 
@@ -123,7 +130,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - `global-reports`, `network`, `create-space-button`, `align`, `center`, `bgcolor`, `highlight` and the others of the removal list go through `Ask`.
 - Names of spaces such as `@self`, `@all`, `@favorite`, and labels with `+` and `-`. A page by title, by `KEY:Title`, a blog post by date, and `ri:page` in the parameters as Confluence stores it.
 - The names of parameters come from pages on the test site that this block makes with each macro. The help doesn't have them all.
-- `Ask`: the macro alone goes through Confluence's conversion with the id of its page, and the HTML through `editor::from_html`. Kept with the version of the page, for an hour, and thrown away as soon as any content leaves the copy, because it can have the title of a page that this person lost. Offline: what was kept, with its time. At most four at once.
+- `Ask`: the macro alone goes through Confluence's conversion with the id of its page, and the HTML through `editor::from_html`. Kept with the version of the page, for an hour, and thrown away as soon as any content leaves the copy, because it can have the title of a page that this person lost. Offline: what was kept, with its time. At most four at once, and never two of the same macro, because Confluence mixes up their choices.
 - `convert` never sends anything but the macro itself, and only to the site.
 - A text for a screen reader: "Pages with the label vat, 12 items".
 
@@ -136,6 +143,22 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | `plain_of_every_macro` | each known macro gives blocks that aren't empty |
 | `labels_with_signs` | `+a -b c` |
 | `speed` | a page with 20 macros over 20,000 pages in 100 ms |
+
+**As built:** Jirst does what Confluence does, also where the help says something else ([what macros really do](../../../.agents/skills/atlassian-api/confluence.md)). These differ on purpose:
+
+| Macro | Jirst |
+|---|---|
+| `index` | also has titles that start with an accent, below their letter, and with a sign, at the end |
+| `blog-posts` | shows nothing for a space that doesn't exist, where Confluence shows every space |
+| `toc` | a skipped level is `1.1`, without an empty level in between, and `outline` always works |
+| `contentbylabel` without `sort` | the last changed first. Nobody can say what Confluence finds the best match |
+| `favpages` | the last changed first. Nobody tells when someone starred something |
+| `recently-updated` | without the space itself and its logo, which aren't in the copy |
+| lists with files | the copy doesn't have the labels of files, nor who added them. `gaps` says so |
+
+Left out, because the text of the page has another way to show it: line numbers, first line and theme of `code`, border and title colours of `panel`, border of `section`, `subtle` of `status`, `class` of `toc`. The width of a list is in its parameters. A result of Confluence has no pictures. A list shows a part of the text for its first 500 items, and as blocks it is at most 30 levels deep. No macro of this block names a blog post by its date, or has `ri:page`: C50 reads those for `include` and `excerpt-include`. After an error or a minute without an answer Jirst can ask for a macro that Confluence is still working on, and what that does to their choices isn't measured. To Confluence go: `search` with operators, for a contributor, or in comments, files, profiles and spaces, a filter that the copy can't answer, labels that aren't known yet, and a pattern that Rust can't read.
+
+**Open:** `speed` on a quiet computer. With 25 other jobs on 16 cores it took 147 to 280 ms, of which 70 to 130 for reading the list of content, which the macros of a page share. It runs in the background. `scripts/cargo.sh test --release -p jirst-core --lib -- macros::tests::speed --ignored --nocapture` measures it again.
 
 ### Task 5: Macros on screen (C20)
 
@@ -252,6 +275,7 @@ Tests: `links_to_this_page` (by id, by address, by include), `related_without_la
 - An excerpt, an include and a report show where they come from, and update when that page changes.
 - Labels as a list or by size. **With C18:** a click opens the content with that label. **With C54:** people show their card.
 - The names of parameters come from pages that this block makes on the test site.
+- `include` and `excerpt-include` can name a blog post by its date, as `/2026/12/27/Title`, and a page with `ri:page`. `params::page()` of C19 reads neither, so add both here.
 - `contributors` over a tree, or with those who comment, label or watch, goes through `Ask`: the copy only has the last change of each page.
 
 **Help:** the pages `insert-the-…-macro` of these macros, and `create-a-custom-report`.
@@ -259,6 +283,7 @@ Tests: `links_to_this_page` (by id, by address, by include), `related_without_la
 | Test | Asserts |
 |---|---|
 | `includes_itself` | A includes B includes A: a message, no hang |
+| `names_of_a_page` | a title, `KEY:Title`, a blog post by its date, and `ri:page` |
 | `excerpt_by_name` | several excerpts, one name, one hidden |
 | `report` | 200 pages, "columns to show" with a comma in a name, a number column sorted as numbers |
 | `not_allowed` | an include of a page that isn't there or can't be seen looks the same |

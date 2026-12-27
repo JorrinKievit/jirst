@@ -41,6 +41,8 @@ const LISTS_DONE: &str = "sync.lists_done";
 const TEXTS_DONE: &str = "sync.texts_done";
 /// Labels, stars and the like were read for everything once.
 const EXTRAS_DONE: &str = "sync.extras_done";
+const COMMENTS_DONE: &str = "sync.comments_done";
+const FILES_DONE: &str = "sync.files_done";
 /// The texts that sync gets without anyone asking: those of the pages that changed last.
 const TEXTS: usize = 20_000;
 
@@ -78,6 +80,16 @@ impl Store {
         Ok(self.setting(EXTRAS_DONE)?.is_some())
     }
 
+    /// Whether every comment is here.
+    pub fn comments_complete(&self) -> Result<bool, StoreError> {
+        Ok(self.setting(COMMENTS_DONE)?.is_some())
+    }
+
+    /// Whether the list of files of every page is here.
+    pub fn files_complete(&self) -> Result<bool, StoreError> {
+        Ok(self.setting(FILES_DONE)?.is_some())
+    }
+
     pub(crate) fn set_copied(&mut self) -> Result<(), StoreError> {
         self.set_setting(LISTS_DONE, "yes")
     }
@@ -88,6 +100,14 @@ impl Store {
 
     pub(crate) fn set_extras_complete(&mut self) -> Result<(), StoreError> {
         self.set_setting(EXTRAS_DONE, "yes")
+    }
+
+    pub(crate) fn set_comments_complete(&mut self) -> Result<(), StoreError> {
+        self.set_setting(COMMENTS_DONE, "yes")
+    }
+
+    pub(crate) fn set_files_complete(&mut self) -> Result<(), StoreError> {
+        self.set_setting(FILES_DONE, "yes")
     }
 
     pub(crate) fn drop_setting(&mut self, name: &str) -> Result<(), StoreError> {

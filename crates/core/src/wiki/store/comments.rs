@@ -1,5 +1,8 @@
 //! Comments that Confluence has. One that someone is still writing is in `drafts.rs`.
 
+use std::collections::HashSet;
+
+use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, content::is_here, from_json, from_time, layout::Feature, time, to_json};
@@ -9,17 +12,30 @@ use crate::{
 };
 
 pub(super) const FEATURE: Feature = Feature {
-    steps: &[(
-        "comments",
-        "CREATE TABLE comment (id INTEGER PRIMARY KEY, page INTEGER NOT NULL, parent INTEGER,
+    steps: &[
+        (
+            "comments",
+            "CREATE TABLE comment (id INTEGER PRIMARY KEY, page INTEGER NOT NULL, parent INTEGER,
             person TEXT, at INTEGER NOT NULL, version INTEGER NOT NULL,
             version_at INTEGER NOT NULL, doc TEXT NOT NULL, likes INTEGER, about TEXT);
         CREATE INDEX comment_page ON comment (page);",
-    )],
+        ),
+        (
+            "comments by time",
+            "CREATE INDEX comment_time ON comment (version_at, id, page, person);",
+        ),
+    ],
     forget: &["DELETE FROM comment WHERE page IN (SELECT value FROM json_each(?1))"],
     forget_spaces: &[],
     mine: &[],
 };
+
+/// That someone commented, for a list of what happened.
+pub(crate) struct LastComment {
+    pub page: u64,
+    pub by: Option<String>,
+    pub at: DateTime<Utc>,
+}
 
 impl Store {
     /// Those below a page and those in its text, with their replies, oldest first.
@@ -78,6 +94,35 @@ impl Store {
             }
         }
         Ok(change.commit().map(|()| marked)?)
+    }
+
+    /// The last changed comments on current content in these spaces, newest first. `by` leaves out
+    /// what others wrote.
+    pub(crate) fn last_comments(
+        &self,
+        spaces: &HashSet<u64>,
+        by: Option<&[String]>,
+        most: usize,
+    ) -> Result<Vec<LastComment>, StoreError> {
+        // `CROSS` keeps it from reading all content first.
+        let sql = "SELECT comment.page, comment.person, comment.version_at FROM comment
+                   CROSS JOIN content ON content.id = comment.page
+                   WHERE content.status = 'current'
+                       AND content.space IN (SELECT value FROM json_each(?1))
+                       AND (?2 IS NULL OR comment.person IN (SELECT value FROM json_each(?2)))
+                   ORDER BY comment.version_at DESC, comment.id DESC LIMIT ?3";
+        let by = by.map(|by| to_json(&by)).transpose()?;
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query(params![to_json(spaces)?, by, most as i64])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            all.push(LastComment {
+                page: row.get::<_, i64>(0)? as u64,
+                by: row.get(1)?,
+                at: from_time(row.get(2)?)?,
+            });
+        }
+        Ok(all)
     }
 
     pub fn remove_comments(&mut self, ids: &[u64]) -> Result<(), StoreError> {

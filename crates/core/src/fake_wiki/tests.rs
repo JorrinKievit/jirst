@@ -60,7 +60,9 @@ fn replay(recording: &str) {
             None => ask.body = body,
         }
         let mut answer = wiki.state().act(&ask);
-        let is_there = |it: &Value| it["finished"] == true || it["results"][0].is_object();
+        let is_there = |it: &Value| {
+            it["finished"] == true || it["results"][0].is_object() || it["status"] == "COMPLETED"
+        };
         if step.get("wait").is_some() && !is_there(&answer.1) {
             wiki.wait(Duration::from_secs(30));
             answer = wiki.state().act(&ask);
@@ -187,8 +189,8 @@ macro_rules! recorded {
 
 // 409, 200 without a new version, 400 for a title: `versions`. An unknown node, what gets dropped,
 // tables: `saving`. A label and a move leave the order alone, a dead login: `lists`. Resolving
-// leaves the place, and the marks of new comments: `comments`.
-recorded!(versions saving edges parents trash drafts blogs comments files tree copies around lists sync);
+// leaves the place, and the marks of new comments: `comments`. Macros worked out: `convert`.
+recorded!(versions saving edges parents trash drafts blogs comments files tree copies around lists sync convert);
 
 /// Someone's own site with a page. Gives both ids.
 fn site() -> (FakeWiki, u64, u64) {

@@ -117,7 +117,7 @@ def main(file):
             time.sleep(step.get("pause", 0))
             until = time.time() + step.get("wait", 0)
             step["status"], answer = call(step, names)
-            while time.time() < until and not (answer.get("results") or answer.get("finished")):
+            while time.time() < until and not (answer.get("results") or answer.get("finished") or answer.get("status") == "COMPLETED"):
                 time.sleep(1)
                 step["status"], answer = call(step, names)
             print(step["status"], step["send"])

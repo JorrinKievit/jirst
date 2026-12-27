@@ -18,7 +18,6 @@ use crate::wiki::{
     store::Known,
 };
 
-const FILES_DONE: &str = "sync.files_done";
 /// How many times in a row it asks for something in the tree that search says is different.
 const CLOSER: usize = 50;
 
@@ -250,7 +249,7 @@ impl WikiSyncer {
     }
 
     pub(super) fn has_all_files(&self) -> Result<bool, Halt> {
-        Ok(self.store.setting(FILES_DONE)?.is_some())
+        Ok(self.store.files_complete()?)
     }
 
     /// The names of all files. A list only shows a file that is new, not one that is gone.
@@ -284,7 +283,7 @@ impl WikiSyncer {
         let gone = agreed(&mut self.files_doubt, gone.collect(), known.len());
         self.store.remove_files(&gone)?;
         pages.extend(gone.iter().filter_map(|it| Some(known.get(it)?.0)));
-        self.store.set_setting(FILES_DONE, "yes")?;
+        self.store.set_files_complete()?;
         self.tell_changed(pages);
         Ok(())
     }
