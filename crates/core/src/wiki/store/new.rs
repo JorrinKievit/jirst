@@ -37,6 +37,7 @@ pub(super) const TEMPORARY: &[(&str, &str)] = &[
     ("half_comment", "page"),
     ("new_file", "page"),
     ("remark", "content"),
+    ("was_at", "content"),
     ("visit", "content"),
 ];
 
@@ -89,6 +90,7 @@ pub(crate) fn take_real_id(
     change.execute("DELETE FROM content WHERE id = ?1", [was as i64])?;
     change.execute("DELETE FROM words WHERE rowid = ?1", [was as i64])?;
     super::content::put_content(change, made)?;
+    super::tree_edits::wake_moves(change)?;
     let sql = "INSERT OR REPLACE INTO made (was, id) VALUES (?1, ?2)";
     change.execute(sql, params![was as i64, id as i64])?;
     put_layers(change, id, &all)

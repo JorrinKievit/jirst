@@ -8,8 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Store, edits::wake_below, from_json, from_time, layout::Feature, new::real_id, pack, time,
-    to_json, unpack,
+    Store,
+    edits::wake_below,
+    from_json, from_time,
+    layout::Feature,
+    new::real_id,
+    pack, time, to_json,
+    tree_edits::{is_in_tree, with_edits},
+    unpack,
 };
 use crate::{
     store::StoreError,
@@ -132,7 +138,7 @@ impl Lock {
         }
     }
 
-    fn of(limits: Option<&Limits>) -> Lock {
+    pub(super) fn of(limits: Option<&Limits>) -> Lock {
         match limits {
             None => Lock::Unknown,
             Some(it) if !it.view.is_everyone() => Lock::ForSeeing,
@@ -245,34 +251,13 @@ impl Store {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Everything in a space except blog posts and the trash, in one read.
+    /// Everything in a space except blog posts and the trash, in one read. With what waits to be
+    /// sent: what was moved is there, and what went to the trash isn't.
     pub fn tree(&self, space: u64) -> Result<Tree, StoreError> {
-        let sql = "SELECT id, kind, parent, title, status, version, version_at, live, made,
-                       emoji, lock, position FROM content WHERE space = ?1 AND kind <> 'blog'
-                       AND status <> 'trashed'";
-        let mut query = self.db.prepare_cached(sql)?;
-        let mut rows = query.query([space as i64])?;
-        let edits = super::edits::around(&self.db)?;
-        let about: HashSet<u64> = edits.iter().map(|it| it.content).collect();
-        let (mut nodes, mut archived) = (Vec::new(), Vec::new());
-        while let Some(row) = rows.next()? {
-            let mut node = read_node(row)?;
-            if about.contains(&node.id)
-                && let Some(mut content) = read_content(&self.db, node.id)?
-            {
-                lay_these(&edits, &mut content);
-                node.lock = Lock::of(content.limits.as_ref());
-                node.emoji = content.extras.and_then(|it| it.emoji);
-            }
-            let position: Option<i64> = row.get(11)?;
-            match node.status {
-                Life::Archived => archived.push(node),
-                _ => nodes.push((position, node)),
-            }
-        }
-        // SQLite would copy every row to sort them.
-        nodes.sort_by_key(|(position, node)| (position.is_none(), *position, node.id));
-        let nodes = nodes.into_iter().map(|it| it.1).collect();
+        let nodes = read_nodes(&self.db, space)?;
+        let nodes = with_edits(&self.db, space, nodes)?;
+        let is_archived = |it: &Node| it.status == Life::Archived;
+        let (mut archived, nodes): (Vec<_>, Vec<_>) = nodes.into_iter().partition(is_archived);
         archived.sort_by_cached_key(|it| (crate::search::fold(&it.title), it.id));
         let (rows, other) = in_tree_order(nodes);
         Ok(Tree {
@@ -387,6 +372,38 @@ impl Store {
     }
 }
 
+/// With what is archived, in the order of their siblings, and what waits around them laid over.
+pub(super) fn read_nodes(db: &Connection, space: u64) -> Result<Vec<Node>, StoreError> {
+    let sql = "SELECT id, kind, parent, title, status, version, version_at, live, made,
+                   emoji, lock, position FROM content WHERE space = ?1 AND kind <> 'blog'
+                   AND status <> 'trashed'";
+    let mut query = db.prepare_cached(sql)?;
+    let mut rows = query.query([space as i64])?;
+    let edits = super::edits::around(db)?;
+    let about: HashSet<u64> = edits.iter().map(|it| it.content).collect();
+    let mut nodes = Vec::new();
+    while let Some(row) = rows.next()? {
+        let mut node = read_node(row)?;
+        if about.contains(&node.id)
+            && let Some(mut content) = read_content(db, node.id)?
+        {
+            lay_these(&edits, &mut content);
+            node.lock = Lock::of(content.limits.as_ref());
+            node.emoji = content.extras.and_then(|it| it.emoji);
+        }
+        nodes.push((row.get::<_, Option<i64>>(11)?, node));
+    }
+    // SQLite would copy every row to sort them.
+    nodes.sort_by_key(|(position, node)| (position.is_none(), *position, node.id));
+    Ok(nodes.into_iter().map(|it| it.1).collect())
+}
+
+pub(super) fn read_space_of(db: &Connection, id: u64) -> Result<Option<u64>, StoreError> {
+    let mut query = db.prepare_cached("SELECT space FROM content WHERE id = ?1")?;
+    let space = query.query_row([id as i64], |row| row.get::<_, i64>(0));
+    Ok(space.optional()?.map(|it| it as u64))
+}
+
 /// Whether the copy has this content.
 pub(crate) fn is_here(db: &Connection, id: u64) -> Result<bool, StoreError> {
     let mut query = db.prepare_cached("SELECT 1 FROM content WHERE id = ?1")?;
@@ -473,6 +490,9 @@ pub(crate) fn put_content(change: &Transaction, new: &Content) -> Result<bool, S
     }
     if old.is_some_and(|it| it.status == Life::Draft) && new.status != Life::Draft {
         wake_below(change, new.id)?;
+    }
+    if new.status == Life::Current {
+        is_in_tree(change, new.id)?;
     }
     Ok(true)
 }

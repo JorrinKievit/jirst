@@ -819,7 +819,7 @@ impl WikiSyncer {
         }
     }
 
-    fn part(&mut self, at: &str) -> Result<Answer, Halt> {
+    pub(super) fn part(&mut self, at: &str) -> Result<Answer, Halt> {
         self.ask(|client| part(client, at))
     }
 
@@ -912,7 +912,7 @@ impl WikiSyncer {
     }
 
     /// Takes content out of the copy.
-    fn remove(&mut self, gone: Vec<u64>, spaces: HashSet<u64>) -> Result<(), Halt> {
+    pub(super) fn remove(&mut self, gone: Vec<u64>, spaces: HashSet<u64>) -> Result<(), Halt> {
         if gone.is_empty() {
             return Ok(());
         }

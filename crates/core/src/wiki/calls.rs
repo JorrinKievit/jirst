@@ -12,6 +12,7 @@ pub mod restrictions;
 pub mod spaces;
 pub mod states;
 pub mod tasks;
+pub mod tree;
 pub mod watch;
 
 use std::{fmt, time::Duration};

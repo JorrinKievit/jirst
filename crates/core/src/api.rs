@@ -960,9 +960,14 @@ pub(crate) fn messages(answer: &Value) -> Vec<String> {
     let bulk = bulk.chain(per_field.clone());
     // Confluence calls it a title.
     let bulk = bulk.flat_map(|it| [&it["message"], &it["title"]]);
-    let all = general.chain(per_field).chain(bulk);
+    // The old API of Confluence has one, behind the name of a class.
+    let old = answer["statusCode"].is_u64().then_some(&answer["message"]);
+    let all = general.chain(per_field).chain(bulk).chain(old);
     let mut messages = Vec::new();
     for message in all.filter_map(Value::as_str) {
+        let class = message.split_once("Exception: ");
+        let class = class.filter(|(name, _)| name.contains('.') && !name.contains(' '));
+        let message = class.map_or(message, |it| it.1);
         // Jira can say the same about two fields, such as `parent` and `parentId`.
         if !messages.iter().any(|it| it == message) {
             messages.push(message.to_string());
@@ -1132,6 +1137,8 @@ mod tests {
         let body = r#"{"errorMessages":["No such field"],"errors":{"duedate":"Not a date","due":"Not a date"}}"#;
         fake.fail_next_with(400, &[], body);
         let messages = vec!["No such field".to_string(), "Not a date".to_string()];
+        let old = json!({"statusCode": 400, "message": "com.example.BadException: Not here"});
+        assert_eq!(super::messages(&old), ["Not here"]);
         let expected = ApiError::Refused {
             status: 400,
             messages,

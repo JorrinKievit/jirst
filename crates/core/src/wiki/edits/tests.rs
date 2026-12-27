@@ -58,7 +58,7 @@ pub(in crate::wiki) fn live_doc(paragraphs: &[&str]) -> Page {
 }
 
 impl Page {
-    fn of(mut it: Setup, id: u64) -> Page {
+    pub fn of(mut it: Setup, id: u64) -> Page {
         it.settle();
         let kim = it.wiki.other_person();
         it.wiki.forget_requests();

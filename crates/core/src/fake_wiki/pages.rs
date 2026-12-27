@@ -534,6 +534,11 @@ impl State {
             if number != current + 1 {
                 return outdated(ask, current, number);
             }
+            // Whatever title the request has.
+            if self.has_title(it.space, it.kind, it.title(), id) {
+                let why = format!("Unable to restore content with id: ContentId{{id={id}}}");
+                return ask.refusal(409, &why);
+            }
             let home = self.spaces[&it.space].home;
             let content = self.content_mut(id);
             (content.status, content.parent) = ("current", Some(home));

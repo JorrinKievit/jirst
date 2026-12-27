@@ -14,6 +14,7 @@ mod progress;
 mod settings;
 mod spaces;
 mod tasks;
+mod tree_edits;
 
 use std::{
     io::{Read, Write},
@@ -33,6 +34,7 @@ pub use self::{
 pub(crate) use self::{
     content::{put_content, put_text, read_content, read_doc, read_text},
     drafts::{layers, put_layers},
+    edits::{progress, set_progress},
     macros::MacroResult,
     new::{
         change_texts, copy_file, drop_file, file_is_there, fill_in, goes_to, new_file, real_id,
@@ -40,6 +42,7 @@ pub(crate) use self::{
     },
     progress::Known,
     spaces::read_space,
+    tree_edits::{Places, WasAt, drop_new, forget_was_at, put_new, sorted},
 };
 use crate::store::{DbKey, StoreError, begin, wait_for_others};
 

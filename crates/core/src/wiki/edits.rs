@@ -1,12 +1,18 @@
 //! Changes that Confluence doesn't have yet. Each content has its own queue, in order. What a
 //! change does is a [`Step`], and [`STEPS`] has one line per kind.
 
+mod archive;
 mod around;
+mod audience;
 mod classification;
+mod copy;
 mod create;
 mod files;
+mod folders;
 mod labels;
+mod long_task;
 mod lost;
+mod move_content;
 mod owner;
 mod rename;
 mod restrictions;
@@ -17,20 +23,27 @@ mod tasks;
 #[cfg(test)]
 pub(super) mod tests;
 mod title_extras;
+mod trash;
+#[cfg(test)]
+mod tree_tests;
 mod watch;
 
 use std::{fmt, time::Duration};
 
 use chrono::{DateTime, Utc};
 use rusqlite::Transaction;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use self::{
     around::Undo,
+    audience::{Agreed, Audience, Only, Sight, TreeChange, Weighing},
+    copy::CopyWith,
     create::{MakeAs, Spot},
     files::{FileBytes, FileError},
     labels::label,
+    long_task::{Doing, LongTask},
+    move_content::Target,
 };
 pub(super) use self::{
     around::{lay, lay_space, lay_these},
@@ -41,7 +54,7 @@ pub(super) use self::{
 use super::{
     Content, LayerKind, Space, Store, Text,
     publish::{Publish, cancel},
-    store::{edits as rows, layers, put_content, read_text},
+    store::{drop_new, edits as rows, layers, put_content, read_text},
     sync::{Halt, WikiSyncer},
 };
 use crate::store::StoreError;
@@ -68,6 +81,14 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (TICK, &tasks::Tick),
     (RESTRICT, &restrictions::Restrict),
     (CLASSIFICATION, &classification::Classification),
+    (MOVE, &move_content::Move),
+    (COPY, &copy::Copy),
+    (TRASH, &trash::Trash),
+    (RESTORE, &trash::Restore),
+    (PURGE, &trash::Purge),
+    (THROW, &trash::Throw),
+    (ARCHIVE, &archive::Archive),
+    (MAKE, &folders::Make),
     #[cfg(test)]
     ("untold", &tests::Untold),
 ];
@@ -94,6 +115,20 @@ const COVER: &str = "cover";
 pub(super) const TICK: &str = "tick";
 const RESTRICT: &str = "restrict";
 const CLASSIFICATION: &str = "classification";
+pub(super) const MOVE: &str = "move";
+pub(super) const COPY: &str = "copy";
+pub(super) const TRASH: &str = "trash";
+pub(super) const RESTORE: &str = "restore";
+const PURGE: &str = "purge";
+/// Of a page that nobody published.
+const THROW: &str = "throw away";
+pub(super) const ARCHIVE: &str = "archive";
+/// Of a folder or smart link. Like [`CREATE`], it goes before everything else about it.
+pub(super) const MAKE: &str = "make";
+
+fn read_data<T: DeserializeOwned>(edit: &WikiEdit) -> Result<T, StoreError> {
+    serde_json::from_value(edit.data.clone()).map_err(|_| StoreError::Damaged)
+}
 
 pub(super) fn step(name: &str) -> Option<&'static dyn Step> {
     STEPS.iter().find(|it| it.0 == name).map(|it| it.1)
@@ -169,7 +204,6 @@ pub(crate) enum Arrived {
     /// It can still come, so it goes again after two minutes.
     NotYet,
     /// Nobody can see it, so the person has to say.
-    #[allow(dead_code, reason = "for the steps of C27 and later")]
     Unknown,
 }
 
@@ -188,7 +222,8 @@ pub enum WikiState {
     Waiting,
     /// On its way, or its answer got lost.
     Sending,
-    /// Someone has changes in the browser that aren't published. See [`Store::browser_changes`].
+    /// Someone has changes in the browser that aren't published, see [`Store::browser_changes`]. Or
+    /// more people would see something after a change in the tree, see [`WikiEdit::asks`].
     Asks,
     /// Someone else changed the same. For a text see [`Store::conflict`], and for a title
     /// `theirs` in the data.
@@ -256,6 +291,17 @@ pub enum Why {
     NotHere,
     /// A new file on the disk of this computer.
     FileChanged,
+    /// Below something that is below it.
+    IntoItself,
+    /// The API can't do this with a thing of this kind.
+    InBrowser,
+    /// Something is only deleted for good from there.
+    NotInTrash,
+    NotADraft,
+    /// Another folder in the space has this title.
+    FolderTaken,
+    /// Another change of this page needs an answer first.
+    AnswerFirst,
     /// In Confluence's words. Show them, but keep them out of logs.
     Said(String),
 }
@@ -284,6 +330,12 @@ impl fmt::Display for Why {
             Why::AboveIsNew => "Publish the page above this one first",
             Why::NotHere => "Confluence doesn't allow you to make a page here",
             Why::FileChanged => crate::edits::FILE_CHANGED,
+            Why::IntoItself => "This would go below itself, because someone moved it",
+            Why::InBrowser => "This can only be done in Confluence itself",
+            Why::NotInTrash => "This isn't in the trash any more",
+            Why::NotADraft => "Someone published this page",
+            Why::FolderTaken => "There is a folder with this title already",
+            Why::AnswerFirst => "Another change of this page needs an answer first",
             Why::Said(words) if words.is_empty() => "Confluence refused this",
             Why::Said(words) => words,
         })
@@ -369,13 +421,43 @@ pub enum NotNow {
     LocksYouOut,
     #[error("A label can't have {0} in it")]
     InLabel(char),
+    #[error("This can't go below itself")]
+    IntoItself,
+    #[error("This isn't in the tree")]
+    NotInTree,
+    #[error("Only pages can be archived")]
+    OnlyPages,
+    /// The trash, a copy and the archive are for what Confluence has.
+    #[error("Confluence doesn't have this yet")]
+    OnlyHere,
+    #[error("Another change of this page needs an answer first")]
+    AnswerFirst,
+    #[error("Type an address that starts with http:// or https://")]
+    NotALink,
 }
 
 impl Store {
+    /// The answer to an edit that [`asks`](WikiEdit::asks) who may see something. "Cancel" is
+    /// [`drop_edit`](Store::drop_edit).
+    pub fn answer_audience(&mut self, id: i64, agreed: &Agreed) -> Result<(), StoreError> {
+        let change = self.change()?;
+        if let Some(mut edit) = rows::edit(&change, id)?
+            && edit.state == WikiState::Asks
+            && edit.step != PUBLISH
+            && let Some(data) = edit.data.as_object_mut()
+        {
+            data.remove("asks");
+            data.insert("agreed".into(), serde_json::json!(agreed));
+            rows::set_data(&change, id, &edit.data)?;
+            rows::set_state(&change, id, &WikiState::Waiting)?;
+        }
+        Ok(change.commit()?)
+    }
+
     /// Adds a change to the queue. It takes the place of an earlier one about the same thing when
     /// that is the last one of this content and didn't go out. Gives `None` when they cancel each
     /// other out.
-    #[allow(dead_code, reason = "for the steps of C27 and later")]
+    #[allow(dead_code, reason = "for later steps")]
     pub(crate) fn add_edit(
         &mut self,
         content: u64,
@@ -548,12 +630,21 @@ fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, Sto
     if edit.step == FILE {
         files::take_back(change, edit)?;
     }
-    if around::loosens(edit, &edit.data["from"]) {
+    // Words behind it were meant for those who would see it then.
+    if around::loosens(edit, &edit.data["from"]) || move_content::hides(change, edit)? {
         let mut behind = rows::edits_of(change, edit.content)?;
         behind.retain(|it| it.id > edit.id);
         if let Err(why) = around::hold_words(change, behind)? {
             return Ok(Err(why));
         }
+    }
+    trash::take_back(change, edit)?;
+    if edit.step == MAKE {
+        // Nothing else about it can go either.
+        for it in all.iter().filter(|it| it.id != edit.id) {
+            rows::remove(change, it.id)?;
+        }
+        drop_new(change, edit.content)?;
     }
     rows::remove(change, edit.id)?;
     if is_text {

@@ -117,6 +117,12 @@ impl State {
                         }
                         (200, answer)
                     }
+                    "DELETE" if self.contents[&id].status != "current" => {
+                        let why = format!(
+                            "No content found with id : {id} and status [current, archived]"
+                        );
+                        ask.refusal(404, &why)
+                    }
                     "DELETE" => {
                         self.trash(id);
                         (204, Value::Null)
@@ -165,6 +171,12 @@ impl State {
                 self.copy_tree(ask, id.parse().ok()?)
             }
             ("POST", ["v1", "content", "archive"]) => self.archive(ask),
+            ("GET", ["v1", "longtask"]) => {
+                // The newest first.
+                let mut all: Vec<_> = self.long_tasks.values().cloned().collect();
+                all.sort_by_key(|it| std::cmp::Reverse(it["at"].as_i64()));
+                self.old_list(ask, all, 100)
+            }
             ("GET", ["v1", "longtask", id]) => {
                 let Some(task) = self.long_tasks.get_mut(*id) else {
                     return Some(ask.not_found());
@@ -201,26 +213,24 @@ impl State {
         (200, self.other_json(id))
     }
 
-    /// Level by level.
-    fn descendants(&self, top: u64, depth: usize, who: &str) -> Vec<Value> {
+    /// In the order of the tree, each followed by what is below it.
+    fn descendants(&self, top: u64, most: usize, who: &str) -> Vec<Value> {
         let mut all = Vec::new();
-        let mut level = vec![top];
-        for depth in 1..=depth {
-            let mut next = Vec::new();
-            for parent in level {
-                for id in self.children(parent) {
-                    if !self.can_see(id, who) {
-                        continue;
-                    }
-                    let it = &self.contents[&id];
-                    all.push(json!({"id": id.to_string(), "status": it.status,
-                        "title": it.title(), "parentId": parent.to_string(), "depth": depth,
-                        "childPosition": it.position, "type": it.kind,
-                        "lastModified": time(it.last().at)}));
-                    next.push(id);
-                }
+        let mut next = vec![(top, 0)];
+        while let Some((id, depth)) = next.pop() {
+            let it = &self.contents[&id];
+            if depth > 0 {
+                let parent = it.parent.map(|it| it.to_string());
+                all.push(json!({"id": id.to_string(), "status": it.status,
+                    "title": it.title(), "parentId": parent, "depth": depth,
+                    "childPosition": it.position, "type": it.kind,
+                    "lastModified": time(it.last().at)}));
             }
-            level = next;
+            if depth < most {
+                let below = self.children(id).into_iter().rev();
+                let below = below.filter(|it| self.can_see(*it, who));
+                next.extend(below.map(|it| (it, depth + 1)));
+            }
         }
         all
     }
@@ -259,6 +269,19 @@ impl State {
             id,
         );
         let space = self.contents[&target].space;
+        let moved = self.contents.keys().copied();
+        let moved: Vec<u64> = moved.filter(|it| self.is_below(*it, id)).collect();
+        let taken = moved.iter().map(|it| &self.contents[it]);
+        let taken = taken.filter(|it| it.space != space && it.status == "current");
+        let taken = taken.filter(|it| self.has_title(space, it.kind, it.title(), 0));
+        let taken: Vec<_> = taken.map(|it| it.title()).collect();
+        if !taken.is_empty() {
+            let (names, key) = (taken.join(", "), &self.spaces[&space].key);
+            return ask.bad(&format!(
+                "A content with the name(s) {names} already exist(s) in the space {key} pages. You \
+                 must rename the content title before moving it."
+            ));
+        }
         for below in self.contents.keys().copied().collect::<Vec<_>>() {
             if self.contents[&below].space != space && self.is_below(below, id) {
                 self.content_mut(below).space = space;
@@ -272,12 +295,20 @@ impl State {
     }
 
     /// Makes another one. A page has no version, comment or like of the first.
-    fn copy_to(&mut self, id: u64, parent: Option<u64>, space: u64, title: &str, who: &str) -> u64 {
+    fn copy_to(&mut self, id: u64, parent: Option<u64>, space: u64, title: &str, ask: &Ask) -> u64 {
+        let who = ask.who();
         let old = self.contents[&id].clone();
         let doc = old.last().doc.clone();
         let mut content = self.content(old.kind, space, parent, who, title, doc);
         content.live = old.live;
-        content.around.labels = old.around.labels.clone();
+        content.url = old.url.clone();
+        if ask.body["copyLabels"] == true {
+            content.around.labels = old.around.labels.clone();
+        }
+        if ask.body["copyPermissions"] == true {
+            content.around.state = old.around.state;
+            content.around.permissions = old.around.permissions.clone();
+        }
         let new = self.new_id();
         self.contents.insert(new, Arc::new(content));
         self.find_tasks(new);
@@ -300,6 +331,9 @@ impl State {
         let Some(parent) = parent.filter(|it| known(it) && known(&id)) else {
             return ask.not_found();
         };
+        if self.contents[&id].kind == "blogpost" {
+            return ask.missing("Source hierarchical not found");
+        }
         if !self.contents[&id].is_page() {
             let (status, mut answer) = ask.bad("");
             answer["message"] = json!(
@@ -318,7 +352,7 @@ impl State {
             title = format!("{wanted} ({number})");
             number += 1;
         }
-        let new = self.copy_to(id, Some(parent), space, &title, ask.who());
+        let new = self.copy_to(id, Some(parent), space, &title, ask);
         (200, self.old_json(new, &self.contents[&new], ask))
     }
 
@@ -343,7 +377,7 @@ impl State {
         // From top to bottom, each with the place of its parent in this list.
         let mut all = vec![(id, None)];
         let mut at = 0;
-        while at < all.len() && ask.body["copyDescendants"] == true {
+        while at < all.len() && ask.body["copyDescendants"] != false {
             let below = self.children(all[at].0).into_iter();
             let below = below.filter(|it| self.can_see(*it, ask.who()));
             all.extend(below.map(|it| (it, Some(at))));
@@ -364,7 +398,7 @@ impl State {
         let mut made: Vec<u64> = Vec::new();
         for ((old, up), title) in all.iter().zip(&titles) {
             let parent = up.map_or(parent, |at| made[at]);
-            made.push(self.copy_to(*old, Some(parent), space, title, ask.who()));
+            made.push(self.copy_to(*old, Some(parent), space, title, ask));
         }
         let more = json!({"destinationId": made[0].to_string(),
             "totalPageNeedToCopy": made.len()});
@@ -376,7 +410,7 @@ impl State {
         let runner = format!("com.atlassian.confluence.api.impl.service.longtasks.{runner}");
         let task = json!({"id": id, "name": {"key": runner, "args": []}, "elapsedTime": 1,
             "percentageComplete": 0, "successful": false, "finished": false, "messages": [],
-            "status": status, "errors": [], "additionalDetails": more,
+            "status": status, "errors": [], "additionalDetails": more, "at": self.last_id,
             "_links": {"base": self.base()}});
         self.long_tasks.insert(id.clone(), task);
         let status = format!("/rest/api/longtask/{id}");

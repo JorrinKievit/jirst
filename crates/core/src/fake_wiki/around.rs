@@ -21,7 +21,7 @@ pub(super) struct Around {
     /// `OPEN`, `EDIT_RESTRICTED` or `VIEW_RESTRICTED`.
     pub state: &'static str,
     state_set: (String, DateTime<Utc>),
-    permissions: Vec<Permission>,
+    pub permissions: Vec<Permission>,
     /// The id of its level.
     level: Option<String>,
 }
@@ -37,7 +37,7 @@ struct Property {
 }
 
 #[derive(Clone, PartialEq)]
-struct Permission {
+pub(super) struct Permission {
     /// `read` or `update`.
     operation: String,
     /// `user` or `group`, and which.

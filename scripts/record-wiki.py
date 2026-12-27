@@ -133,6 +133,8 @@ def main(file):
     finally:
         _, pages = call({"send": f"GET /wiki/api/v2/spaces/{names['space']}/pages?limit=250"}, {})
         made += [("pages", it["id"]) for it in pages["results"] if it["title"].startswith(label)]
+        _, below = call({"send": f"GET /wiki/api/v2/pages/{names['home']}/descendants?depth=5&limit=250"}, {})
+        made += [(it["type"] + "s", it["id"]) for it in below["results"] if it["title"].startswith(label)]
         for kind, one in reversed(list(dict.fromkeys(made))):
             for end in ("", "?purge=true", "?draft=true"):
                 call({"send": f"DELETE /wiki/api/v2/{kind}/{one}{end}"}, {})

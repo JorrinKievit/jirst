@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use ureq::http::Method;
 
-use super::{Arrived, CREATE, Next, NotNow, PUBLISH, Step, Why, WikiEdit, WikiState, is_made_of};
+use super::{
+    Arrived, CREATE, MAKE, Next, NotNow, PUBLISH, Step, Why, WikiEdit, WikiState, is_made_of,
+};
 use crate::{
     edits::is_new,
     store::StoreError,
@@ -80,7 +82,7 @@ impl Step for Create {
         {
             // Someone can have published it here while Jirst looked. Then this one waits for that.
             let edits = rows::edits_of(&to.store.db, above)?;
-            if edits.iter().any(|it| it.step == PUBLISH) {
+            if edits.iter().any(|it| [PUBLISH, MAKE].contains(&&*it.step)) {
                 return Ok(Next::Later(std::time::Duration::from_secs(1)));
             }
             return Ok(super::refuse(Why::AboveIsNew));

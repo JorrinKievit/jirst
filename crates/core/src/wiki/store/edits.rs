@@ -11,7 +11,7 @@ use super::{
 use crate::{
     edits::is_new,
     store::StoreError,
-    wiki::edits::{CREATE, Remark, Why, WikiEdit, WikiState},
+    wiki::edits::{CREATE, MAKE, Remark, Why, WikiEdit, WikiState},
 };
 
 /// `edit` itself is in `drafts.rs`.
@@ -58,6 +58,7 @@ impl Store {
     /// content can go, so one that someone has to look at holds up the later ones: a text must
     /// never go before the restriction that it waited for. A new page goes before all else about it,
     /// and after the page above it is published. Until it is there, nothing else about it can go.
+    /// One that is halfway goes first: what it already did can be in the wrong place.
     /// Labels aren't content, so what is about those has 0, and each label its own order.
     pub(crate) fn next_edit(
         &self,
@@ -66,13 +67,14 @@ impl Store {
     ) -> Result<(Option<WikiEdit>, Option<DateTime<Utc>>), StoreError> {
         let sql = "SELECT * FROM edit AS it WHERE state IN ('waiting', 'sending')
                    AND NOT EXISTS (SELECT 1 FROM edit WHERE content = it.content
-                       AND iif(it.step = 'create', 0, step = 'create' OR id < it.id)
+                       AND iif(it.step IN ('create', 'make'), 0,
+                           step IN ('create', 'make') OR id < it.id)
                        AND (it.content <> 0 OR about = it.about))
-                   AND NOT (step = 'create' AND EXISTS (SELECT 1 FROM content AS new
+                   AND NOT (step IN ('create', 'make') AND EXISTS (SELECT 1 FROM content AS new
                        JOIN content AS above ON above.id = new.parent AND above.status = 'draft'
-                       JOIN edit AS first ON first.content = above.id AND first.step = 'publish'
+                       JOIN edit AS first ON first.content = above.id AND first.step IN ('publish', 'make')
                        WHERE new.id = it.content))
-                   ORDER BY id";
+                   ORDER BY state <> 'sending', id";
         let mut query = self.db.prepare_cached(sql)?;
         let mut rows = query.query([])?;
         let mut soonest: Option<DateTime<Utc>> = None;
@@ -80,7 +82,7 @@ impl Store {
             let edit = read(row)?;
             // Confluence has to have the page first.
             if edit.is_unreadable()
-                || is_new(edit.content) && edit.step != CREATE
+                || is_new(edit.content) && ![CREATE, MAKE].contains(&&*edit.step)
                 || crate::wiki::edits::step(&edit.step).is_none()
             {
                 continue;
@@ -248,10 +250,22 @@ pub(crate) fn edit(db: &Connection, id: i64) -> Result<Option<WikiEdit>, StoreEr
     rows.next()?.map(read).transpose()
 }
 
+/// Those of these kinds, in the order in which they were made.
+pub(crate) fn edits_of_steps(db: &Connection, steps: &[&str]) -> Result<Vec<WikiEdit>, StoreError> {
+    let sql = "SELECT * FROM edit WHERE step IN (SELECT value FROM json_each(?1)) ORDER BY id";
+    let mut query = db.prepare_cached(sql)?;
+    let mut rows = query.query([to_json(&steps)?])?;
+    let mut all = Vec::new();
+    while let Some(row) = rows.next()? {
+        all.push(read(row)?);
+    }
+    Ok(all)
+}
+
 /// In the order in which they go: a page has to be there before anything else about it.
 pub(crate) fn edits_of(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, StoreError> {
     let content = real_id(db, content)?;
-    let sql = "SELECT * FROM edit WHERE content = ?1 ORDER BY step <> 'create', id";
+    let sql = "SELECT * FROM edit WHERE content = ?1 ORDER BY step NOT IN ('create', 'make'), id";
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query([content as i64])?;
     let mut all = Vec::new();

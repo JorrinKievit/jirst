@@ -477,7 +477,10 @@ fn undo_what_was_stopped() {
     p.send();
     assert_eq!(
         p.states(),
-        [WikiState::Refused(Why::Said("".into())), WikiState::Waiting]
+        [
+            WikiState::Refused(Why::Said("no".into())),
+            WikiState::Waiting
+        ]
     );
     assert_eq!(p.extras().status, None);
     let _ = p.undo(&undo);

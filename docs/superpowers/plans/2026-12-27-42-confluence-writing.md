@@ -81,9 +81,11 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 ### Task 2: Changes in the tree (C27)
 
-**Files:** Create `crates/core/src/wiki/edits/{move_content,copy,trash,archive,folders,long_task}.rs`.
+**Files:** Create `crates/core/src/wiki/edits/{move_content,copy,trash,archive,folders,long_task,audience}.rs`, `crates/core/src/wiki/calls/tree.rs` and `crates/core/src/wiki/store/tree_edits.rs` (the tree with what waits, and where trashed content was).
 
-**Public:** `move_to(ids, Target { space, parent, before })`, `copy(id, to, CopyWith { children, files, labels, restrictions, comments: false, title })`, `trash`, `restore`, `delete_for_good`, `delete_draft`, `archive(ids, note)`, `make_folder`, `make_link`; `LongTask { id, what, done, of }`.
+**Public,** on `Store`: `move_to(ids, Target { space, parent, before }, agreed, now)`, `copy(id, to, CopyWith { children, files, labels, restrictions, title }, agreed, now)`, `trash(ids, agreed, now)`, `restore(id, agreed, now)` (also "Undo" of the trash), `delete_for_good(ids, now)`, `delete_draft(id, now)`, `archive(ids, agreed, now)`, `make_folder(space, parent, title, now)`, `make_link(space, parent, title, url, now)`, `place_of(id)` (to undo a move, move it back there), `long_tasks()` with `LongTask { edit, content, what, done, of }`. `calls::tree::trash` lists the trash of a space.
+
+**Asking who can see it:** `store.weigh(&TreeChange, now)` gives a `Weighing`, and on a background thread `weighing.audience(&ask)` tells what more people would see: `Audience { content, before, after }`, empty when that is nothing. `store.opened(&audience)` names the pages below it too. The answer is `Agreed::{NotAsked, Open(found), Keep(found)}` and goes along with the change. When it finds more right before sending, the edit gets the state `Asks`: `edit.asks()` has what it found, and `answer_audience(edit, agreed)` answers it.
 
 **Behaviour**
 - Moving uses `before`, `after` or `append`, and shows at once. Never into something below itself. To another space: the pages below go along, and a title that exists there is a refusal that names it.
@@ -92,9 +94,9 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - Several at once go one after the other in the order of the tree. One refusal doesn't stop the rest, and the result names what stayed.
 - Copying one page: `copy`. With children: `pagehierarchy/copy` and its task. The id of a long task is stored before anything waits for it, so after a restart Jirst asks how it went. What was made comes in through sync.
 - Trash: children move up at once in the tree, as Confluence does. "Undo" restores it and puts it back below its parent and beside its neighbours. That is two requests, because restoring always ends below the home page (measured). Under a restricted parent the page would be open in between, so there "Undo" says that and asks. The second request goes first after a restart. The children that moved up go back too.
-- Restoring: below the home page, unless Jirst knows where it was. A title that exists asks for another.
+- Restoring: below the home page, unless Jirst knows where it was. A title that exists is refused, see below.
 - Deleting for good works only from the trash. It and deleting a draft can't be undone, and ask with the title. Emptying the whole trash asks with the number.
-- Archiving at most 300 per request, with its task. Pages below go along or move up. There is no way back in the API, so the question says that restoring is in the browser.
+- Archiving at most 300 per request, with its task. Pages below go along when they are in the list, and otherwise move up. There is no way back in the API, so the question says that restoring is in the browser.
 - Folders and smart links are made with a title and a parent. A smart link takes only `http` and `https`.
 
 | Test | Asserts |
@@ -111,6 +113,28 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | `undo_trash_below_a_restricted_parent` | asks, and a stop between the requests goes on with the move |
 | `restricted_parent` | a page without restrictions of its own below a restricted parent, for each of the actions: it asks, and "Keep it restricted" goes before the action |
 | `title_exists_there` | names the page, nothing moved |
+
+**Decided while building:**
+- `Store::tree` has the moves, trash, archiving and restoring that wait. One that asks or was refused didn't happen, so it is where it was. A copy isn't in the tree until it is there.
+- A text can wait behind a move into a restricted page, or to another space. When that move is dropped, the text becomes the draft again and a new title or file stops, as with a restriction that is taken back. For a page below the one that moves this doesn't count, because each page has its own queue.
+- Several go to the trash or the archive from the bottom of the tree to the top. The other way round, a page would be open for a moment between the trashing of its restricted parent and its own.
+- **Who can see it** compares lists, not people. Whoever sees something is in the list of everything above it. Afterwards each old list has to have a new one that is as strict. A person next to a group counts as someone else, because Jirst doesn't look who is in a group. A list that can't be read is only as strict as itself. Confluence leaves out what this person can't see below something, so nobody hears of that.
+- "Keep it restricted" gives it the people who are in all lists that count now, and yourself. A copy is made below the first one, where nobody else sees it, gets its restrictions, and then goes to its place and gets its title. The restrictions of the pages below go along then.
+- Restoring something that another computer put in the trash always asks, because nobody knows who could see it. So does anything that Jirst put there more than ten minutes ago: someone can bring it back, put it elsewhere and throw it away again, and **Confluence shows nothing of that, not even in the version** (measured). Jirst also forgets where it was as soon as it sees it in the tree. Within those ten minutes, and between two rounds of sync, it can't tell. After them "Keep it restricted" isn't possible any more, because nobody knows for whom. Someone who chose it before gets the question again.
+- "Undo" of a restricted folder asks, because the new folder has no restrictions. "Keep it restricted" goes before anything is put back into it.
+- "Undo" of several puts one that was in another back into that, in any order. One that came back keeps its row in `was_at` until everything above it is back too. What was below something only goes back when that is below its old parent again. Otherwise people could see it who couldn't before.
+- What waits in the trash goes along when its old parent moves to another space (measured). Then "Undo" asks, because other people are there.
+- A page that Confluence doesn't delete after all keeps its text as a draft, also what was on its way. So a draft with a conflict can only be deleted once that is solved.
+- When Confluence forgot the task of a copy and the copy is nowhere, the edit is `Unsure`. A task that is found after a lost answer only counts when it made our copy.
+- What goes into a new folder waits while that folder has a question or was refused.
+- **Confluence can't bring back a folder or smart link** (measured). "Undo" makes a new one in the same place and puts back what was in it. A whiteboard or database only comes back in the browser.
+- **Confluence can't restore a page under another title** (measured). A title that exists is refused with `TitleTaken`. Offer a copy from the trash with another title, which has none of its versions and comments, or renaming the other page.
+- Archiving is one edit, also for more than 300 pages. When Confluence refuses a request, it looks for the page that can't go by halves. The edit stays with those, see `WikiEdit::stayed`. After three single refusals and nothing archived, all of them stay.
+- **The request to archive has no note, and no request copies comments** (documentation). Blog posts can't be copied (measured).
+- A change that is halfway goes before all others, also after a restart.
+- Something with an edit that needs an answer can't go to the trash until that is answered. It would wait behind it and look as if it is gone.
+- New folders have a temporary id, like a new page of C58. What is moved into them waits.
+- Only the fake shows restricting and archiving, because the test site has a free plan.
 
 ### Task 3: Editing a page (C28)
 
@@ -265,7 +289,7 @@ Tests: `status_in_another_language`, `restricted_parent`, `mail_program_gets_no_
 - Rename in the row (F2). For a folder, whiteboard, database and smart link it opens the browser.
 - `+` makes a folder or smart link below the row. **With C29:** a page or live doc.
 - Content next to the overview is hidden in Confluence. It is under "Other content", and moving a page there is "Hide from the tree". Pages that nothing links to are a filter in C45.
-- Trash with "Undo". The trash of a space: restore and delete for good. Archive with a note, and "Archived" as a list.
+- Trash with "Undo". The trash of a space: restore and delete for good. Archive (without a note, the API has none), and "Archived" as a list.
 - A question says what happens to what is below, and how many pages that are. It also shows what `audience` of C27 found: which pages more people will see, and "Keep it restricted".
 - A long task shows its progress in the list of waiting changes.
 

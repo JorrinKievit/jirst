@@ -19,6 +19,9 @@ fn replay(recording: &str) {
     let wiki = FakeWiki::start();
     let space = wiki.space("C01", "C01 planning");
     let home = wiki.state().spaces[&space].home;
+    if recording.contains("keys=B37") {
+        wiki.space("B37", "B37 other");
+    }
     // What the test site had already.
     let old = wiki.page(space, "Old", doc(&["alpha"]));
     wiki.comment(old, "older");
@@ -196,7 +199,7 @@ macro_rules! recorded {
 // 409, 200 without a new version, 400 for a title: `versions`. An unknown node, what gets dropped,
 // tables: `saving`. A label and a move leave the order alone, a dead login: `lists`. Resolving
 // leaves the place, and the marks of new comments: `comments`. Macros worked out: `convert`.
-recorded!(versions creating saving edges parents trash drafts blogs comments files tree copies around changes lists sync convert);
+recorded!(versions creating saving edges parents trash drafts blogs comments files tree moving copies around changes lists sync convert);
 
 /// Someone's own site with a page. Gives both ids.
 fn site() -> (FakeWiki, u64, u64) {

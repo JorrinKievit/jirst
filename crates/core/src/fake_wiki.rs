@@ -388,6 +388,11 @@ impl FakeWiki {
         self.state().requests.clone()
     }
 
+    /// Confluence doesn't keep them for ever.
+    pub fn forget_long_tasks(&self) {
+        self.state().long_tasks.clear();
+    }
+
     pub fn forget_requests(&self) {
         self.state().requests.clear();
     }
