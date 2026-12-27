@@ -24,6 +24,7 @@ pub mod reading_time;
 pub mod related;
 pub mod store;
 pub mod sync;
+pub mod tasks;
 pub mod templates;
 mod words;
 

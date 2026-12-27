@@ -256,6 +256,7 @@ impl Shell {
         }
         self.tell_home(&event, cx);
         self.tell_lists(&event, cx);
+        self.tell_tasks(&event, cx);
         self.overview_came(cx);
         for page in self.screens.all::<FilesPage>() {
             page.update(cx, |page, cx| page.hear(&event, cx));

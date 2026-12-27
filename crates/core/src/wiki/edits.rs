@@ -58,6 +58,7 @@ pub use self::{
     new_drafts::{Left, Place as DraftPlace, Thrown, title_taken_text},
     page_files::{FileChange, FileRow, StoppedAbout, StoppedFile},
     spaces::{NewSpace, SpaceChange},
+    tasks::tick as tick_in_text,
 };
 pub(super) use self::{
     around::{lay, lay_space, lay_these},

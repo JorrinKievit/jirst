@@ -238,6 +238,10 @@ Archived content is out of the tree and stays readable. Content in the trash is 
 Content that is a table of **entries** with typed **fields**. Its **views** in Jirst are Jirst's own.
 _Avoid_: Row and column, except for the table layout
 
+**Action item**:
+A line with a box in the text of a page, for someone to do. A list of them is called **Tasks**, as in Confluence, and there each one is a task.
+_Avoid_: To-do, checkbox
+
 **CQL**:
 The query language of Confluence, as JQL is the one of Jira.
 

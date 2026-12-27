@@ -26,6 +26,7 @@ use crate::{
         space::SpaceView,
         space_settings::SettingsView,
         spaces::SpacesView,
+        tasks::{TasksPage, Whose},
         template_edit::TemplateEdit,
         templates::{Place, Templates},
         trash::TrashView,
@@ -40,7 +41,18 @@ pub enum WikiScreen {
     Recent,
     Starred,
     Drafts,
+    /// What this person has to do, and what they gave others.
     Tasks,
+    SpaceTasks {
+        space: String,
+    },
+    PageTasks {
+        id: String,
+    },
+    /// Those that someone else has to do.
+    PersonTasks {
+        id: String,
+    },
     /// All of them.
     Spaces,
     /// Without a space those of the whole site, and with a label the content that has it.
@@ -102,7 +114,10 @@ impl WikiScreen {
             WikiScreen::Recent => "Recent",
             WikiScreen::Starred => "Starred",
             WikiScreen::Drafts => "Drafts",
-            WikiScreen::Tasks => "Tasks",
+            WikiScreen::Tasks
+            | WikiScreen::SpaceTasks { .. }
+            | WikiScreen::PageTasks { .. }
+            | WikiScreen::PersonTasks { .. } => "Tasks",
             WikiScreen::Spaces => "Spaces",
             WikiScreen::Labels { .. } => "Labels",
             WikiScreen::People => "People",
@@ -202,6 +217,9 @@ pub fn make(
             }
         }
         _ => {}
+    }
+    if let Some(whose) = Whose::of(screen) {
+        return TasksPage::new(whose, shell, cx).into();
     }
     let start = match screen {
         WikiScreen::Home => Some(Which::Home),

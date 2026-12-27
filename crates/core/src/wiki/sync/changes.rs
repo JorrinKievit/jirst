@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use super::{Halt, WikiEvent, WikiSyncer};
 use crate::wiki::{
-    Kind, Of,
+    Kind, Of, Task,
     calls::{
         comments, files,
         lists::{newest, plural, read},
@@ -101,6 +101,9 @@ impl WikiSyncer {
         let me = Of::Me(self.way.site.account_id().into());
         let all = self.ask(|client| tasks(client, &me))?;
         self.check_sign_in()?;
+        let people = |it: &Task| [it.assigned.clone(), it.by.clone(), it.done_by.clone()];
+        let people: Vec<String> = all.iter().flat_map(people).flatten().collect();
+        self.meet(people.iter());
         if self.store.replace_tasks(&all)? {
             self.way.tell(WikiEvent::Tasks);
         }

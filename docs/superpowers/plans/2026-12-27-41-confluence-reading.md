@@ -323,7 +323,7 @@ Left out, because the text of the page has another way to show it: first line an
 - Entries of the sidebar can be hidden and moved, by dragging and with the keyboard, on this computer.
 - Shortcuts of a space: a page, a space or an address, in your own order. The menu says that they are only yours.
 - When sync has a problem, the sidebar says so, as it does for Jira. The words are in `WikiEvent::Problem`, and `None` takes them away. Until this is built, nothing shows them.
-- Drafts and tasks have their entry here. What someone can do with a draft came with C29, see plan 42 task 4. **With C42:** tasks.
+- Drafts and tasks have their entry here. What someone can do with a draft came with C29, see plan 42 task 4, and the tasks with C42, see plan 43 task 3.
 
 **As built**
 - `Store::home` in the core makes all lists in one read, away from the screen: the last five, visited, worked on, owned, drafts, starred, news and popular. `HomePage` shows them as "For you", "Recent", "Starred" and "Drafts".
@@ -336,7 +336,7 @@ Left out, because the text of the page has another way to show it: first line an
 - Shortcuts are in the settings on this computer, by id, so a title that this person lost isn't in them. One whose page went says so and stays until you remove it. They are above the content tree, and move by dragging or with "Move up" and "Move down" in their menu.
 - When Jirst can't read the shortcuts of a space it shows no list and changes nothing, so a newer version of Jirst finds them again. When it can't save them, it says so and the list stays as it was.
 - "Try again" next to a problem of sync also wakes the parts that were waiting after an error.
-- "Drafts" lists what is on this computer. Each row says where it goes and how many words it has, and its menu opens, publishes and deletes it (C29). **With C41:** what you watch joins "What happened". **With C42:** the entry of tasks opens a screen that isn't built yet.
+- "Drafts" lists what is on this computer. Each row says where it goes and how many words it has, and its menu opens, publishes and deletes it (C29). **With C41:** what you watch joins "What happened".
 
 **Help** (`use-home-to-jump-into-work-and-see-whats-happening`, `what-is-the-new-navigation-in-confluence`, `save-a-page-for-later`), read on 2026-12-27.
 
@@ -712,7 +712,7 @@ Tests: `embed_of_a_restricted_page`, `embed_in_an_embed` (one deep), `title_from
 **Files:** Create `crates/core/src/wiki/macros/{tasks,synced}.rs`, `crates/app/src/wiki/macros/tasks.rs`.
 
 **Behaviour**
-- `tasks-report-macro` through `tasks(Of::…)` of C14, kept for a minute. **With C42:** ticking. `decisionreport` from the texts in the copy.
+- `tasks-report-macro` through `tasks(Of::…)` of C14, kept for a minute. Ticking goes through `Shell::tick_task` (C42). `decisionreport` from the texts in the copy.
 - **Synced blocks:** reading as for descriptions (`adf/synced.rs`), with sources in pages and work items. A copy in an included page has `blocks: None` until the app fills it in. Its macros have to be worked out for the page of the source, through `reuse::take`: worked out for the page that includes it, a source that includes that page draws without an end.
 
 **Help** (`insert-the-task-report-macro`, `insert-the-decision-report-macro`, `reuse-content-with-synced-blocks`).

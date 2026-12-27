@@ -40,6 +40,7 @@ use super::{
     space::{self, COPYING, GONE, Part, SpaceView, message, top_row},
     space_settings::SettingsView,
     spaces::SpacesView,
+    tasks::TasksPage,
     template_edit::TemplateEdit,
     templates::Templates,
     trash::TrashView,
@@ -866,6 +867,9 @@ impl Shell {
         if let Ok(blog) = view.clone().downcast::<BlogView>() {
             let blog = blog.read(cx);
             return blog.has_rows().then(|| blog.focus.clone());
+        }
+        if let Ok(tasks) = view.clone().downcast::<TasksPage>() {
+            return Some(tasks.focus_handle(cx));
         }
         if let Ok(trash) = view.clone().downcast::<TrashView>() {
             return Some(trash.read(cx).focus());

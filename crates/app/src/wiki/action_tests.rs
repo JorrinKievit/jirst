@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 use jirst_core::adf::Width;
 use jirst_core::wiki::{
-    Access, Allowed, Asked, Content, Extras, Kind, Limits, PageStatus, Principal, Restrictions,
-    Text, Watched, WikiEvent,
+    Access, Allowed, Asked, Content, Extras, Kind, Limits, Of, PageStatus, Principal, Restrictions,
+    Task, Text, Watched, WikiEvent,
     calls::{classification::Level, space_people::SpacePeople, spaces::Theme, states::Choices},
     edits::{Audience, Weighing, Why, WikiEdit, WikiState},
 };
@@ -46,6 +46,8 @@ pub(super) struct Made {
     /// Without it there is no connection.
     pub people: Mutex<Option<SpacePeople>>,
     pub themes: Vec<Theme>,
+    /// Without it there is no connection.
+    pub tasks: Mutex<Option<Vec<Task>>>,
 }
 
 fn status(name: &str) -> PageStatus {
@@ -112,6 +114,10 @@ impl AskAround for Made {
 
     fn audience(&self, _: &Weighing) -> Result<Vec<Audience>, Asked> {
         Ok(self.audience.lock().unwrap().clone())
+    }
+
+    fn tasks(&self, _: &Of) -> Result<Vec<Task>, Asked> {
+        self.tasks.lock().unwrap().clone().ok_or(Asked::Offline)
     }
 
     fn trash(&self, _: u64) -> Result<Vec<Content>, Asked> {

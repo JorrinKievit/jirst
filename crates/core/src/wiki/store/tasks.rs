@@ -5,10 +5,7 @@ use rusqlite::params;
 use super::{Store, content::is_here, from_json, layout::Feature, to_json};
 use crate::{
     store::StoreError,
-    wiki::{
-        Task,
-        edits::{TICK, WikiEdit},
-    },
+    wiki::{Task, edits::WikiEdit},
 };
 
 pub(super) const FEATURE: Feature = Feature {
@@ -22,19 +19,20 @@ pub(super) const FEATURE: Feature = Feature {
     mine: &[],
 };
 
+/// They came in once, so none means none.
+const DONE: &str = "sync.tasks_done";
+
 impl Store {
+    /// Whether [`Store::tasks`] has what this person has and made. Before that it can be empty
+    /// because nobody asked.
+    pub fn knows_tasks(&self) -> Result<bool, StoreError> {
+        Ok(self.setting(DONE)?.is_some())
+    }
+
     /// The oldest first, open and done, with what this person ticked.
     pub fn tasks(&self) -> Result<Vec<Task>, StoreError> {
         let mut all = self.tasks_there()?;
-        for edit in super::edits::around(&self.db)? {
-            let is_it = |it: &&mut Task| it.page == edit.content && it.local == edit.about;
-            let mut tasks = all.iter_mut();
-            if edit.step == TICK
-                && let Some(task) = tasks.find(is_it)
-            {
-                tick(task, &edit);
-            }
-        }
+        self.lay_ticks(&mut all)?;
         Ok(all)
     }
 
@@ -43,7 +41,7 @@ impl Store {
         let all = self.tasks_there()?;
         let is_it = |it: &Task| it.page == edit.content && it.local == edit.about;
         if let Some(mut task) = all.into_iter().find(is_it) {
-            tick(&mut task, edit);
+            task.set_done(edit.is_on(), edit.made);
             let sql = "UPDATE task SET data = ?2 WHERE id = ?1";
             self.db
                 .execute(sql, params![task.id as i64, to_json(&task)?])?;
@@ -60,7 +58,8 @@ impl Store {
         all.map(|data| from_json(&data?)).collect()
     }
 
-    /// Takes the place of all that are there, and tells whether that changed anything. One of a page
+    /// Takes the place of all that are there, and tells whether that changed anything or
+    /// these are the first. One of a page
     /// that isn't in the copy is left out.
     pub fn replace_tasks(&mut self, tasks: &[Task]) -> Result<bool, StoreError> {
         let old = match self.tasks_there() {
@@ -68,6 +67,7 @@ impl Store {
             Err(StoreError::Damaged) => None,
             old => Some(old?),
         };
+        let is_first = !self.knows_tasks()?;
         let change = self.change()?;
         change.execute("DELETE FROM task", [])?;
         for it in tasks {
@@ -77,17 +77,9 @@ impl Store {
                 change.prepare_cached(sql)?.execute(row)?;
             }
         }
+        let sql = "INSERT OR REPLACE INTO setting (name, value) VALUES (?1, 'yes')";
+        change.execute(sql, [DONE])?;
         change.commit()?;
-        Ok(old != Some(self.tasks_there()?))
-    }
-}
-
-fn tick(task: &mut Task, edit: &WikiEdit) {
-    let done = edit.data["to"] == true;
-    if task.done != done {
-        task.done = done;
-        task.done_at = done.then_some(edit.made);
-        // Sync brings the name.
-        task.done_by = None;
+        Ok(is_first || old != Some(self.tasks_there()?))
     }
 }

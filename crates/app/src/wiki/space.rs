@@ -154,6 +154,14 @@ pub fn menu(menu: PopupMenu, about: &About, shell: &WeakEntity<Shell>) -> PopupM
         },
     ));
     let menu = menu.item(item(
+        "Tasks",
+        IconName::SquareCheck,
+        |shell, id, window, cx| {
+            let space = id.to_string();
+            shell.go(Screen::Wiki(WikiScreen::SpaceTasks { space }), window, cx);
+        },
+    ));
+    let menu = menu.item(item(
         "Templates",
         IconName::LayoutGrid,
         |shell, id, window, cx| {

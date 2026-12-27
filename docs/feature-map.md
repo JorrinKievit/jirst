@@ -303,7 +303,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F252 | Find and replace | 7 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
 | F253 | Emoji, header image and width of a page | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/make-your-page-and-its-title-more-memorable/) |
 | F254 | Page status | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-a-status-to-your-page-or-blog/) |
-| F255 | Action items and your tasks | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-action-items-and-mentions/) |
+| F255 | Action items and your tasks | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-action-items-and-mentions/) |
 | F256 | Live docs | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-and-collaborate-in-real-time-with-live-docs/) |
 
 ## Confluence: working together

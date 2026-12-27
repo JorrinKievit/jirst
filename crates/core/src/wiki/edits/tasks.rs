@@ -108,7 +108,8 @@ fn is_ticked(node: &Value, local: &str) -> Option<bool> {
     inner.find_map(|it| is_ticked(it, local))
 }
 
-fn tick(node: &mut Value, local: &str, done: bool) {
+/// The state of the action item with this id, in a text.
+pub fn tick(node: &mut Value, local: &str, done: bool) {
     if is_task(node) && node["attrs"]["localId"] == local {
         node["attrs"]["state"] = if done { "DONE" } else { "TODO" }.into();
     }

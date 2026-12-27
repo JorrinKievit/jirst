@@ -343,6 +343,40 @@ pub fn tick(document: &Value, at: usize) -> Option<Value> {
     found.then_some(document)
 }
 
+/// What a list of action items knows of one in a text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskAt {
+    /// Its `localId`. Without one, nobody but its text knows it.
+    pub local: Option<String>,
+    pub done: bool,
+    pub words: String,
+}
+
+/// Task [`Task::at`] of a document. `None` when it isn't there.
+pub fn task_at(document: &Value, at: usize) -> Option<TaskAt> {
+    fn find(node: &Value, left: &mut usize) -> Option<TaskAt> {
+        if is_task(node) {
+            if *left == 0 {
+                let attrs = &node["attrs"];
+                let line = words(&inlines(node));
+                return Some(TaskAt {
+                    local: string(&attrs["localId"]),
+                    done: attrs["state"] == "DONE",
+                    // One with blocks in it has no line of its own.
+                    words: match line.trim() {
+                        "" => plain(node),
+                        line => line.into(),
+                    },
+                });
+            }
+            *left -= 1;
+        }
+        content(node).iter().find_map(|it| find(it, left))
+    }
+    let mut left = at;
+    find(document, &mut left)
+}
+
 fn blocks(node: &Value) -> Vec<Block> {
     let mut out = Vec::new();
     for child in content(node) {
@@ -1375,6 +1409,17 @@ mod tests {
         assert_eq!(tick(&before, 1), Some(document("DONE", "DONE")));
         assert_eq!(tick(&before, 2), Some(document("TODO", "TODO")));
         assert_eq!(tick(&before, 3), None);
+        let at = |at| task_at(&before, at);
+        let one = |words: &str, done: bool| TaskAt {
+            local: Some(words.into()),
+            done,
+            words: words.into(),
+        };
+        assert_eq!(
+            [0, 1, 2].map(at),
+            [one("a", false), one("b", false), one("b", true)].map(Some)
+        );
+        assert_eq!(at(3), None);
     }
 
     /// A page with everything from the test site, as it came back after saving. `confluence_sent`

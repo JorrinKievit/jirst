@@ -25,14 +25,15 @@ use jirst_core::{
     edits::is_new,
     store::StoreError,
     wiki::{
-        Asked, Content, Kind, Life, Limits, Restrictions, Space, Store, WikiAsk, WikiEvent,
+        Asked, Content, Kind, Life, Limits, Of, Restrictions, Space, Store, Task as ActionItem,
+        WikiAsk, WikiEvent,
         calls::{
             classification::{self, Level},
             people, restrictions,
             space_people::{self, SpacePeople},
             spaces::{self, Theme},
             states::{self, Choices},
-            tree, watch,
+            tasks, tree, watch,
         },
         edits::{Audience, NotNow, Undo, Weighing, Why, WikiEdit, WikiState},
         macros::Reach,
@@ -45,7 +46,9 @@ use super::{
     links::{How, with_shell},
     owner,
     page::{PageView, Where, has_text},
-    page_labels, restrict, share, space,
+    page_labels, restrict,
+    screens::WikiScreen,
+    share, space,
     space_settings::{SettingsView, settings},
     status, title_look,
     trash::{TrashView, is_of_trash},
@@ -81,6 +84,8 @@ pub trait AskAround: Send + Sync {
     fn themes(&self) -> Result<Vec<Theme>, Asked>;
     /// The key of the theme of a space, by the key of that space.
     fn theme(&self, space: &str) -> Result<Option<String>, Asked>;
+    /// The action items of a space, page or person, open and done.
+    fn tasks(&self, of: &Of) -> Result<Vec<ActionItem>, Asked>;
 }
 
 impl AskAround for WikiAsk {
@@ -156,6 +161,15 @@ impl AskAround for WikiAsk {
     fn theme(&self, space: &str) -> Result<Option<String>, Asked> {
         self.ask(|it| spaces::theme(it, space))
     }
+
+    fn tasks(&self, of: &Of) -> Result<Vec<ActionItem>, Asked> {
+        let all = self.ask(|it| tasks::tasks(it, of))?;
+        if all.is_empty() {
+            // A dead login finds nothing either.
+            self.check_sign_in()?;
+        }
+        Ok(all)
+    }
 }
 
 /// The content that an action is about.
@@ -222,14 +236,7 @@ impl Target {
 
     /// Why this person can't change what is around it.
     pub fn no_change(&self) -> Option<&'static str> {
-        match self.content.status {
-            Life::Trashed => return Some("This is in the trash"),
-            Life::Archived => return Some("This is archived"),
-            Life::Current | Life::Draft => {}
-        }
-        let may = self.content.operations.as_ref();
-        let may = may.is_none_or(|it| it.iter().any(|it| it == "update"));
-        (!may).then_some("You can only look at this")
+        no_change(&self.content)
     }
 
     /// The nearest thing above it that only some people can see.
@@ -258,6 +265,18 @@ impl Target {
     }
 }
 
+/// Why this person can't change this.
+pub fn no_change(it: &Content) -> Option<&'static str> {
+    match it.status {
+        Life::Trashed => return Some("This is in the trash"),
+        Life::Archived => return Some("This is archived"),
+        Life::Current | Life::Draft => {}
+    }
+    let may = it.operations.as_ref();
+    let may = may.is_none_or(|it| it.iter().any(|it| it == "update"));
+    (!may).then_some("You can only look at this")
+}
+
 pub struct Action {
     pub name: fn(&Target) -> &'static str,
     pub icon: IconName,
@@ -284,7 +303,7 @@ fn has_words(it: &Target) -> bool {
 }
 
 /// From top to bottom in the menu.
-pub const ACTIONS: [Action; 16] = [
+pub const ACTIONS: [Action; 17] = [
     Action {
         name: |it| match has_words(it) {
             true => "Rename",
@@ -427,6 +446,17 @@ pub const ACTIONS: [Action; 16] = [
         asks: false,
         run: title_look::turn_width,
     },
+    Action {
+        name: |_| "Tasks on this page",
+        icon: IconName::SquareCheck,
+        is_there: has_words,
+        why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        asks: false,
+        run: |shell, id, window, cx| {
+            let id = id.to_string();
+            shell.go(Screen::Wiki(WikiScreen::PageTasks { id }), window, cx);
+        },
+    },
 ];
 
 /// The menu has a line before each of these: what takes something out of the tree is apart.
@@ -510,6 +540,7 @@ const RUNS: [Run; ACTIONS.len()] = [
     run_at::<13>,
     run_at::<14>,
     run_at::<15>,
+    run_at::<16>,
 ];
 
 /// Those that the page someone reads allows. The palette has no grey rows.
@@ -630,6 +661,7 @@ impl Shell {
             self.tell_tree(&WikiEvent::Tree(space), cx);
         }
         self.tell_home(&WikiEvent::Changed(vec![id]), cx);
+        self.tell_tasks(&WikiEvent::Edits, cx);
         self.wiki.finder.update(cx, |finder, cx| {
             finder.hear(&WikiEvent::Changed(vec![id]), cx);
         });

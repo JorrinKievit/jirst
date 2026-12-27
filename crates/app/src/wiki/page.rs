@@ -33,7 +33,9 @@ use jirst_core::{
     wiki::{
         Asked, Content, FileOf, Kind, LayerKind, Space, Store, Text, Version, WikiEvent,
         calls::{comments::who_likes, content::link_address},
-        edits::{DELETE_VERSION, DraftPlace, RESTORE_VERSION, Remark, WikiEdit, WikiState},
+        edits::{
+            DELETE_VERSION, DraftPlace, RESTORE_VERSION, Remark, WikiEdit, WikiState, tick_in_text,
+        },
         links::{link_to, make_whole},
         reading_time,
     },
@@ -58,7 +60,9 @@ use super::{
     page_files::{DROP, NOT_ALLOWED, may_add},
     related,
     screens::WikiScreen,
-    side_panel, title_look,
+    side_panel,
+    tasks::NO_ID,
+    title_look,
     versions::{self, Asks, History},
 };
 use crate::{
@@ -66,7 +70,7 @@ use crate::{
     new_files,
     palette::Command,
     panel::{
-        rich_text::{Around, Open, Picture, Reader, RichText, Title},
+        rich_text::{Around, Open, Picture, Reader, RichText, TickFn, Title},
         title_of_item,
     },
     screens::Screen,
@@ -353,6 +357,10 @@ pub struct PageView {
     pub new_cover: Option<(String, Picture)>,
     /// Someone changed it while this person was reading.
     newer: Option<Text>,
+    /// Boxes in the text that were pressed and aren't in the copy yet: the number of the press, the
+    /// id in the text, and whether it is done.
+    ticking: Vec<(u64, String, bool)>,
+    presses: u64,
     pub reader: Entity<Reader>,
     pub(super) around: Rc<Around>,
     /// For parts of an old text: macros are only a box there.
@@ -520,6 +528,8 @@ impl PageView {
                 refused: Vec::new(),
                 new_cover: None,
                 newer: None,
+                ticking: Vec::new(),
+                presses: 0,
                 reader,
                 around: Rc::new(around),
                 around_still,
@@ -908,7 +918,11 @@ impl PageView {
 
     fn take_text(&mut self, text: Option<Text>, cx: &mut Context<Self>) {
         // A copy that starts again has none for a while.
-        let Some(text) = text else { return };
+        let Some(mut text) = text else { return };
+        // The copy can be behind what someone pressed a moment ago.
+        for (_, local, done) in &self.ticking {
+            tick_in_text(&mut text.doc, local, *done);
+        }
         let Some(old) = &self.text else {
             return self.show_text(text, cx);
         };
@@ -1367,6 +1381,58 @@ impl PageView {
         database.update(cx, |it, cx| it.follow(title, url, trouble, cx));
     }
 
+    /// What a press on the box of an action item does. `None` when this person can't tick here.
+    fn ticks(&self, cx: &Context<Self>) -> Option<Rc<TickFn>> {
+        let about = self.about.as_ref()?;
+        // What nobody published has no action items in Confluence yet.
+        let is_there = self.text.as_ref().is_some_and(|it| it.version.is_some());
+        if !is_there || self.first.is_some() || about.target.no_change().is_some() {
+            return None;
+        }
+        let page = cx.weak_entity();
+        Some(Rc::new(move |at, _, cx| {
+            let _ = page.update(cx, |page, cx| page.tick(at, cx));
+        }))
+    }
+
+    /// It shows at once, so a second press takes it back, also before the copy has the first.
+    pub(super) fn tick(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(text) = &self.text else { return };
+        let task = adf::task_at(&text.doc, at).zip(adf::tick(&text.doc, at));
+        let Some((task, doc)) = task else { return };
+        let Some(local) = task.local else {
+            return self.say(NO_ID, cx);
+        };
+        let text = Text {
+            doc,
+            ..text.clone()
+        };
+        // What someone else published still waits for "Show".
+        let newer = self.newer.take();
+        self.show_text(text, cx);
+        self.newer = newer;
+        cx.notify();
+        self.presses += 1;
+        let press = self.presses;
+        self.ticking.push((press, local.clone(), !task.done));
+        let (id, page) = (self.id, cx.weak_entity());
+        let tick = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+            let ticking = shell.tick_task((id, local), !task.done, &task.words, cx);
+            let telling = cx.spawn(async move |_, cx| {
+                let is_ticked = ticking.await;
+                let _ = page.update(cx, |page, cx| {
+                    page.ticking.retain(|it| it.0 != press);
+                    if !is_ticked {
+                        // It shows what the copy has.
+                        page.read(cx);
+                    }
+                });
+            });
+            telling.detach();
+        };
+        self.shell_later(tick, cx);
+    }
+
     fn follow_heading(&mut self, cx: &mut Context<Self>) {
         let now = self.reader.read(cx).heading_in_view();
         if now != self.heading {
@@ -1720,7 +1786,7 @@ impl Render for PageView {
         let id = SharedString::from(format!("content-{}", self.id));
         let text = RichText::page(id, &self.reader, self.around.clone(), cx);
         let text = text.above(part(HEADER)).below(part(BELOW));
-        let text = text.width(self.text_width());
+        let text = text.width(self.text_width()).on_tick(self.ticks(cx));
         let named = self.shown_title();
         let text = text.label(named.unwrap_or_else(|| self.kind().into()));
         let database = self.database.clone().map(|database| {

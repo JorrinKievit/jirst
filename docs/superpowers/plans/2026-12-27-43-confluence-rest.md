@@ -107,17 +107,24 @@ Tests: `never_opened_in_the_browser`, `fields_come_later`, `field_deleted_elsewh
 
 ### Task 3: Action items and tasks (C42)
 
-**Files:** Create `crates/app/src/wiki/tasks.rs`, `crates/core/src/wiki/tasks.rs`.
+**Files:** Create `crates/app/src/wiki/tasks.rs`, `crates/core/src/wiki/tasks.rs`. Modify `crates/app/src/wiki/{page,actions,space}.rs`, `crates/core/src/wiki/store/tasks.rs`.
+
+**Public:** `WikiScreen::{Tasks, SpaceTasks { space }, PageTasks { id }, PersonTasks { id }}`; `Shell::tick_task((page, local id), done, words)`, which gives the message with "Undo"; `Store::{task_rows, lay_ticks, ticks, knows_tasks}`; `Task::{day, words}`; `adf::task_at`.
 
 **Behaviour**
-- **Tasks:** what is assigned to you, what you made, and per space or page. Open or done, with date, page and who gave it. Late ones first in red. Ticking works here with undo, **with C17** in the page, and **with C56** in a report.
-- Yours come from the tasks of C14, each round when the screen is open, and offline from the copy. Those of a space, page or person are asked with `tasks(Of::…)`, also between two colleagues. Offline that list says that it only has yours.
-- In a page: a tick doesn't need the editor. **With C28:** in the editor person, date, and Enter for the next one.
-- A ticked task makes a version of the page. Many ticks on one page go one by one, and an open draft follows (C26).
+- **Tasks:** what is assigned to you, what you made, and per space, page or person. To do or done, with date, page and who gave it. Late ones first in red, those without a date last. Ticking works here with undo, and in the page. **With C56:** in a report.
+- A list per space is in the menu of that space, one per page in "…" of the page, and "Of someone…" and "In a space…" are in the button at the top and in the palette. **With C54:** a way from a profile to `PersonTasks`.
+- Yours come from the tasks of C14, once a minute while the screen is open, and offline from the copy. Until sync asked once, the screen says that your tasks aren't here yet, because an empty table isn't "nothing to do". Those of a space, page or person are asked with `tasks(Of::…)`, also between two colleagues. Until there is an answer, and offline, that list has only yours and says so.
+- What was ticked stays in its place until the list opens again, so another press takes it back. What comes from sync while the pointer is on the rows waits for "Show what changed".
+- Measured on 2026-12-28: after the `PUT` of a tick both the list of the page and that of the space have it at once (6 of 6, within 0.3 seconds), and in the text of the page only `state` changes. A list of action items in a page that is new took a second.
+- An answer can be from before the tick of a moment ago. So the screen remembers which ticks waited, and lays those that arrived on the old answer until the next one. It takes a waiting tick that someone discards for one that arrived, so without a connection that one shows as done in a list of others until Confluence answers.
+- **The day** is the one in the text. `dueAt` is midnight where the account is, so in UTC it is often the day before, and this computer can be in another zone. Without a date in the text it is the nearest midnight in UTC.
+- In a page: a tick doesn't need the editor. It is there for who may edit the page. In the editor person and date are pieces of the line, and Enter makes the next one (C28).
+- A ticked task makes a version of the page. Many ticks on one page go one by one, and an open draft follows (C26). An open editor shows a tick from elsewhere once Confluence has it, like any other new version.
 
-**Help** (`add-action-items-and-mentions`, `insert-the-task-report-macro`).
+**Help** (`add-action-items-and-mentions`, `insert-the-task-report-macro`). Left out: opening Rovo or another agent from a mention, which only the browser does; mentioning a team, because the editor of Jirst offers people only; that a mention sends an email only the first time, which Confluence does by itself. The notification for who gets an action item is C41's. The report itself, with its filters, columns and order, is C56's, and its form came with C36.
 
-Tests: `tasks_of_a_space` (Kim gives Bob a task on a page that I can read: it is there), `tick_while_editing`, `tick_offline`, `late_in_my_time_zone`, `task_removed_from_its_page`, `two_hundred_tasks`, `focus_after_ticking`, `spoken`.
+Tests: `tasks_of_a_space` (Kim gives Bob a task on a page that I can read: it is there), `late_in_my_time_zone`, `task_removed_from_its_page`, `no_tasks_is_news_once`, `two_hundred_tasks` (300, half of them ticked) in the core, and `spoken`, `focus_after_ticking`, `refused_tick`, `not_allowed`, `space_without_a_connection`, `tick_arrives_in_an_asked_list`, `tick_from_elsewhere`, `tick_while_news_waits`, `tick_while_reading`, `news_between_two_presses`, `page_to_look_at`, `tick_while_editing` in the app. Ticking without a connection and losing the answer were tested with C26.
 
 ### Task 4: Templates on screen (C43)
 

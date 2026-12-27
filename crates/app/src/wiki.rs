@@ -62,6 +62,7 @@ pub mod space_settings;
 mod space_shortcuts;
 pub mod spaces;
 mod status;
+pub mod tasks;
 mod template_edit;
 mod template_form;
 pub mod templates;
@@ -107,6 +108,8 @@ mod search_tests;
 mod space_settings_tests;
 #[cfg(test)]
 mod space_tests;
+#[cfg(test)]
+mod tasks_tests;
 #[cfg(test)]
 mod template_tests;
 #[cfg(test)]
