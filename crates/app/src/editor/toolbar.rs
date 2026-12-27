@@ -199,10 +199,15 @@ pub const TOOLBAR: &[Tool] = &[
         has_room.then(|| button("tasks", name, icon, is_on, Command::Tasks, cx))
     },
     line,
-    |_, bar, cx| {
+    |text, bar, cx| {
         let is_on = bar.state.marks.link.is_some();
         let has_room = bar.has("Link");
-        has_room.then(|| button("link", "Link", IconName::Link, is_on, Command::Link, cx))
+        // Its key is another one in Confluence.
+        let command = match text.is_on_page() {
+            true => Command::LinkOnPage,
+            false => Command::Link,
+        };
+        has_room.then(|| button("link", "Link", IconName::Link, is_on, command, cx))
     },
     mention,
     emoji,

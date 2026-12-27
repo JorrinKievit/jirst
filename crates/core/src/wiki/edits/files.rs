@@ -619,6 +619,31 @@ impl Store {
         Ok(mark)
     }
 
+    /// The same for a text that has these marks. When one of them is this file, that is the one.
+    pub fn keep_file_once(
+        &mut self,
+        name: &str,
+        from: FileBytes,
+        marks: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<String, FileError> {
+        let mark = self.keep_file(name, from, now)?;
+        let (Some(new), Some(bytes)) = (self.new_file(&mark)?, self.file_bytes(&mark)?) else {
+            // Too large to look at.
+            return Ok(mark);
+        };
+        for old in marks {
+            let is_same = |it: crate::wiki::NewFile| it.name == new.name && it.size == new.size;
+            if self.new_file(old)?.is_some_and(is_same)
+                && self.file_bytes(old)?.as_ref() == Some(&bytes)
+            {
+                drop_file(&self.db, &mark)?;
+                return Ok(old.clone());
+            }
+        }
+        Ok(mark)
+    }
+
     /// Adds a file to a page, whatever is in its text. When the page has the name already, it gets
     /// another one, such as "image 2.png". Gives the id of the edit.
     pub fn add_file(

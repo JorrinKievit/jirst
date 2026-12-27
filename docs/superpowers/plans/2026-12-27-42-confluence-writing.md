@@ -669,7 +669,7 @@ Also left out:
 
 ### Task 13: Pictures, files and links in the editor (C38)
 
-**Files:** Modify `crates/app/src/editor/insert.rs`, `crates/app/src/new_files.rs`. Create `crates/app/src/wiki/{edit_media,edit_link,missing_page}.rs`.
+**Files:** Modify `crates/app/src/editor/{insert,popup}.rs`, `crates/app/src/new_files.rs`, `crates/app/src/wiki/{edit,media,page}.rs`. Create `crates/core/src/editor/{media,links}.rs`, `crates/core/src/wiki/edits/missing.rs`, `crates/app/src/editor/media.rs`, `crates/app/src/wiki/{choices,edit_media,edit_link,missing_page}.rs`.
 
 **Behaviour**
 - Drop, paste or choose pictures and files. They show at once from this computer, and go to Confluence with "Publish". A file already on the page can be used again.
@@ -679,9 +679,73 @@ Also left out:
 - A link inside the site keeps working after a rename, because it goes by id.
 - An anchor where you choose.
 
-**Help** (`work-with-images-videos-and-files`, `insert-and-manage-links-on-your-pages`, `insert-links-and-anchors`). Left out: signing in at other services for their previews.
+**Decided while building**
+- A new file is kept in the copy with a mark, as C28 does. The text has `jirst:<mark>` until Confluence has the file. The same file twice in one text has one mark.
+- A picture stands below the block with the caret, so no word is cut in two. A picture without a known size becomes a tile.
+- Pasting from another text gets the files first, and then pastes everything in one step, at the place where the caret was. If the text changed meanwhile, it goes where the caret is now. Publishing waits until it is there, and closing the editor says that it was lost. A file that doesn't come is there by its name, and a message says why.
+- Pulling at a side of a picture gives whole pixels, because Confluence cuts off the rest. A width in the dialog goes from 24 to 1800.
+- A caption has one or two lines of text. What isn't text in the field for it doesn't go into the caption.
+- A picture can go from its own block into the line and back. It can't become a tile directly, because a tile has no size, caption or border.
+- `[Title]` becomes a link with the next letter, and `[Title]()` at once. The address has the key of the space and the title, so Confluence finds the page once it is there.
+- A page counts as missing only when everything of Confluence is copied. Until then its link looks like any other.
+- When a page is made, a message offers to point the links in your own pages to its id. Drafts stay drafts, and the other pages are published. Jirst remembers the title of the link that a page was started from until it closes.
+- A link to a heading that changed says that its part isn't on the page any more. Confluence doesn't change those links either.
+- How links to a site show is remembered on this computer, when someone presses "Show as" in the dialog. Without that it is the title. A pasted address becomes a card or an embed only when it is alone in its paragraph.
+- While a dialog about a place in the text is open, nothing of someone else comes into the text. It comes when the dialog closes.
+- Only a picture can take the place of a picture.
+- An email address shows as words too.
+- An anchor is a macro, so C36 puts it in. Links to one are built here.
+- The address of a video asks whether it shows in the page (C36), and doesn't get its title then.
+- A link to a part of the page itself shows as words, because it has no title to get. A space in the name goes as `%20`: Confluence keeps only the `#` otherwise (measured).
 
-Tests: `picture_then_publish_offline`, `delete_and_undo_a_new_picture`, `same_picture_twice` (one file), `media_from_another_page` (copied, because Confluence shows it only there), `link_to_a_heading_that_changes`, `javascript_address`, `twenty_pictures_at_once`, `spoken`.
+**Help** (`work-with-images-videos-and-files`, `insert-and-manage-links-on-your-pages`, `insert-links-and-anchors`). Read as summaries on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| Add pictures and files with the toolbar, `/`, dragging or pasting | Built. The button in the toolbar is for C49 |
+| Choose one that the page has already | Built, "File of this page" |
+| Handles at the sides, or a width in pixels | Built, and the height follows |
+| A percentage becomes pixels | Built by C23, for old pages |
+| Alignment, and text around it | Built |
+| Caption, border with a size and colour | Built, with the three borders of Confluence |
+| Alt text, and a link on the picture | Built |
+| In the line or as a block, and a file in the line or as a tile | Built |
+| Look at it large while editing, and download it | Built |
+| Comment on a picture | Shown since C31, made in the browser |
+| Films play on the page | Left out: they open in the player of the computer |
+| Films of YouTube, Vimeo and Flickr | Built by C36, as a macro |
+| A link with Ctrl+K, over words or without | Built |
+| Search all content, or paste an address | Built, and also work items, files, people and headings |
+| A pasted address gets its title, and Ctrl+Z makes it plain | Built |
+| Pasting an address over words makes them a link | Built by C27 |
+| Change the words, the look and the address of a link | Built |
+| A look for each site | Built for the exact name of the site. Not with its subdomains, and not for one address |
+| The look for new links in the settings of the account | Left out, no API |
+| Links to headings and anchors, here and on another page | Built: `#words`, and `Title#words` for another page |
+| A link to a comment | Built by C31: copy its link and paste it |
+| `mailto:` | Built |
+| A link to a file | Built, it goes to the newest version |
+| A page that doesn't exist yet, in red | Built |
+| The list "Undefined" in the settings of a space | Left out here, C45 has the pages that nothing links to |
+| Signing in at other services for their previews | Left out |
+| Rovo | Left out |
+
+| Test | Asserts |
+|---|---|
+| `picture_then_publish_offline` | it shows at once and on the page after that, and its file goes before the text |
+| `delete_and_undo_a_new_picture` | back with "Redo", and without it no file goes out |
+| `same_picture_twice` | one file |
+| `media_from_another_page` | the page gets a file of its own, because Confluence shows one only there |
+| `media_from_another_page_offline` | the words come, with the name of the picture |
+| `link_to_a_heading_that_changes` | goes there, and says so when it is gone |
+| `javascript_address` | refused in the dialog of a link and in that of a picture |
+| `twenty_pictures_at_once` | in order, in one step, with a file as a tile and a message about a folder |
+| `pasted_address` | its title, plain after Ctrl+Z, and the look that someone chose for the site |
+| `selected_words_stay` | also with the keyboard back in the text |
+| `page_that_does_not_exist` | red, and only the links in my own pages go to it by id |
+| `look_of_a_picture` | everything in the dialog is one step |
+| `anchor`, `file_of_this_page_again` | a link finds the anchor, and nothing is sent twice |
+| `spoken` | each field and button has a name |
 
 ### Task 14: Live docs, offline and conflicts on screen (C39)
 

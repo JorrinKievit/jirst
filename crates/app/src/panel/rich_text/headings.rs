@@ -158,6 +158,7 @@ pub(super) fn task_words(task: &Task, around: &Around, cx: &App) -> (Words, bool
     let named = with_titles(&task.text, around, cx);
     let extra = Extra {
         comments: &*around.comments,
+        is_missing: &*around.is_missing,
         late_before: today,
     };
     let is_late = |it: &Inline| matches!(it, Inline::Date(date) if Some(*date) < today);

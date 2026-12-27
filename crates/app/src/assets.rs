@@ -63,6 +63,7 @@ icon_assets!(
         Globe,
         GripVertical,
         Hash,
+        Heading,
         Heading1,
         Heading2,
         Heading3,

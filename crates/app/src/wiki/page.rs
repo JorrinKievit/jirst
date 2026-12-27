@@ -291,6 +291,8 @@ pub enum Trouble {
     Unread,
 }
 
+/// What a link shows instead of its address, and whether it goes to a page that doesn't exist.
+type Titles = Rc<RefCell<HashMap<String, (Option<Title>, bool)>>>;
 type AskAddress = Arc<dyn Fn(u64) -> Option<Option<String>> + Send + Sync>;
 
 pub struct PageView {
@@ -356,7 +358,7 @@ pub struct PageView {
     /// For parts of an old text: macros are only a box there.
     pub(super) around_still: Rc<Around>,
     pub(super) macros: Rc<PageMacros>,
-    titles: Rc<RefCell<HashMap<String, Option<Title>>>>,
+    titles: Titles,
     files: Rc<RefCell<HashMap<String, SharedString>>>,
     pub(super) media: Entity<PageMedia>,
     /// Still on the way there.
@@ -1057,6 +1059,10 @@ impl PageView {
         }
         let is_own = |ids: &[u64]| ids.contains(&self.id);
         let is_near = |ids: &[u64]| self.about.as_ref().is_some_and(|it| it.has_any(ids));
+        if let WikiEvent::Made { .. } | WikiEvent::Tree(_) = event {
+            // A link can go to a page that is there now.
+            self.titles.borrow_mut().clear();
+        }
         // A text can show a file of another page.
         match event {
             WikiEvent::Gone(ids) if !is_own(ids) => {
@@ -1437,7 +1443,7 @@ fn around(
     site: &SiteUrl,
     copy: &WikiCopy,
     jira: LocalCopy,
-    titles: &Rc<RefCell<HashMap<String, Option<Title>>>>,
+    titles: &Titles,
     files: &Rc<RefCell<HashMap<String, SharedString>>>,
     media: &Entity<PageMedia>,
     cx: &Context<PageView>,
@@ -1479,6 +1485,51 @@ fn around(
     let known = media.read(cx).known.clone();
     let about = known.clone();
     let (titles, site, copy) = (titles.clone(), site.clone(), copy.clone());
+    let about_link = move |url: &str| {
+        if let Some(known) = titles.borrow().get(url) {
+            return known.clone();
+        }
+        let plain = |it: Content| Title {
+            text: it.title,
+            status: None,
+        };
+        let known = match permalink::read(url, &site) {
+            SiteLink::Item(key) => {
+                let store = jira.store.borrow();
+                (store.as_ref().and_then(|it| title_of_item(it, &key)), false)
+            }
+            SiteLink::Content { id, .. } => {
+                let content = copy.read(|store| store.content(id));
+                (content.ok().flatten().flatten().map(plain), false)
+            }
+            SiteLink::ByTitle {
+                space,
+                title,
+                posted: None,
+                ..
+            } => {
+                let found = copy.read(|store| {
+                    let spaces = store.spaces()?;
+                    let space = spaces.iter().find(|it| it.key.eq_ignore_ascii_case(&space));
+                    let Some(space) = space else {
+                        return Ok((None, false));
+                    };
+                    match store.find_title(space.id, &title, None)? {
+                        Some(id) => Ok((store.content(id)?, false)),
+                        // Until everything is here, the page can still come.
+                        None => Ok((None, store.is_copied()?)),
+                    }
+                });
+                let (content, is_missing) = found.ok().flatten().unwrap_or_default();
+                (content.map(plain), is_missing)
+            }
+            _ => (None, false),
+        };
+        titles.borrow_mut().insert(url.into(), known.clone());
+        known
+    };
+    let about_link = Rc::new(about_link);
+    let is_missing = about_link.clone();
     Around {
         open: Rc::new(open),
         beside: Some(Rc::new(move |open, how, window, cx| {
@@ -1494,28 +1545,9 @@ fn around(
         picture: Box::new(move |media, _| known.borrow_mut().look(media)),
         about_file: Box::new(move |media| about.borrow().about(media)),
         attachment: Box::new(move |id| names.borrow().get(id).map(|it| it.to_string())),
-        title: Box::new(move |url| {
-            if let Some(known) = titles.borrow().get(url) {
-                return known.clone();
-            }
-            let title = match permalink::read(url, &site) {
-                SiteLink::Item(key) => {
-                    let store = jira.store.borrow();
-                    store.as_ref().and_then(|it| title_of_item(it, &key))
-                }
-                SiteLink::Content { id, .. } => {
-                    let content = copy.read(|store| store.content(id));
-                    let content = content.ok().flatten().flatten();
-                    content.map(|it| Title {
-                        text: it.title,
-                        status: None,
-                    })
-                }
-                _ => None,
-            };
-            titles.borrow_mut().insert(url.into(), title.clone());
-            title
-        }),
+        title: Box::new(move |url| about_link(url).0),
+        is_missing: Box::new(move |url| is_missing(url).1),
+        has_new_files: true,
         has_page: Cell::new(true),
         on_heading: Some(Rc::new(move |name, window, cx| {
             let Some(page) = heading.upgrade() else {

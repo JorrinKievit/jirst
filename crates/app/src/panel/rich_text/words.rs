@@ -135,13 +135,24 @@ fn commented(look: &mut Look, how: Commented, cx: &App) {
 }
 
 /// Makes words look like a link.
-fn link(look: &mut Look, cx: &App) {
+pub fn link(look: &mut Look, cx: &App) {
     let roles = cx.roles();
     look.style.color = Some(roles.accent_text);
     look.style.underline = Some(UnderlineStyle {
         thickness: px(1.),
         color: Some(roles.line_input),
         wavy: false,
+    });
+}
+
+/// A link to a page that doesn't exist yet. The wave says so too, for who doesn't see red.
+pub fn missing(look: &mut Look, cx: &App) {
+    let roles = cx.roles();
+    look.style.color = Some(roles.danger);
+    look.style.underline = Some(UnderlineStyle {
+        thickness: px(1.),
+        color: Some(roles.danger),
+        wavy: true,
     });
 }
 
@@ -203,7 +214,13 @@ pub fn special(inline: &Inline, cx: &App) -> Option<(String, Look)> {
             link(&mut look, cx);
             look.style.color = Some(roles.text_muted);
             match inline {
-                Inline::Macro(it) => super::macro_name(it),
+                Inline::Macro(it) => {
+                    let name = super::macro_name(it);
+                    match it.anchor() {
+                        Some(anchor) => name.map(|name| format!("{name}: {anchor}")),
+                        None => name,
+                    }
+                }
                 Inline::Unknown { kind, .. } => Some(super::cannot_show(kind)),
                 _ => None,
             }
@@ -232,6 +249,8 @@ pub fn raised_or_lowered(text: &str, marks: &Marks) -> Option<String> {
 struct LinkTo {
     words: Range<usize>,
     open: Open,
+    /// The page isn't there yet.
+    is_missing: bool,
 }
 
 #[derive(Default)]
@@ -273,6 +292,8 @@ fn escaped(text: &str) -> String {
 pub struct Extra<'a> {
     /// How words with this comment look, by its id.
     pub comments: &'a dyn Fn(&str) -> Commented,
+    /// Whether this address is that of a page that doesn't exist yet.
+    pub is_missing: &'a dyn Fn(&str) -> bool,
     /// Dates before this day are red.
     pub late_before: Option<NaiveDate>,
 }
@@ -294,6 +315,9 @@ impl Words {
                     let small = raised_or_lowered(text, set);
                     let link = set.link.as_deref().and_then(Open::link);
                     let mut look = marks(set, cx);
+                    if set.link.as_deref().is_some_and(extra.is_missing) {
+                        missing(&mut look, cx);
+                    }
                     let looks = set.comments.iter().map(|id| (id, (extra.comments)(id)));
                     let shown: Vec<_> = looks.filter(|it| it.1 != Commented::Not).collect();
                     let how = shown.iter().map(|it| it.1).max();
@@ -324,6 +348,9 @@ impl Words {
                         look.style.color = Some(cx.roles().danger);
                         look.background = Some(cx.roles().danger_tint);
                     }
+                    if matches!(inline, Inline::Link { url } if (extra.is_missing)(url)) {
+                        missing(&mut look, cx);
+                    }
                     let open = match inline {
                         Inline::Link { url }
                         | Inline::Media(Media {
@@ -347,7 +374,16 @@ impl Words {
                 words.text.push_str("  ");
             }
             let start = words.text.len();
+            let link = match inline {
+                Inline::Text { marks, .. } => marks.link.as_ref(),
+                Inline::Link { url } => Some(url),
+                _ => None,
+            };
+            let leads = open.is_some();
             words.push(&text, look, open);
+            if let Some(last) = words.links.last_mut().filter(|_| leads) {
+                last.is_missing |= link.is_some_and(|it| (extra.is_missing)(it));
+            }
             if !marked.is_empty() {
                 words.commented.push((start..words.text.len(), marked));
             }
@@ -466,7 +502,11 @@ impl Words {
             Some(last) if last.words.end == start && last.open == open => {
                 last.words.end = words.end
             }
-            _ => self.links.push(LinkTo { words, open }),
+            _ => self.links.push(LinkTo {
+                words,
+                open,
+                is_missing: false,
+            }),
         }
     }
 }
@@ -639,6 +679,10 @@ impl Line {
             let words = SharedString::from(&self.text[link.words.clone()]);
             let (role, label) = match &link.open {
                 Open::Comments(_) => (Role::Button, format!("Comment on: {words}").into()),
+                _ if link.is_missing => {
+                    let label = format!("{words}: this page doesn't exist yet");
+                    (Role::Link, label.into())
+                }
                 _ => match &self.about {
                     Some(about) => (Role::Link, format!("{words}: {about}").into()),
                     None => (Role::Link, words.clone()),

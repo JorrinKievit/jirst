@@ -13,8 +13,9 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, Pixels,
-    Render, Role, SharedString, Subscription, Task, WeakEntity, Window, actions,
+    AnyElement, AnyWeakEntity, App, AsyncWindowContext, Context, Entity, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, Pixels, Render, Role, SharedString, Subscription, Task, WeakEntity,
+    Window, actions,
     assets::IconName,
     base::TestSupportExt,
     component::{ElementExt, WindowExt, h_flex, v_flex},
@@ -32,6 +33,7 @@ use jirst_core::{
         Kind, Layer, Store, Text, WikiCommand, WikiEvent,
         editing::{CantEdit, Opened, Stored, Writing},
         edits::{DraftPlace, Left, MakeAs, NotNow, Spot, Thrown, title_taken_text},
+        links::{by_title, change_links},
         live::Goes,
         macros::forms::Settings,
         merge::Merge,
@@ -43,7 +45,7 @@ use super::{
     ask,
     comparison::{Comparison, Named},
     copy::{StoreLate, WikiCopy},
-    edit_bar, first_publish,
+    edit_bar, edit_media, first_publish,
     keys::Keys,
     links,
     macro_form::{self, Applied, Closed, MacroForm, OnPage},
@@ -67,6 +69,8 @@ use crate::{
 
 /// At most this much of what someone typed is gone when Jirst stops.
 const REST: Duration = Duration::from_secs(1);
+/// Looks again whether someone is done with a dialog.
+const SOON: Duration = Duration::from_millis(100);
 /// After it didn't work.
 const AGAIN: Duration = Duration::from_secs(5);
 const LATE: &str = "Jirst can't store what you typed last. Edit the page to try it again";
@@ -263,6 +267,10 @@ pub struct EditPage {
     /// Counts what went to the copy. Only the last answer counts.
     sent: u64,
     is_storing: bool,
+    /// The dialog that is about a place in the text. That place has to stay until it closes.
+    pub(super) asks: Option<AnyWeakEntity>,
+    /// What someone pasted waits for its files.
+    pub(super) is_pasting: bool,
     /// On its way out, or to an answer that changes the text. Until then nothing else is stored.
     is_busy: bool,
     /// It is thrown away or published, so nothing goes to the copy any more.
@@ -325,13 +333,19 @@ impl EditPage {
             hint: "Write something, or type / to insert".into(),
             people: page.people(cx),
             pictures: page.around.clone(),
-            no_files: true,
             item: Some(format!("page {}", page.id)),
             page: true,
             width: page.text_width(),
             ..editor::About::default()
         };
         let text = cx.new(|cx| TextEditor::new(Some(&opened.text.doc), about, window, cx));
+        let space = page.about.as_ref().and_then(|it| it.space.as_ref());
+        if let Some(key) = space.map(|it| it.key.clone()) {
+            let site = page.site.clone();
+            let address =
+                move |title: &str| by_title(&site, &key, title).map_or(String::new(), String::from);
+            text.update(cx, |it, _| it.link_pages(Arc::new(address)));
+        }
         let focus = [&title, &text].map(|it| it.focus_handle(cx));
         let listening = [
             cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
@@ -349,6 +363,12 @@ impl EditPage {
                     this.check_form(window, cx);
                 }
                 RichTextEvent::SetUp(at, came) => this.set_up(*at, *came, window, cx),
+                RichTextEvent::Wants(wants) => this.does(wants, window, cx),
+                RichTextEvent::Files(_) | RichTextEvent::Picture(_) => {
+                    this.end_form(window, cx);
+                    let at = this.text.read(cx).editor().selection().head;
+                    this.take_files(event.clone(), edit_media::Goes::In(at), window, cx);
+                }
                 _ => {}
             }),
             cx.on_blur(&focus[0], window, |this, _, cx| this.store_changes(cx)),
@@ -396,6 +416,8 @@ impl EditPage {
             known_at: 0,
             sent: 0,
             is_storing: false,
+            asks: None,
+            is_pasting: false,
             is_busy: false,
             is_done: false,
             has_trouble: false,
@@ -469,7 +491,7 @@ impl EditPage {
 
     // The text and the copy.
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.typed += 1;
         self.is_resting = false;
         let now = cx.background_executor().now();
@@ -659,6 +681,42 @@ impl EditPage {
         })
     }
 
+    /// Gives links in the text another address. `false` when that can't happen now, and `None` when
+    /// there is no such link.
+    pub(super) fn change_links(
+        &mut self,
+        to: &dyn Fn(&str) -> Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let mut doc = self.doc(cx);
+        if !change_links(&mut doc, to) {
+            return None;
+        }
+        if self.is_busy() || self.is_in_use(cx) {
+            return Some(false);
+        }
+        self.text.update(cx, |it, cx| it.take(&doc, cx));
+        self.changed(cx);
+        Some(true)
+    }
+
+    /// Until something that comes late can go in the text. `false` when the editor closed.
+    pub(super) async fn until_free(this: &WeakEntity<Self>, cx: &mut AsyncWindowContext) -> bool {
+        loop {
+            let now = this.read_with(cx, |it, cx| (it.is_done, it.is_busy || it.is_in_use(cx)));
+            match now {
+                Err(_) | Ok((true, _)) => return false,
+                Ok((_, false)) => return true,
+                Ok(_) => cx.background_executor().timer(SOON).await,
+            }
+        }
+    }
+
+    /// The text as it is now, also what isn't stored.
+    pub(super) fn doc(&self, cx: &App) -> Value {
+        self.letters(cx).text().doc
+    }
+
     fn letters(&self, cx: &App) -> Letters {
         match self.typed == self.known_at {
             true => Letters::Known(self.known.clone()),
@@ -713,16 +771,21 @@ impl EditPage {
             self.with_shell(move |shell, cx| shell.on_wiki(news, cx), cx);
         }
         let Some(new) = stored.text else { return };
-        let is_busy = [&self.title, &self.text]
-            .iter()
-            .any(|it| it.read(cx).is_busy());
-        if self.typed != number || is_busy {
+        if self.typed != number || self.is_in_use(cx) {
             // The copy gives it again.
             return self.wait(REST, cx);
         }
         self.keeping().writing.took();
         self.take(new, cx);
         self.came_in = true;
+    }
+
+    /// Someone is in the middle of something that goes by a place in the text, so no other text can
+    /// come in now.
+    fn is_in_use(&self, cx: &App) -> bool {
+        let is_busy = |it: &Entity<TextEditor>| it.read(cx).is_busy();
+        let asks = self.asks.as_ref().and_then(|it| it.upgrade());
+        asks.is_some() || is_busy(&self.title) || is_busy(&self.text)
     }
 
     fn keeping(&self) -> std::sync::MutexGuard<'_, Keeping> {
@@ -991,6 +1054,10 @@ impl EditPage {
     /// Whether it can go. Otherwise it says what has to happen first.
     fn can_publish(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.is_busy || self.is_done {
+            return false;
+        }
+        if self.is_pasting {
+            self.say(edit_media::STILL_COMING, cx);
             return false;
         }
         let problem = self.problem_of_title(cx);
@@ -1668,7 +1735,7 @@ impl EditPage {
         });
     }
 
-    fn with_shell(
+    pub(super) fn with_shell(
         &self,
         act: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static,
         cx: &mut Context<Self>,
@@ -1797,12 +1864,12 @@ pub fn why_not(why: CantEdit) -> &'static str {
 }
 
 /// How many blocks of the reading view each part of a document has.
-fn counts(content: &[Value]) -> impl Iterator<Item = usize> + '_ {
+pub(super) fn counts(content: &[Value]) -> impl Iterator<Item = usize> + '_ {
     let one = |it: &Value| serde_json::json!({"type": "doc", "content": [it]});
     content.iter().map(move |it| adf::read(&one(it)).len())
 }
 
-fn content(doc: &Value) -> &[Value] {
+pub(super) fn content(doc: &Value) -> &[Value] {
     doc["content"].as_array().map_or(&[], Vec::as_slice)
 }
 

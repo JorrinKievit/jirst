@@ -11,7 +11,9 @@ use jirst_core::{
 use serde_json::json;
 
 use crate::{
-    panel::rich_text::{self, ITEM_GAP, Look, Widths, marks, raised_or_lowered, special},
+    panel::rich_text::{
+        self, Around, ITEM_GAP, Look, Widths, link, marks, missing, raised_or_lowered, special,
+    },
     theme::mono,
 };
 
@@ -181,12 +183,24 @@ pub struct Shown {
 }
 
 impl Shown {
-    pub fn new(line: &Line, cx: &App) -> Shown {
-        let mut out = Out::default();
+    /// `around` is there on a page, which knows about its links.
+    pub fn new(line: &Line, around: Option<&Around>, cx: &App) -> Shown {
+        let mut out = Out {
+            around,
+            ..Out::default()
+        };
         let mut at = 0;
         for span in &line.spans {
             out.plain(line, at..span.range.start, &Look::default(), None, cx);
-            let look = marks(&span.marks, cx);
+            let mut look = marks(&span.marks, cx);
+            if let (Some(around), Some(url)) = (around, &span.marks.link) {
+                if url.starts_with('#') {
+                    link(&mut look, cx);
+                }
+                if (around.is_missing)(url) {
+                    missing(&mut look, cx);
+                }
+            }
             let small = raised_or_lowered(&line.text[span.range.clone()], &span.marks);
             out.plain(line, span.range.clone(), &look, small, cx);
             at = span.range.end;
@@ -254,13 +268,14 @@ impl Shown {
 }
 
 #[derive(Default)]
-struct Out {
+struct Out<'a> {
+    around: Option<&'a Around>,
     text: String,
     looks: Vec<(Range<usize>, Look)>,
     swaps: Vec<Swap>,
 }
 
-impl Out {
+impl Out<'_> {
     fn push(&mut self, text: &str, look: &Look) {
         let start = self.text.len();
         self.text.push_str(text);
@@ -325,7 +340,15 @@ impl Out {
                 .binary_search_by_key(&there.start, |atom| atom.at);
             let inline = found.ok().map(|i| &line.atoms[i].inline);
             let special = inline.and_then(|inline| special(inline, cx));
-            let (words, look) = special.unwrap_or_default();
+            let (mut words, mut look) = special.unwrap_or_default();
+            if let (Some(around), Some(Inline::Link { url })) = (self.around, inline) {
+                if let Some(title) = (around.title)(url) {
+                    words = title.text;
+                }
+                if (around.is_missing)(url) {
+                    missing(&mut look, cx);
+                }
+            }
             // Nothing to see would be nothing to click on.
             let words = if words.is_empty() { "…" } else { &words };
             self.swap(there, words, &look, Some(inline.unwrap_or(&Inline::Break)));

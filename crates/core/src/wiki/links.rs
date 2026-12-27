@@ -141,21 +141,62 @@ pub fn link_to(
     Some(url)
 }
 
+/// The address of a part of the page itself. Of one with a space in its name Confluence keeps only
+/// the `#`.
+pub fn to_part(name: &str) -> String {
+    format!("#{}", name.replace('%', "%25").replace(' ', "%20"))
+}
+
+/// The name of the part that an address on this page goes to: `#name`, or that of the page itself.
+pub fn part_of(url: &str, page: u64, site: &SiteUrl) -> Option<String> {
+    if let Some(name) = url.strip_prefix('#') {
+        return Some(decode(name, false));
+    }
+    match crate::permalink::read(url, site) {
+        SiteLink::Content {
+            id,
+            anchor,
+            comment: None,
+            ..
+        } if id == page => anchor,
+        _ => None,
+    }
+}
+
+/// The address of a page by its title, which can still have to be made.
+pub fn by_title(site: &SiteUrl, space: &str, title: &str) -> Option<Url> {
+    let mut url = Url::parse(&site.to_string()).ok()?;
+    url.set_path("/wiki/pages/viewpage.action");
+    url.query_pairs_mut()
+        .append_pair("spaceKey", space)
+        .append_pair("title", title);
+    Some(url)
+}
+
 /// Gives the links in a text that only work inside Confluence their whole address: `#name` on the page
 /// itself, whose address is `page`, and `/wiki/…` on the site.
 pub fn make_whole(doc: &mut Value, page: &Url, site: &SiteUrl) {
-    let whole = |link: &mut Value| {
-        let Some(short) = link.as_str() else { return };
+    change_links(doc, &|short| {
         let is_path = short.starts_with('/') && !short.starts_with("//");
-        *link = match short.strip_prefix('#') {
+        match short.strip_prefix('#') {
             Some(name) if !name.is_empty() => {
                 let mut url = page.clone();
                 url.set_fragment(Some(name));
-                url.to_string().into()
+                Some(url.to_string())
             }
-            _ if is_path => format!("{site}{short}").into(),
-            _ => return,
-        };
+            _ => is_path.then(|| format!("{site}{short}")),
+        }
+    });
+}
+
+/// Gives links and cards in a text another address, where `to` has one. Whether there was any.
+pub fn change_links(doc: &mut Value, to: &dyn Fn(&str) -> Option<String>) -> bool {
+    let mut has_changed = false;
+    let mut whole = |link: &mut Value| {
+        if let Some(new) = link.as_str().and_then(to) {
+            *link = new.into();
+            has_changed = true;
+        }
     };
     // Without going into itself, because a text can be deeper than the stack.
     let mut left = vec![doc];
@@ -169,12 +210,13 @@ pub fn make_whole(doc: &mut Value, page: &Url, site: &SiteUrl) {
                     links.for_each(|it| whole(&mut it["attrs"]["href"]));
                 }
                 ("attrs", Value::Object(attrs)) => {
-                    attrs.get_mut("url").into_iter().for_each(whole);
+                    attrs.get_mut("url").into_iter().for_each(&mut whole);
                 }
                 _ => {}
             }
         }
     }
+    has_changed
 }
 
 /// A link in a text, or what a macro takes from another page.
@@ -738,6 +780,20 @@ mod tests {
         ] {
             assert_eq!(permalink::read(url, &site()), SiteLink::Other, "{url}");
         }
+    }
+
+    #[test]
+    fn parts_of_a_page() {
+        let site = SiteUrl::parse("x.atlassian.net").unwrap();
+        for name in ["prices", "my place", "100% sure", "a%20b", "Prüfung"] {
+            let url = to_part(name);
+            assert!(!url.contains(' '), "{url}");
+            assert_eq!(part_of(&url, 5, &site).as_deref(), Some(name));
+        }
+        let own = "https://x.atlassian.net/wiki/spaces/HR/pages/5/Title#my%20place";
+        assert_eq!(part_of(own, 5, &site).as_deref(), Some("my place"));
+        assert_eq!(part_of(own, 6, &site), None);
+        assert_eq!(part_of("https://example.com/#x", 5, &site), None);
     }
 
     #[test]

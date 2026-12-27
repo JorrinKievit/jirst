@@ -95,7 +95,7 @@ impl Store {
     }
 
     /// The text that an editor would open with.
-    fn on_top(&self, id: u64) -> Result<Option<Text>, StoreError> {
+    pub(in crate::wiki) fn on_top(&self, id: u64) -> Result<Option<Text>, StoreError> {
         match self.layers(id)?.pop() {
             Some(top) => Ok(Some(top.text)),
             None => self.text(id),

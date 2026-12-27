@@ -23,13 +23,13 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::Inline,
-    editor::{ATOM, Act, By, Node, Selection, Spot, web_address},
+    editor::{ATOM, Act, By, MediaAt, Node, Selection, Spot, Stands, web_address},
 };
 
 use serde_json::Value;
 
 use super::{
-    RichText, links,
+    RichText, RichTextEvent, Wants, links,
     templates::{self, TemplateList},
     toolbar::swatch,
     whole,
@@ -80,6 +80,8 @@ pub enum Popup {
         at: Spot,
         _enter: Subscription,
     },
+    /// What can be done with a picture or file of a page.
+    Media { at: Spot },
     /// What can be done with a synced block.
     Synced {
         /// Of a copy that is found.
@@ -142,6 +144,7 @@ impl Popup {
             }
             Popup::Date { at, .. }
             | Popup::Status { at, .. }
+            | Popup::Media { at }
             | Popup::Synced { at, .. }
             | Popup::Macro { at }
             | Popup::Macros { at, .. }
@@ -167,11 +170,11 @@ impl RichText {
         let first = if anchor.at < head.at { anchor } else { head };
         let only = anchor.text == head.text && anchor.at.abs_diff(head.at) == ATOM.len_utf8();
         let atom = self.atom(first).filter(|_| only)?;
-        let opens = matches!(
-            atom,
-            Inline::Date(_) | Inline::Status { .. } | Inline::Link { .. }
-        );
-        let opens = opens || self.about.page && matches!(atom, Inline::Macro(_));
+        let opens = match atom {
+            Inline::Date(_) | Inline::Status { .. } | Inline::Link { .. } => true,
+            Inline::Media(_) | Inline::Macro(_) => self.is_on_page(),
+            _ => false,
+        };
         opens.then_some(first)
     }
 
@@ -237,11 +240,14 @@ impl RichText {
                     card: Some(at),
                 },
             }),
-            _ => {
+            other => {
                 // The other ones are selected as one.
                 self.select(at, after, false, window, cx);
-                let is_macro = self.selected_macro().is_some();
-                is_macro.then_some(Popup::Macro { at })
+                match other {
+                    Inline::Media(_) if self.is_on_page() => Some(Popup::Media { at }),
+                    _ if self.selected_macro().is_some() => Some(Popup::Macro { at }),
+                    _ => None,
+                }
             }
         };
         cx.notify();
@@ -338,6 +344,18 @@ impl RichText {
             return;
         }
         let mut on = self.editor.selection();
+        if self.is_on_page() && on.anchor.text == on.head.text {
+            let at = Spot {
+                text: on.head.text,
+                at: on.anchor.at.min(on.head.at),
+            };
+            // With a block of its own the caret is on it, and nothing needs to be selected.
+            let is_on = |it: &MediaAt| on.anchor != on.head || it.stands != Stands::InLine;
+            if self.editor.media_at(at).is_some_and(|it| is_on(&it)) {
+                // The link of a picture is one of its options.
+                return cx.emit(RichTextEvent::Wants(Wants::Media(at)));
+            }
+        }
         let mut url = self.editor.marks().link.unwrap_or_default();
         let card = self.selected_atom().filter(|at| {
             let link = self.atom(*at);
@@ -345,6 +363,8 @@ impl RichText {
         });
         if let Some(Inline::Link { url: of_card }) = card.and_then(|at| self.atom(at)) {
             url.clone_from(of_card);
+        } else if let Some((of_block, _)) = self.editor.card_at(on.head.text) {
+            url = of_block;
         } else if on.anchor == on.head
             && let Some(text) = self.text(on.head.text)
         {
@@ -358,6 +378,14 @@ impl RichText {
         self.ask_address(url, LinkTo { on, card }, window, cx);
     }
 
+    /// Opens a link that someone is writing. The page knows where its own go.
+    pub fn go_to_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        match self.is_on_page() {
+            true => cx.emit(RichTextEvent::Wants(Wants::Open(url.into()))),
+            false => cx.open_url(url),
+        }
+    }
+
     fn ask_address(
         &mut self,
         url: String,
@@ -365,6 +393,14 @@ impl RichText {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_on_page() {
+            self.popup = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+            let url = Some(url).filter(|it| !it.is_empty());
+            let over = link.on;
+            return cx.emit(RichTextEvent::Wants(Wants::Link { over, url }));
+        }
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("https://example.com")
@@ -443,6 +479,11 @@ impl RichText {
                 let (open, change) = (url.clone(), url.clone());
                 let address = SharedString::from(url.clone());
                 let shown = address.clone();
+                let is_missing = (self.about.pictures.is_missing)(url);
+                let address = match is_missing {
+                    true => "This page doesn't exist yet".into(),
+                    false => address,
+                };
                 let address = div()
                     .id("address")
                     .max_w(px(280.))
@@ -466,7 +507,12 @@ impl RichText {
                             .icon(IconName::ExternalLink)
                             .label("Open")
                             .track_focus(&self.open_focus)
-                            .on_click(move |_, _, cx| cx.open_url(&open)),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.is_on_page() {
+                                    this.close_popup(window, cx);
+                                }
+                                this.go_to_link(&open, cx);
+                            })),
                     )
                     .child(
                         Button::new("change-link")
@@ -559,6 +605,7 @@ impl RichText {
                     .child(h_flex().gap_2().children(colors));
                 ("Status", form.into_any_element())
             }
+            Popup::Media { at } => ("Picture or file", self.draw_media_popup(*at, cx)),
             Popup::Synced {
                 source,
                 is_copy,

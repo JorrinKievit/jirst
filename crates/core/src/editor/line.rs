@@ -130,6 +130,10 @@ impl Line {
         Some(&self.atoms[i])
     }
 
+    pub(super) fn raw_atom(&self, at: usize) -> Option<&Value> {
+        Some(&*self.atom_at(at)?.raw)
+    }
+
     /// Gives an atom other attributes. The ones that `new` doesn't have stay.
     pub(super) fn change_atom(&mut self, at: usize, new: &Value) {
         let Ok(i) = self.atoms.binary_search_by_key(&at, |atom| atom.at) else {

@@ -302,6 +302,7 @@ impl Shell {
 
     /// Opens an editor on something new that is only here.
     fn start_draft(&mut self, spot: Spot, title: String, cx: &mut Context<Self>) {
+        let link = title.clone();
         let writing = self.wiki.copy.write(
             move |store| store.start_draft(&spot, &title, Utc::now()),
             cx,
@@ -313,6 +314,9 @@ impl Shell {
                 this.update(cx, |shell, cx| match done {
                     Some(Ok(Ok(id))) => {
                         // In the tree before it opens, or that would look for it.
+                        if !link.is_empty() {
+                            shell.wiki.started.insert(id, link);
+                        }
                         shell.on_wiki(WikiEvent::Tree(spot.space), cx);
                         shell.edit_content(id, window, cx);
                     }

@@ -145,6 +145,13 @@ impl RichText {
         cx.notify();
     }
 
+    /// Shows this block at the top, with the caret in it.
+    pub fn go_to_block(&mut self, block: usize, cx: &mut Context<Self>) {
+        let top = self.list.viewport_bounds().top() + self.free;
+        self.stand_at(block, cx);
+        self.put(block, top, cx);
+    }
+
     /// The caret at the start of this block, without scrolling to it.
     pub fn stand_at(&mut self, block: usize, cx: &mut Context<Self>) {
         let block = block.min(self.listed.len().saturating_sub(1));

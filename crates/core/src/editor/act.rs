@@ -540,6 +540,10 @@ impl Editor {
         }
         let (kind, end) = (text.kind.clone(), text.line.text.len());
         self.convert_address(&path, head.at);
+        self.convert_page(&path, head.at);
+        // Without the brackets the line is shorter.
+        let head = self.selection.head;
+        let end = self.text_at(&path).map_or(end, |it| it.line.text.len());
         let Some((last, parent)) = path.split_last() else {
             return;
         };
@@ -670,12 +674,7 @@ impl Editor {
             Some(url) => url,
             None => None,
         };
-        let change = |marks: &[Value]| {
-            let mut marks = marks.to_vec();
-            marks.retain(|mark| adf::kind(mark) != "link");
-            marks.extend(url.as_deref().map(link_mark));
-            marks
-        };
+        let change = |marks: &[Value]| linked(marks, url.as_deref());
         if self.selection.anchor != self.selection.head {
             return self.change_marks(self.covered(), change);
         }
@@ -686,6 +685,11 @@ impl Editor {
             let marks = change(&self.typing_marks());
             self.put_line(Line::marked(&clean(typed), &MarkList::new(marks)));
         }
+    }
+
+    /// Everything that is selected goes there, also when it is more than one block.
+    pub(super) fn link_selection(&mut self, url: &str) {
+        self.change_marks(self.covered(), |marks| linked(marks, Some(url)));
     }
 
     fn clear_formatting(&mut self) {
@@ -1413,6 +1417,14 @@ pub fn web_address(url: &str) -> Option<String> {
 
 pub(super) fn link_mark(url: &str) -> Value {
     json!({"type": "link", "attrs": {"href": url}})
+}
+
+/// Marks with this link, in the place of the one they had.
+pub(super) fn linked(marks: &[Value], url: Option<&str>) -> Vec<Value> {
+    let mut marks = marks.to_vec();
+    marks.retain(|mark| adf::kind(mark) != "link");
+    marks.extend(url.map(link_mark));
+    marks
 }
 
 /// Marks as Jira writes them.

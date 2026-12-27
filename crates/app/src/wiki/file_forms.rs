@@ -52,18 +52,18 @@ use crate::{
 const NO_FOLDERS: &str = "Confluence doesn't take folders";
 
 /// A file that someone wants on a page.
-struct Adding {
-    name: String,
-    from: From,
+pub(super) struct Adding {
+    pub name: String,
+    pub from: From,
 }
 
-enum From {
+pub(super) enum From {
     Path(PathBuf),
     Picture(Vec<u8>),
 }
 
 /// The files of a drop or paste, and what is wrong with the rest.
-fn read(files: RichTextEvent) -> (Vec<Adding>, Vec<String>) {
+pub(super) fn read(files: RichTextEvent) -> (Vec<Adding>, Vec<String>) {
     let (mut all, mut problems) = (Vec::new(), Vec::new());
     match files {
         RichTextEvent::Files(paths) => {
@@ -90,6 +90,15 @@ fn read(files: RichTextEvent) -> (Vec<Adding>, Vec<String>) {
     (all, problems)
 }
 
+impl From {
+    pub fn bytes(&self) -> FileBytes<'_> {
+        match self {
+            From::Path(path) => FileBytes::Path(path),
+            From::Picture(bytes) => FileBytes::Here(bytes),
+        }
+    }
+}
+
 /// Puts files in the queue, each as a new version when it says of which. Gives what went wrong.
 fn store(
     store: &mut Store,
@@ -98,10 +107,7 @@ fn store(
 ) -> Result<Vec<String>, StoreError> {
     let mut problems = Vec::new();
     for (Adding { name, from }, version_of) in all {
-        let bytes = match &from {
-            From::Path(path) => FileBytes::Path(path),
-            From::Picture(bytes) => FileBytes::Here(bytes),
-        };
+        let bytes = from.bytes();
         let done = match &version_of {
             Some(file) => store.add_version(file, bytes, Utc::now()),
             None => store.add_file(page, &name, bytes, Utc::now()),

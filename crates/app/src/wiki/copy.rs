@@ -189,7 +189,7 @@ impl Away {
         self.reader.read(act).flatten()
     }
 
-    fn write<T>(
+    pub(super) fn write<T>(
         self,
         act: impl FnOnce(&mut Store) -> Result<T, StoreError>,
     ) -> Option<Result<T, StoreError>> {

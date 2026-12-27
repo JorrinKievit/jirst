@@ -13,6 +13,7 @@ mod folders;
 mod labels;
 mod long_task;
 mod lost;
+pub(in crate::wiki) mod missing;
 mod move_content;
 pub(in crate::wiki) mod new_drafts;
 mod owner;
@@ -51,6 +52,7 @@ pub use self::{
     files::{FileBytes, FileError, LARGEST},
     labels::label,
     long_task::{Doing, LongTask},
+    missing::to_the_page,
     move_content::Target,
     new_drafts::{Left, Place as DraftPlace, Thrown, title_taken_text},
     page_files::{FileChange, FileRow, StoppedAbout, StoppedFile},

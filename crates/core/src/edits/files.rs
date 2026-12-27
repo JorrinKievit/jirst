@@ -284,7 +284,9 @@ pub(crate) fn mark_of(attrs: &Value) -> Option<&str> {
 }
 
 pub(crate) fn name_of(attrs: &Value) -> String {
-    attrs["alt"].as_str().unwrap_or_default().into()
+    // The second one is what Confluence says about a file.
+    let name = attrs["alt"].as_str().or(attrs["__fileName"].as_str());
+    name.unwrap_or_default().into()
 }
 
 /// The text as Jira can take it now, with the name of the file where a waiting picture is. `None`

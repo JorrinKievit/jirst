@@ -29,7 +29,7 @@ use jirst_core::{
     wiki::macros::forms::Offer,
 };
 
-use super::{Command, RichText, Step, is_table, templates};
+use super::{Command, RichText, RichTextEvent, Step, Wants, is_table, templates};
 use crate::{
     panel::rich_text::Open,
     theme::ActiveRoles,
@@ -53,6 +53,9 @@ pub enum Adds {
     Templates,
     /// All macros, with a search.
     Macros,
+    /// These are for pages.
+    Files,
+    FilesOfPage,
     /// Only Jira can make one.
     Synced,
 }
@@ -84,7 +87,7 @@ const fn insert(
 }
 
 /// In Jira's order.
-pub static INSERTS: [Insert; 30] = {
+pub static INSERTS: [Insert; 32] = {
     use Adds::Act as Do;
     [
         insert(
@@ -260,6 +263,20 @@ pub static INSERTS: [Insert; 30] = {
             "url web address",
             "[]()",
             Adds::Link,
+        ),
+        insert(
+            "Picture, film or file",
+            IconName::Image,
+            "image photo video media attachment upload document",
+            "",
+            Adds::Files,
+        ),
+        insert(
+            "File of this page",
+            IconName::Paperclip,
+            "picture image attachment again",
+            "",
+            Adds::FilesOfPage,
         ),
         insert(
             "Decision",
@@ -590,6 +607,7 @@ impl RichText {
             Adds::Mention => self.about.people.is_some(),
             Adds::Macros => !self.macro_offers().is_empty(),
             Adds::Synced => self.about.pictures.has_page.get(),
+            Adds::Files | Adds::FilesOfPage => self.is_on_page(),
             // No expand in a macro, and no table in a cell.
             Adds::Act(act) => match act() {
                 Act::InsertBlock(block) => self.editor.can_insert(block),
@@ -913,6 +931,8 @@ impl RichText {
                     | Adds::Macros
                     | Adds::Synced
                     | Adds::Run(_)
+                    | Adds::Files
+                    | Adds::FilesOfPage
             ) => {}
             None => self.act(act, window, cx),
         }
@@ -920,6 +940,8 @@ impl RichText {
             Adds::Act(_) => {}
             Adds::Run(command) => self.run(command, window, cx),
             Adds::Link => self.open_link(window, cx),
+            Adds::Files => cx.emit(RichTextEvent::Wants(Wants::Files)),
+            Adds::FilesOfPage => cx.emit(RichTextEvent::Wants(Wants::FilesOfPage)),
             Adds::Templates => self.open_templates(window, cx),
             Adds::Macros => self.open_macros(window, cx),
             Adds::Synced => {

@@ -13,7 +13,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::look::Shown;
 use crate::{
-    panel::rich_text::AROUND,
+    panel::rich_text::{AROUND, Around},
     theme::{ActiveRoles, selection},
 };
 
@@ -339,9 +339,10 @@ impl LeafText {
         cell: Option<u64>,
         marked: Marked,
         places: Places,
+        around: Option<&Around>,
         cx: &App,
     ) -> LeafText {
-        let shown = Shown::new(&node.line, cx);
+        let shown = Shown::new(&node.line, around, cx);
         LeafText {
             key: node.key,
             kind: node.kind.clone(),

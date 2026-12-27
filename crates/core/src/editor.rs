@@ -10,9 +10,11 @@ mod history;
 pub(crate) mod html;
 mod layouts;
 mod line;
+mod links;
 mod lists;
 mod look;
 mod macros;
+mod media;
 mod paste;
 mod steps;
 mod table;
@@ -36,6 +38,8 @@ pub use self::{
     comments::Lost,
     find::{Find, Hit},
     line::{ATOM, Atom, Line, Span},
+    links::{LinkAs, PageAddress},
+    media::{MediaAt, NewMedia, OnMedia, Stands},
     paste::{Copied, read_paste, with_new_pictures, without_sources},
     table::{Area, Grid, Lines},
     take::Snapshot,
@@ -66,6 +70,8 @@ pub struct Editor {
     lost: Vec<String>,
     /// One line without formatting.
     plain: bool,
+    /// On a page of Confluence, where `[Title]` goes to a page.
+    page_address: Option<PageAddress>,
 }
 
 /// A place for the caret: in a text, or before (0) or after (1) a block that is one piece.
@@ -270,6 +276,7 @@ impl Editor {
             missing: HashMap::new(),
             lost: Vec::new(),
             plain: false,
+            page_address: None,
         }
     }
 

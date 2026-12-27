@@ -366,6 +366,25 @@ fn known(id: &str, cx: &mut App) -> Option<Known> {
     Some(known)
 }
 
+/// Gets a picture of a text of Jira with its name, for a page of Confluence. Not for the thread of
+/// the screen. `attachment` is what Jira has of it. `None` when nobody has its file.
+pub fn whole(
+    id: &str,
+    name: &str,
+    attachment: Option<&String>,
+    cx: &App,
+) -> Option<impl FnOnce() -> Result<(String, Vec<u8>), SharedString> + Send + use<>> {
+    let source = cx.try_global::<NewFiles>()?.source.clone();
+    let (name, from) = match mark_in(id) {
+        Some(_) => file(id, cx).map(|it| (it.name, it.from))?,
+        None => {
+            let attachment = attachment?.clone();
+            (name.into(), FileFrom::Jira { attachment })
+        }
+    };
+    Some(move || Ok((name, bytes(&from, &source)?)))
+}
+
 /// All of a file, away from the screen. Or why that didn't go.
 pub(crate) fn bytes(from: &FileFrom, source: &Source) -> Result<Vec<u8>, SharedString> {
     const GONE: &str = "This file isn't there any more";

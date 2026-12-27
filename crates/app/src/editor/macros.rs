@@ -534,18 +534,18 @@ impl RichText {
     // An address that can be the video itself.
 
     /// After pasting nothing but an address on a line of its own: shows it, asks about it, or
-    /// leaves it a link, as this person chose before.
+    /// leaves it a link, as this person chose before. `false` for any other address.
     pub(super) fn pasted_address(
         &mut self,
         url: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(site) = forms::site_of_widget(url).filter(|_| self.about.page) else {
-            return;
+            return false;
         };
         let Some(link) = self.address_alone(url) else {
-            return;
+            return false;
         };
         match shown_addresses(cx).unwrap_or_default().get(site) {
             Some(false) => {}
@@ -560,6 +560,7 @@ impl RichText {
                 cx.notify();
             }
         }
+        true
     }
 
     /// The link that the caret is in, when nothing else is in that text and a macro can take its

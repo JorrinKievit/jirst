@@ -8,6 +8,7 @@ mod element;
 pub mod insert;
 mod look;
 pub mod macros;
+mod media;
 pub mod place;
 pub mod popup;
 mod table;
@@ -44,7 +45,7 @@ use jirst_core::{
     adf::{self, Align, Width},
     editor::{
         Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Snapshot, Spot, TableAct,
-        TextKind, TextNode, with_new_pictures, without_sources,
+        TextKind, TextNode, web_address, with_new_pictures, without_sources,
     },
 };
 use serde_json::Value;
@@ -55,6 +56,7 @@ use self::{
     element::{Geometry, Marked, Places},
     insert::{Asked, Suggest},
     macros::Came,
+    media::Resizing,
     place::Bring,
     popup::{LinkTo, Popup},
     table::{Landing, Rooms, Sizing},
@@ -125,6 +127,8 @@ pub enum Command {
     Quote,
     Rule,
     Link,
+    /// The same on a page. Elsewhere the key is that of the palette.
+    LinkOnPage,
     /// Ticks the task that the caret is in.
     Check,
     Table(TableAct),
@@ -284,6 +288,8 @@ pub fn init(cx: &mut App) {
         // As in Jira, which leaves it out of its help page.
         ("secondary-alt-enter", Command::Check),
         ("escape", Command::Escape),
+        // As in Confluence.
+        ("secondary-k", Command::LinkOnPage),
         ("secondary-c", Command::Copy),
         ("secondary-x", Command::Cut),
         ("secondary-v", Command::Paste),
@@ -343,6 +349,33 @@ pub enum RichTextEvent {
     Picture(Image),
     /// Someone wants to set up this macro.
     SetUp(Spot, Came),
+    /// Only on a page.
+    Wants(Wants),
+}
+
+/// What the screen around the text of a page does for it.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Wants {
+    /// Chooses files on this computer.
+    Files,
+    /// Chooses one that the page has.
+    FilesOfPage,
+    /// Opens the settings of the picture or file here.
+    Media(Spot),
+    ShowMedia(Spot),
+    /// Chooses another file for its place.
+    Replace(Spot),
+    /// Asks where a link goes, and how it shows.
+    Link {
+        over: Selection,
+        /// Of the link that is there.
+        url: Option<String>,
+    },
+    Open(String),
+    /// This address was pasted before the caret.
+    Pasted(String),
+    /// What was copied in another text has pictures or files.
+    PasteWithFiles,
 }
 
 /// How much a drag selects at a time: once, double or triple clicked.
@@ -415,6 +448,10 @@ pub struct RichText {
     /// Up and down stay at this x, also over a short line.
     column: Option<Pixels>,
     drag: Option<Drag>,
+    /// Someone pulls at the side of a picture.
+    resizing: Option<Resizing>,
+    /// How wide the picture at an end of the selection could be in the last frame.
+    whole_width: Option<(u64, Pixels)>,
     /// The part of each text that is selected, and whether the next one is too.
     selected: HashMap<u64, (Range<usize>, bool)>,
     /// Scroll to the caret in the next frame.
@@ -532,6 +569,8 @@ impl RichText {
             upstream: false,
             column: None,
             drag: None,
+            resizing: None,
+            whole_width: None,
             selected: HashMap::new(),
             reveal: false,
             blink: true,
@@ -690,6 +729,7 @@ impl RichText {
             || self.landing.is_some()
             || self.menu.is_some()
             || self.chart_form.is_some()
+            || self.resizing.is_some()
     }
 
     /// Goes on with another version of the text. The caret stays on its words, and what is in view
@@ -726,6 +766,29 @@ impl RichText {
             Act::Type(_) | Act::Compose { .. } | Act::Back(_) | Act::Forward(_)
         );
         self.change(window, cx, |editor| editor.act(act, Instant::now()));
+    }
+
+    /// The document, to look at.
+    pub fn editor(&self) -> &Editor {
+        &self.editor
+    }
+
+    /// Changes something that only pages have, and gives what the document said.
+    pub fn change_page<T>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Editor) -> T,
+    ) -> T {
+        self.is_typing = false;
+        let mut said = None;
+        self.change(window, cx, |editor| said = Some(change(editor)));
+        said.expect("a change is done at once")
+    }
+
+    /// `[Title]` becomes a link from now on.
+    pub fn link_pages(&mut self, address: jirst_core::editor::PageAddress) {
+        self.editor.link_pages(address);
     }
 
     fn change(
@@ -818,6 +881,7 @@ impl RichText {
             }
             Command::Tab { back } => return self.tab(*back, window, cx),
             Command::Escape if self.sizing.is_some() => return self.stop_sizing(cx),
+            Command::Escape if self.resizing.take().is_some() => return cx.notify(),
             Command::Escape if self.popup.is_some() => return self.close_popup(window, cx),
             Command::Escape => return cx.emit(RichTextEvent::Leave),
             Command::Save => return cx.emit(RichTextEvent::Save),
@@ -838,15 +902,13 @@ impl RichText {
                 None => return,
             },
             Command::Link => return self.open_link(window, cx),
+            Command::LinkOnPage if self.is_on_page() => return self.open_link(window, cx),
+            Command::LinkOnPage => return cx.propagate(),
             Command::Enter if self.about.plain => return cx.emit(RichTextEvent::Save),
-            Command::Enter if self.open_synced(window, cx) => {
-                self.open_focus.focus(window, cx);
-                return;
-            }
             Command::Enter if self.selected_chart().is_some() => {
                 return self.open_chart_options(self.selected_chart(), window, cx);
             }
-            Command::Enter if self.open_macro(window, cx) => {
+            Command::Enter if self.open_whole(window, cx) => {
                 self.open_focus.focus(window, cx);
                 return;
             }
@@ -855,7 +917,7 @@ impl RichText {
             Command::Enter => match self.selected_atom() {
                 Some(at) => {
                     self.press_atom(at, window, cx);
-                    if let Some(Popup::Link { .. }) = self.popup {
+                    if let Some(Popup::Link { .. } | Popup::Media { .. }) = self.popup {
                         self.open_focus.focus(window, cx);
                     }
                     return;
@@ -1051,7 +1113,11 @@ impl RichText {
         cx.set_global(clipboard::LastCopied {
             editor: cx.entity_id(),
             item: self.about.item.clone(),
-            attachments: self.attachments_in(copied.nodes.clone()),
+            // A page has its files itself, and not Jira.
+            attachments: match self.is_on_page() {
+                true => HashMap::new(),
+                false => self.attachments_in(copied.nodes.clone()),
+            },
             copied,
         });
     }
@@ -1068,7 +1134,7 @@ impl RichText {
 
     /// Puts files where the caret is, as pictures when they are.
     fn take_in(&mut self, event: RichTextEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !new_files::is_on(cx) {
+        if !new_files::is_on(cx) || self.is_on_page() {
             return cx.emit(event);
         }
         if self.about.no_files {
@@ -1104,6 +1170,14 @@ impl RichText {
         let own = cx.try_global::<clipboard::LastCopied>();
         let own = own.filter(|own| clipboard::same_text(&own.copied.plain, &plain));
         let nodes = match own {
+            // Their files have to come along, and that can take a while.
+            Some(own)
+                if self.is_on_page()
+                    && (own.item.is_none() || own.item != self.about.item)
+                    && has_files(&own.copied.nodes) =>
+            {
+                return cx.emit(RichTextEvent::Wants(Wants::PasteWithFiles));
+            }
             Some(own) => {
                 let nodes = own.copied.nodes.clone();
                 let is_here = own.editor == cx.entity_id()
@@ -1124,9 +1198,19 @@ impl RichText {
             None => jirst_core::editor::read_paste(&plain, html.as_deref()),
         };
         self.act(Act::Paste(nodes), window, cx);
-        if let Some(address) = address {
-            self.pasted_address(&address, window, cx);
+        let is_shown = address.is_some_and(|it| self.pasted_address(&it, window, cx));
+        // One step later, so that one step back gives the address as it was.
+        if self.is_on_page()
+            && !is_shown
+            && let Some(url) = web_address(&plain).filter(|url| *url == plain.trim())
+        {
+            cx.emit(RichTextEvent::Wants(Wants::Pasted(url)));
         }
+    }
+
+    /// The text of a page, and not its title.
+    fn is_on_page(&self) -> bool {
+        self.about.page && !self.about.plain
     }
 
     // The caret.
@@ -1158,7 +1242,12 @@ impl RichText {
         // The other ones have the focus, so the caret doesn't move under them.
         if matches!(
             self.popup,
-            Some(Popup::Link { .. } | Popup::Macro { .. } | Popup::Shows { .. })
+            Some(
+                Popup::Link { .. }
+                    | Popup::Media { .. }
+                    | Popup::Macro { .. }
+                    | Popup::Shows { .. }
+            )
         ) {
             self.popup = None;
         }
@@ -1579,8 +1668,7 @@ impl RichText {
             return;
         }
         let Selection { anchor, head } = self.editor.selection();
-        let is_plain = event.click_count == 1 && !event.modifiers.shift;
-        if is_plain && (self.open_synced(window, cx) || self.open_macro(window, cx)) {
+        if event.click_count == 1 && !event.modifiers.shift && self.open_whole(window, cx) {
             return;
         }
         if event.click_count == 2
@@ -1593,7 +1681,7 @@ impl RichText {
         }
         if let Some((url, on)) = self.link_at(event.position) {
             if event.modifiers.secondary(cx) {
-                return cx.open_url(&url);
+                return self.go_to_link(&url, cx);
             }
             self.popup = Some(Popup::Link {
                 url,
@@ -1612,7 +1700,9 @@ impl RichText {
         let links = links(text);
         let (url, range) = links.into_iter().find(|(_, it)| leaf.is_on(it, at))?;
         let on = whole(spot.text, range);
-        adf::is_safe_link(url).then(|| (url.into(), on))
+        // On a page it can be a place in the text itself.
+        let opens = adf::is_safe_link(url) || self.is_on_page() && url.starts_with('#');
+        opens.then(|| (url.into(), on))
     }
 
     // Drawing.
@@ -1672,6 +1762,7 @@ impl RichText {
 
     /// Everything that listens to the keyboard and the mouse outside of one element.
     fn listen(this: &Entity<Self>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        media::listen(this, window, cx);
         let RichText {
             focus,
             drag,
@@ -1775,7 +1866,13 @@ impl Render for RichText {
             self.landing = None;
         }
         let suggest = self.draw_suggestions(window, cx);
-        *self.places.borrow_mut() = Geometry::default();
+        let old = self.places.replace(Geometry::default());
+        // The end of the selection can be in the block after it.
+        let (from, to) = self.in_order(self.editor.selection().anchor, head);
+        let mut ends = [from.text, to.text].into_iter();
+        let key = ends.find(|key| matches!(self.leaf(*key), Some(Node::Whole(_))));
+        let leaf = key.and_then(|key| Some((key, old.leaves.get(&key)?)));
+        self.whole_width = leaf.map(|(key, it)| (key, it.bounds.size.width));
         if self.reveal
             && let Some(item_ix) = self.listed.iter().position(|node| holds(node, head.text))
             && !self.is_near(item_ix)
@@ -1934,6 +2031,15 @@ impl Render for RichText {
                 editor.child(focus_ring(roles.accent_text, cx)).child(hint)
             })
     }
+}
+
+fn has_files(nodes: &[Node]) -> bool {
+    let mut has_any = false;
+    with_new_pictures(nodes.to_vec(), &mut |_, _| {
+        has_any = true;
+        None
+    });
+    has_any
 }
 
 /// The links in a text. One that is partly bold is still one link.

@@ -7,6 +7,7 @@
 mod actions;
 mod ask;
 pub mod blog;
+mod choices;
 pub mod commands;
 mod comment_field;
 mod comments;
@@ -18,6 +19,8 @@ mod details;
 mod drafts;
 pub mod edit;
 mod edit_bar;
+mod edit_link;
+mod edit_media;
 mod entries;
 mod file_forms;
 pub mod finder;
@@ -34,6 +37,7 @@ pub(crate) mod macro_browser;
 pub mod macro_form;
 mod macros;
 mod media;
+mod missing_page;
 mod move_dialog;
 mod outline;
 mod owner;
@@ -71,6 +75,8 @@ mod action_tests;
 mod comments_tests;
 #[cfg(test)]
 mod create_tests;
+#[cfg(test)]
+mod edit_media_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -143,6 +149,9 @@ pub(crate) struct Wiki {
     pub side: side_panel::SidePanel,
     /// The drafts on the screen that Confluence doesn't have, to know when someone leaves one.
     pub drafts: Vec<u64>,
+    /// The titles of the red links that new pages started from.
+    // ponytail: until Jirst closes. After that only the links with its new title are found.
+    pub started: HashMap<u64, String>,
     /// How far someone was in pages whose view is gone, for "Back".
     pub places: Places,
     /// The login stopped working, so nothing new comes.
@@ -190,6 +199,7 @@ impl Wiki {
             finder: cx.new(|_| finder),
             side: side_panel::SidePanel::default(),
             drafts: Vec::new(),
+            started: HashMap::new(),
             places: Places::default(),
             is_signed_out: false,
             problem: None,

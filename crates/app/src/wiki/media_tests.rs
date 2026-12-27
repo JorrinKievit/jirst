@@ -110,7 +110,7 @@ pub(super) fn png() -> Vec<u8> {
 }
 
 /// As far as its first bytes tell.
-fn png_of(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn png_of(width: u32, height: u32) -> Vec<u8> {
     let mut png = png();
     png[16..20].copy_from_slice(&width.to_be_bytes());
     png[20..24].copy_from_slice(&height.to_be_bytes());

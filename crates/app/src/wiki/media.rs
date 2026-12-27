@@ -18,10 +18,11 @@ use gpui_kit::{
 use jirst_core::{
     adf::{Media, MediaFile},
     api::MAX_FILE,
+    edits::mark_in,
     files::{self, Files},
     session::Session,
     wiki::{
-        Asked, FileOf, Kind, Life, WikiAsk,
+        AboutFile, Asked, FileOf, Kind, Life, NewFile, Version, WikiAsk,
         calls::files::{FileVersion, labels_of, on_page, versions},
         files::{fetch, keep, name_of, names_of_page, tidy},
     },
@@ -328,6 +329,15 @@ impl PageMedia {
         }
     }
 
+    /// Gets the file that a text means, for another text. Not for the thread of the screen.
+    pub(super) fn whole(
+        &self,
+        media: Media,
+    ) -> impl FnOnce() -> Result<(String, Vec<u8>), SharedString> + Send + use<> {
+        let (from, own) = (self.from(), self.page);
+        move || from.whole(&media, own)
+    }
+
     /// Gets all of a file, away from the screen.
     pub(super) fn reading(&self, file: FileOf) -> Reading {
         let from = self.from();
@@ -460,6 +470,36 @@ impl PageMedia {
             let Some(id) = media.media_id.clone() else {
                 continue;
             };
+            if let Some(mark) = mark_in(&id) {
+                let file = self.copy.read(|store| store.new_file(mark));
+                let (media, found) = match file {
+                    Ok(Some(Some(it))) => {
+                        let file = new_file(self.page, &id, &it);
+                        let known = media_of(id.clone(), &file);
+                        let media = Media {
+                            file: known.file,
+                            ..media
+                        };
+                        (media, Found::File(file))
+                    }
+                    Ok(_) => {
+                        let found = gone(&media);
+                        (media, found)
+                    }
+                    Err(_) => {
+                        let why = "Jirst can't read its copy of Confluence".into();
+                        (
+                            media,
+                            Found::Missing {
+                                why,
+                                can_pass: true,
+                            },
+                        )
+                    }
+                };
+                self.known.borrow_mut().files.insert(id, (media, found));
+                continue;
+            }
             let page = self.page_of(&media);
             let files = stored.entry(page).or_insert_with(|| {
                 let files = self.copy.read(|store| store.files(page));
@@ -1011,6 +1051,57 @@ struct From {
 }
 
 impl From {
+    /// Of a file that Confluence doesn't have yet.
+    fn new_bytes(&self, mark: &str) -> Result<Vec<u8>, Asked> {
+        let read = self
+            .copy
+            .read(|store| Ok((store.file_bytes(mark)?, store.new_file(mark)?)));
+        let Ok(Some((bytes, file))) = read else {
+            return Err(Asked::Gone);
+        };
+        if let Some(bytes) = bytes {
+            return Ok(bytes);
+        }
+        // Too large for the copy, so it is where someone took it from.
+        let path = file.and_then(|it| it.on_disk()).ok_or(Asked::Gone)?;
+        std::fs::read(path).map_err(|_| Asked::Gone)
+    }
+
+    /// The file that a text means, with all of it.
+    fn whole(&self, media: &Media, own: u64) -> Result<(String, Vec<u8>), SharedString> {
+        let id = media.media_id.as_deref().unwrap_or_default();
+        let said = |error: Asked| why_not(&error, media);
+        if let Some(mark) = mark_in(id) {
+            let file = self.copy.read(|store| store.new_file(mark));
+            let file = file.ok().flatten().flatten().ok_or(said(Asked::Gone))?;
+            return Ok((file.name, self.new_bytes(mark).map_err(said)?));
+        }
+        let page = page_of(media).unwrap_or(own);
+        let stored = self.copy.read(|store| store.files(page));
+        let stored = stored.ok().flatten().unwrap_or_default();
+        let file = match which(media, stored.iter()) {
+            Some(file) => file.clone(),
+            None => {
+                let ask = self.ask.as_ref().ok_or(said(Asked::Offline))?;
+                let kind = self.copy.read(|store| store.content(page));
+                let kind = kind
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .map_or(Kind::Page, |it| it.kind);
+                let listed = ask.list(kind, page).map_err(said)?;
+                which(media, listed.iter())
+                    .cloned()
+                    .ok_or(said(Asked::Gone))?
+            }
+        };
+        if file.about.size.is_some_and(|size| size > MAX_FILE) {
+            return Err(TOO_LARGE.into());
+        }
+        let bytes = self.bytes(&file, false).map_err(said)?;
+        Ok((file.name, bytes))
+    }
+
     /// A copy that can't be read says nothing.
     fn has_left(&self, page: u64) -> bool {
         let found = self.copy.read(|store| store.content(page));
@@ -1018,6 +1109,9 @@ impl From {
     }
 
     fn bytes(&self, file: &FileOf, is_preview: bool) -> Result<Vec<u8>, Asked> {
+        if let Some(mark) = mark_in(&file.id) {
+            return self.new_bytes(mark);
+        }
         let name = name_of(file);
         let read = || Files::open(&self.session)?.get(&name, is_preview);
         if let Some(Ok(Some(bytes))) = self.reader.read(read) {
@@ -1054,8 +1148,28 @@ fn which<'a>(media: &Media, files: impl Iterator<Item = &'a FileOf> + Clone) -> 
     })
 }
 
+/// A file that Confluence doesn't have yet, as if it was on this page.
+fn new_file(page: u64, id: &str, file: &NewFile) -> FileOf {
+    FileOf {
+        id: id.into(),
+        page,
+        name: file.name.clone(),
+        // Its name says what it is.
+        kind: String::new(),
+        media: id.into(),
+        version: Version {
+            number: 0,
+            at: Default::default(),
+        },
+        about: AboutFile {
+            size: Some(file.size),
+            ..AboutFile::default()
+        },
+    }
+}
+
 /// As if a text had it, under this id.
-fn media_of(id: String, file: &FileOf) -> Media {
+pub(super) fn media_of(id: String, file: &FileOf) -> Media {
     Media {
         media_id: Some(id),
         name: Some(file.name.clone()),

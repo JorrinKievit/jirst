@@ -27,6 +27,10 @@ impl Editor {
         if adf::marks_of(&text.line.marks_of_letter(head.at - typed.len_utf8())).code {
             return false;
         }
+        let end = head.at - typed.len_utf8();
+        if typed != '(' && before[..end].ends_with(']') && self.convert_page(&path, end) {
+            return true;
+        }
         match typed {
             ' ' => self.convert_start(&path, head.at) || self.convert_address(&path, head.at - 1),
             '-' | '*' | '`' | '_' | '~' => {
@@ -197,6 +201,20 @@ impl Editor {
         let Some((label, url)) = before.rsplit_once("](") else {
             return false;
         };
+        if url.is_empty() {
+            // As Confluence writes a page that doesn't exist: `[Title]()`.
+            let (key, end) = (text.key, start + label.len() + 1);
+            if !self.convert_page(path, end) {
+                return false;
+            }
+            // Without the brackets around the title.
+            let end = end - 2;
+            if let Some(text) = self.text_mut(path) {
+                text.line.splice(end..end + 2, Line::default());
+            }
+            self.put_caret(key, end);
+            return true;
+        }
         let Some(open) = label.rfind('[') else {
             return false;
         };

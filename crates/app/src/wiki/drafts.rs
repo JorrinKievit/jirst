@@ -358,6 +358,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.is_made(id, cx));
             }
         }
+        self.find_links_to(was, id, cx);
     }
 
     /// The open page, when it is only here.

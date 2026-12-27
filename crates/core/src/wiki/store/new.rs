@@ -1,6 +1,8 @@
 //! What Confluence doesn't have yet: files with their bytes, and which real id took over from a
 //! temporary one.
 
+use std::path::PathBuf;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -58,7 +60,17 @@ pub struct NewFile {
     /// On the disk, when it is too large to be here.
     pub(crate) place: Option<Value>,
     /// Width and height of a picture.
-    pub(crate) shape: Option<(usize, usize)>,
+    pub shape: Option<(usize, usize)>,
+}
+
+impl NewFile {
+    /// Where it is on the disk, when it is too large to be here.
+    pub fn on_disk(&self) -> Option<PathBuf> {
+        match serde_json::from_value(self.place.clone()?).ok()? {
+            FileFrom::Disk { path, .. } => Some(path),
+            _ => None,
+        }
+    }
 }
 
 /// The id that Confluence gave, for a temporary one. Any other id stays as it is, and so does one

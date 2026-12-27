@@ -50,7 +50,7 @@ use serde_json::Value;
 use url::Url;
 
 #[allow(unused_imports, reason = "for the editor")]
-pub use self::words::{AROUND, Commented, Look, marks, raised_or_lowered, special};
+pub use self::words::{AROUND, Commented, Look, link, marks, missing, raised_or_lowered, special};
 pub(crate) use self::{
     layouts::{BETWEEN, COLUMNS_FROM, FULL, TEXT, WIDE, Widths, shares},
     reader::EdgeFn,
@@ -158,6 +158,10 @@ pub struct Around {
     pub synced: Box<SyncedFn>,
     /// The title behind an address, as far as Jirst has it. Called for every frame.
     pub title: Box<TitleFn>,
+    /// Whether an address is that of a page that doesn't exist yet. Called for every frame.
+    pub is_missing: Box<dyn Fn(&str) -> bool>,
+    /// `picture` knows the files that Atlassian doesn't have yet too. Otherwise those are Jira's.
+    pub has_new_files: bool,
     /// Whether [`Open::Browser`] can open the work item itself: not in a form without one, and not
     /// when Jira doesn't have it yet.
     pub has_page: cell::Cell<bool>,
@@ -183,6 +187,8 @@ impl Default for Around {
             attachment: Box::new(|_| None),
             synced: Box::new(|_| None),
             title: Box::new(|_| None),
+            is_missing: Box::new(|_| false),
+            has_new_files: false,
             has_page: cell::Cell::new(false),
             macros: None,
             on_heading: None,
@@ -718,6 +724,7 @@ pub struct RichText {
     still: bool,
     /// Macros show what they work out.
     has_macros: bool,
+    like_a_page: bool,
     tick: Option<Rc<TickFn>>,
     places: Option<Rc<RefCell<Vec<Bounds<Pixels>>>>>,
     page: Option<OfPage>,
@@ -797,6 +804,7 @@ impl RichText {
             around,
             still: false,
             has_macros: false,
+            like_a_page: false,
             tick: None,
             places: None,
             page: None,
@@ -812,6 +820,12 @@ impl RichText {
     /// Makes the boxes of its tasks something to press.
     pub fn on_tick(mut self, tick: Option<Rc<TickFn>>) -> RichText {
         self.tick = tick;
+        self
+    }
+
+    /// Pictures stand where they do on a page, as large as someone made them.
+    pub fn like_a_page(mut self, is_so: bool) -> RichText {
+        self.like_a_page = is_so;
         self
     }
 
@@ -846,6 +860,7 @@ impl RenderOnce for RichText {
         let mut draw = Draw::new(self.id.clone(), self.around, window, cx);
         draw.still = self.still;
         draw.has_macros = self.has_macros || !self.still;
+        draw.like_a_page = self.like_a_page;
         draw.tick = self.tick;
         draw.places = self.places;
         let blocks = draw.blocks(&self.blocks, 0);
@@ -869,6 +884,7 @@ struct Draw<'a> {
     still: bool,
     /// Macros show what they work out.
     has_macros: bool,
+    like_a_page: bool,
     tick: Option<Rc<TickFn>>,
     count: usize,
     /// Per kind, for what stays between frames: a new paragraph above it doesn't change this one.
@@ -901,6 +917,7 @@ fn said(inlines: &[Inline], around: &Around, cx: &App) -> Words {
     let named = with_titles(inlines, around, cx);
     let extra = Extra {
         comments: &*around.comments,
+        is_missing: &*around.is_missing,
         late_before: None,
     };
     Words::new(named.as_deref().unwrap_or(inlines), &extra, cx)
@@ -964,6 +981,7 @@ impl<'a> Draw<'a> {
             around,
             still: false,
             has_macros: true,
+            like_a_page: false,
             tick: None,
             count: 0,
             counts: HashMap::new(),
@@ -1697,10 +1715,11 @@ impl<'a> Draw<'a> {
 
     fn media(&mut self, all: &[Media]) -> Div {
         let align = all.first().map(|it| it.look.align);
-        let align = align.filter(|_| self.page.is_some());
+        let is_page = self.page.is_some() || self.like_a_page;
+        let align = align.filter(|_| is_page);
         let all = all.iter().map(|media| match (&media.media_id, &media.url) {
             (None, Some(url)) => self.elsewhere(media, url).into_any_element(),
-            _ if self.page.is_some() => self.picture_on_page(media),
+            _ if is_page => self.picture_on_page(media),
             _ => self.picture(media),
         });
         h_flex()
@@ -1816,10 +1835,11 @@ impl<'a> Draw<'a> {
         let radius = self.cx.theme().radius;
         let waiting = media.media_id.as_ref().filter(|id| mark_in(id).is_some());
         let picture = match waiting {
-            Some(id) => new_files::picture(id, self.cx),
-            None => (self.around.picture)(media, self.cx),
+            Some(id) if !self.around.has_new_files => new_files::picture(id, self.cx),
+            _ => (self.around.picture)(media, self.cx),
         };
-        let border = media.border.as_ref().filter(|_| self.page.is_some());
+        let is_page = self.page.is_some() || self.like_a_page;
+        let border = media.border.as_ref().filter(|_| is_page);
         let border = border.map_or(0., |it| it.size.clamp(1., 4.));
         let of_file = media.file.as_ref().and_then(|it| it.name.clone());
         let name = match &picture {

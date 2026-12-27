@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::adf::same;
 
+mod links;
 mod pages;
 mod random;
 mod schema;

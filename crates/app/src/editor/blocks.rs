@@ -140,7 +140,9 @@ impl RichText {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let roles = cx.roles();
-        let line = LeafText::new(node, inside.cell, marked, self.places.clone(), cx);
+        let around = self.is_on_page().then(|| self.about.pictures.clone());
+        let places = self.places.clone();
+        let line = LeafText::new(node, inside.cell, marked, places, around.as_deref(), cx);
         let text = text_style(&node.kind, div(), cx);
         // As the summary in the panel.
         let text = text.when(self.about.plain, title);
@@ -584,7 +586,7 @@ impl RichText {
         // ponytail: read again for every frame, here and for the gaps around it. Keep it per block
         // if a text full of them is slow.
         let shown = match self.about.page {
-            true => Some(look::whole_on_page(node)),
+            true => Some(look::whole_on_page(&self.resized(node))),
             false => look::whole(node),
         };
         let is_named = shown.is_none();
@@ -593,7 +595,8 @@ impl RichText {
                 let id = ("shown", node.key);
                 let around = self.about.pictures.clone();
                 let shown = rich_text::RichText::new(id, blocks.into(), around);
-                let shown = shown.still_with_macros().into_any_element();
+                let shown = shown.still_with_macros().like_a_page(self.about.page);
+                let shown = shown.into_any_element();
                 match node.name == "extension" && self.about.page {
                     true => div()
                         .track_focus(&self.guard_macro(node.key, window, cx))
@@ -616,7 +619,11 @@ impl RichText {
         let is_selected = marked.selected.as_ref().is_some_and(|it| !it.is_empty());
         // Only what looks like text needs to say so.
         let cannot = "Jirst can't edit this yet";
-        let has_popup = node.name == "bodiedSyncBlock" && self.about.pictures.has_page.get();
+        let has_popup = match &*node.name {
+            "bodiedSyncBlock" => self.about.pictures.has_page.get(),
+            "mediaSingle" | "mediaGroup" | "blockCard" | "embedCard" => self.is_on_page(),
+            _ => false,
+        };
         let why = (is_selected && node.has_text() && name != cannot && !has_popup).then(|| {
             div()
                 .absolute()
@@ -632,6 +639,7 @@ impl RichText {
                 .text_color(roles.text_muted)
                 .child(format!("{name}: {cannot}"))
         });
+        let handles = is_selected.then(|| self.sides(node, cx)).flatten();
         let mark = mark_whole(node.key, inside.cell, marked, self.places.clone());
         // Takes the mouse from what is in it: a press selects the block and opens nothing.
         let over = div()
@@ -652,6 +660,7 @@ impl RichText {
             .relative()
             .child(content)
             .child(over)
+            .children(handles)
             .test_support()
             .into_any_element()
     }
