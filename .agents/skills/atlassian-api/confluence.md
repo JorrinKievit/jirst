@@ -133,6 +133,10 @@ Measured on 2026-12-27 (block C08) with some 400 queries. `crates/core/src/wiki/
 - 404 `DATABASE_NOT_FOUND` until someone opened it in a browser. `entries` comes within seconds after that, `fields` and `views` about a minute later.
 - A view gives its id, name and type, without its filters, sorts or hidden fields.
 - Field types: text, aiSummary, number, checkbox, date, select, hyperlink, user, attachment, jiraIssue, pageLink, entryLink, entryDetails, backlink, pageDetails, pageLabels, pageStatus, jiraIssueDetails. A field that looks something up gives `null`.
+- Values (block C12): text has `plain` and `rich`, all others `value`. A number is a string, and **5% is `"0.05"`**, with `settings.format.type` `percent` and no suffix. A checkbox that nobody touched is `null`, and Confluence shows and filters it as not ticked. Lists have `id` and `label` (select), `url` and `label` (hyperlink), `accountId`, `mediaId`, `contentId`, `key` with `cloudId`, or `entryId` with `databaseContentId` when it is in another database. A date is a day or a moment with an offset, sometimes without seconds. Measured, except dates and the lists other than select, which are from the documentation.
+- Filters in the browser: "is" on tags means exactly these, "contains" at least one of them, and "is not" and "doesn't contain" include empty entries.
+- `entries` can be asked per field to filter and sort, and pages of 50 can skip or repeat entries while someone changes the database (documentation).
+- The test site has "C12 db" (263298) with a tag, a percentage, a date, a link, a file and a checkbox. It was made with `POST /databases` and opened in the browser once.
 - Writable, where it is allowed: text, number, checkbox, date and select, 100 entries per request. No request deletes an entry. The documentation says about adding "An immediate read cannot prove that a write failed" and about changing "Retrying can overwrite intervening edits", and an entry doesn't say who made it.
 
 ## Search, templates and conversion
@@ -158,6 +162,7 @@ A synced block can be sent, and the page keeps it, but a copy of it says in the 
 - Pages from before the present editor: whether every one comes as ADF.
 - Writing entries in a database.
 - The name of a second heading with the same words, `My-plan.1`. It comes from the code of Atlassian's own viewer.
+- What "unique" counts below a tag field of a database, and what "contains" does with several tags.
 
 ## Reuse
 

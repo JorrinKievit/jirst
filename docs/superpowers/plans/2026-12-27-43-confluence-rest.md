@@ -176,12 +176,13 @@ Tests: `offline_both` (first the work item, then the link with its real key), `p
 
 **Behaviour**
 - Entries, fields and the names of views when a database opens, and kept for offline. A cell with a page, person or work item keeps the id, and its name comes from the copy. `DATABASE_NOT_FOUND` with a live login is a state of its own. Without fields it asks again after a minute, at most ten times.
+- Pages of entries can repeat or skip some while someone changes the database (documentation). `Database::read` takes out the doubles. For skipped ones it compares the ids in the answers and reads all pages again when the answer had doubles, at most three times, and otherwise with the next refresh.
 - **Adding and changing** of text, number, checkbox, date and select, at most 100 entries in a request. 403 `FEATURE_NOT_ENABLED` is remembered per site for a day.
 - This API has nothing against doubles. So the ids that were there are stored before adding. After a lost answer it reads again after 5 seconds, 30 seconds and 5 minutes, because the documentation says that one look proves nothing. One new entry with the same values is it. None after that, or several: it asks, and **never sends again by itself**. An entry doesn't say who made it.
 - **A change** whose answer got lost is looked at the same way. When the cell has another value than before and than mine, someone else was there, and it asks.
 - Two people change one entry: each field on its own, with the same rules for a conflict as a field of a work item.
 
-Tests: `not_enabled`, `lost_answer_adding` (the fake shows the entry ten seconds later: one entry), `lost_answer_and_a_colleague_changes` (theirs stays), `other_field_changed`, `dead_login_isnt_not_found`, `two_hundred_entries` (two requests), `offline_change`. Writing is only tested against the fake, and the note of the block says so.
+Tests: `not_enabled`, `lost_answer_adding` (the fake shows the entry ten seconds later: one entry), `lost_answer_and_a_colleague_changes` (theirs stays), `other_field_changed`, `pages_shift` (one entry double and one skipped: complete after the second round), `dead_login_isnt_not_found`, `two_hundred_entries` (two requests), `offline_change`. Writing is only tested against the fake, and the note of the block says so.
 
 ### Task 11: Docs in a space of Jira (C57)
 

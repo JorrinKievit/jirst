@@ -360,20 +360,24 @@ These rules were tried in a small model with 80,000 random orders for pages and 
 
 ### Task 11: Databases without a screen (C12)
 
-**Files:** Create `crates/core/src/wiki/databases.rs`, `crates/core/src/wiki/databases/{read,view,sums,export}.rs`.
+**Files:** Create `crates/core/src/wiki/databases.rs`, `crates/core/src/wiki/databases/{read,view,sums,export,tests}.rs`.
 
-**Public:** `Database { fields, entries }`, `Field { id, name, kind, options }`, `Value`, `Unknown`; `View { name, layout: Layout::{Table, Cards, Board, Calendar, Timeline}, filters: Filter, sorts, hidden, widths, sums, cover, group }`; `View::apply(&Database) -> Shown`; `csv`, `html`; `sum(kind, values)`.
+**Public:** `Database::read(fields, entries, names)` with the JSON of the API, and `Database { fields, has_fields, entries, unread, unread_fields, names }`; `Field { id, name, kind, options, format }`; `Value`; `Ref`, what a cell points to; `View { name, layout: Layout::{Table, Cards, Board, Calendar, Timeline}, filters: Filter, sorts, order, hidden, widths, sums, cover, group }`; `View::apply(&Database, zone) -> Shown { fields, entries, sums, left_out, unsure, unread }`; `Test::all(kind)`, `SumKind::all(kind)` and `can_sort(kind)` for the menus; `csv`, `html`; `sum(kind, values)`.
 
 **Behaviour**
-- Reads all 18 field types in confluence.md, and keeps a type it doesn't know as `Unknown` with its text. A looked-up field that comes as `null` shows "Open in Confluence to see this" and never as empty.
-- Filters are groups of "all" or "any" inside each other, with operators that fit the type: is, is not, contains, doesn't contain, is empty, isn't empty, before, after, more, less. A filter on a field that is gone is left out and named.
-- Sorting on several fields. Numbers as numbers, dates as dates, empty last, tags in the order of their options.
-- Sums: count, unique, empty, percent empty, and for numbers sum, average, smallest, largest.
-- CSV as in `all_work/export.rs`, with the same protection against formulas. HTML as a table.
+- Reads all 18 field types in confluence.md, and keeps a type it doesn't know as `Unknown` with its text. A looked-up field that comes as `null` is `Hidden`, shows "Open in Confluence to see this" and never counts as empty. A list with one unreadable part is unreadable as a whole. An unticked checkbox is "No" and not empty, as in Confluence.
+- An entry that comes twice, because pages overlap while someone changes the database, is there once with its last values. One that can't be read counts in `unread`, so the screen can say that it is missing.
+- Without fields the entries still work, with "Field 1" and the kinds that the entries give. `has_fields` is false then, and no view says that a field is gone.
+- Filters are groups of "all" or "any" inside each other. The operators per type are those of Confluence, seen in the browser: is, is not, contains, doesn't contain, is empty, isn't empty, and for numbers and dates less, at most, more, at least. For tags and people "is" means exactly these, and "contains" at least one of them. "Is not" and "doesn't contain" also show empty entries. A file is only empty or not. A rule that isn't finished does nothing.
+- A filter or sort on a field that is gone or of another kind now is left out and named in `left_out`. So the view keeps the name of the field next to its id. The same goes for the picture of cards, which is a field with files, and for the field of a board, calendar or timeline.
+- An entry whose filter depends on something unknown, such as a person without a name in the copy, isn't shown and counts in `unsure`.
+- Sorting on several fields. Numbers as numbers, dates as dates, "Item 2" before "Item 10", tags in the order of their options, several links or people by the one that comes first in the alphabet. What is unknown and then what is empty come last in both directions.
+- Sums: count, unique, empty, percent empty, and for numbers sum, average, smallest, largest, over the entries that are shown. Two cells with the same tags in another order are one unique value. A number that can't be read makes a sum "Unknown".
+- CSV through `query::write_table`, with its protection against formulas. Numbers go in as they are stored, links with their address. HTML as a table, for a file and for the clipboard, with the same protection. Both have what the view shows. An empty view gives everything.
 
-**Help** (`filter-your-data`, `sort-fields`, `perform-simple-calculations-on-your-data`, `export-your-database-data`).
+**Help** (`filter-your-data`, `sort-fields`, `perform-simple-calculations-on-your-data`, `export-your-database-data`): built, apart from the buttons, which are for C40. Left out: PDF, because someone can print the HTML; the calculations in an exported file, because the help doesn't say that Confluence does that.
 
-Tests: one per operator and type in a table; `null_is_not_empty`; `field_is_gone`; `formula_in_csv`; `ten_thousand_entries` filtered, sorted and summed in 100 ms.
+Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `field_is_gone`; `formula_in_csv`; `ten_thousand_entries` filtered, sorted and summed in 100 ms, in a release build. Measured in WSL on 2026-12-27: 24.137688ms.
 
 ### Task 12: Templates without a screen (C13)
 

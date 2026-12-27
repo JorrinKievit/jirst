@@ -38,7 +38,8 @@ pub enum Plain {
 }
 
 impl Plain {
-    fn safe(&self) -> String {
+    /// Without what a spreadsheet would run.
+    pub(crate) fn safe(&self) -> String {
         match self {
             Plain::Text(it) => text(it),
             Plain::Value(it) => it.clone(),
