@@ -883,6 +883,7 @@ impl Shell {
         }
         self.dashboard_opened(cx);
         self.look_at_open(cx);
+        self.follow_in_tree(window, cx);
         self.show_board(cx);
         self.follow_plan(cx);
         if was_in_plan != self.plan_now() {

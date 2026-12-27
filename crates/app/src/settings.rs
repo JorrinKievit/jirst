@@ -319,7 +319,9 @@ impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = SECTIONS.iter().map(|section| section(self, cx));
         let sections: Vec<_> = sections.collect();
-        v_flex().pt_2().gap_6().text_sm().children(sections)
+        let confluence = self.of_confluence(cx);
+        let all = sections.into_iter().chain(confluence);
+        v_flex().pt_2().gap_6().text_sm().children(all)
     }
 }
 

@@ -1,0 +1,1647 @@
+//! The open space in the sidebar, with its content tree.
+
+use std::{ops::Range, rc::Rc, time::Duration};
+
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, FontWeight,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
+    ScrollStrategy, SharedString, Size, Subscription, Task, WeakEntity, Window, anchored,
+    assets::IconName,
+    base::{POPUP_PRIORITY, TestSupportExt},
+    component::{
+        ActiveTheme, Icon, Sizable, VirtualListScrollHandle,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::{Escape, Input, InputEvent, InputState, MoveDown},
+        live_region::LiveRegion,
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        scroll::ScrollableElement,
+        tooltip::Tooltip,
+        v_flex, v_virtual_list,
+    },
+    deferred, div, point,
+    prelude::*,
+    px, size,
+};
+use jirst_core::{
+    search::fold,
+    site::SiteUrl,
+    store::StoreError,
+    wiki::{self, Kind, Life, Node, Space, Store, WikiCommand, WikiEvent, links::link_to},
+};
+
+use super::{
+    copy::WikiCopy,
+    hover::{self, About},
+    links::{How, look_of},
+    page::Where,
+    screens::WikiScreen,
+    tree::{Filter, Key, Look, Order, Row, Tree, about, letters, lock, title},
+};
+use crate::{
+    palette::Command,
+    screens::Screen,
+    shell::{LocalCopy, Shell, thousands},
+    shortcuts::{CONTENT_TREE, LIST},
+    theme::{ActiveRoles, ring, seen, unseen},
+    ui::{Hint, LONG_NAME, search_icon},
+    wiki::side::Side,
+};
+
+const ROW: Pixels = px(28.);
+/// How much further to the right a row is than what it is in.
+const STEP: Pixels = px(12.);
+/// From here on rows don't go further to the right, or there is no room left for the title.
+const DEEPEST: usize = 8;
+/// What a row needs next to its indent: the arrow, the icon, some of the title and "…".
+const BESIDE: Pixels = px(180.);
+/// How long letters belong to the same title.
+const TYPING: Duration = Duration::from_secs(1);
+/// The setting with the id of the space that was open last.
+const SPACE: &str = "app.confluence.space";
+/// With the id of a space behind it, the setting with its [`Look`].
+const LOOK: &str = "app.confluence.tree.";
+
+/// Something in the menu of a row. A feature adds a line to [`ROW_ACTIONS`].
+pub struct RowAction {
+    pub name: &'static str,
+    pub icon: IconName,
+    /// Whether it makes sense for this content.
+    pub is_there: fn(&TreeView, &Node) -> bool,
+    pub run: fn(&mut TreeView, u64, &mut Window, &mut Context<TreeView>),
+}
+
+pub const ROW_ACTIONS: &[RowAction] = &[
+    RowAction {
+        name: "Open",
+        icon: IconName::FileText,
+        is_there: |_, _| true,
+        run: |tree, id, window, cx| tree.open_row(Key::Content(id), How::Here, window, cx),
+    },
+    RowAction {
+        name: "Open in side panel",
+        icon: IconName::PanelRight,
+        is_there: |_, _| true,
+        run: |tree, id, window, cx| tree.open_row(Key::Content(id), How::Side, window, cx),
+    },
+    RowAction {
+        name: "Open behind side panel",
+        icon: IconName::CopyPlus,
+        is_there: |_, _| true,
+        run: |tree, id, window, cx| tree.open_row(Key::Content(id), How::Behind, window, cx),
+    },
+    RowAction {
+        name: "Copy link",
+        icon: IconName::Link,
+        is_there: |tree, node| tree.address(node).is_some(),
+        run: |tree, id, window, cx| {
+            let Some(url) = tree.tree.node(id).and_then(|it| tree.address(it)) else {
+                return;
+            };
+            tree.in_shell(window, cx, move |shell, _, cx| {
+                shell.copy_text(url, "Copied the link".into(), cx);
+            });
+        },
+    },
+    RowAction {
+        name: "Open in browser",
+        icon: IconName::ExternalLink,
+        is_there: |tree, node| tree.address(node).is_some(),
+        run: |tree, id, _, cx| {
+            if let Some(url) = tree.tree.node(id).and_then(|it| tree.address(it)) {
+                cx.open_url(&url);
+            }
+        },
+    },
+];
+
+/// What the main screen is about, as far as the tree has something to do with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    Nothing,
+    /// Something of this space that has no row.
+    Space(u64),
+    Overview(u64),
+    Blog(u64),
+    Content(u64),
+}
+
+impl Shown {
+    fn of(screen: Option<&WikiScreen>) -> Shown {
+        let id = |id: &str| id.parse().ok();
+        let shown = match screen {
+            Some(WikiScreen::Space { space }) => id(space).map(Shown::Overview),
+            Some(WikiScreen::Blog { space }) => id(space).map(Shown::Blog),
+            Some(WikiScreen::Content { id: content, .. }) => id(content).map(Shown::Content),
+            Some(
+                WikiScreen::SpaceSettings { space }
+                | WikiScreen::Trash { space }
+                | WikiScreen::Manage { space }
+                | WikiScreen::Labels {
+                    space: Some(space), ..
+                },
+            ) => id(space).map(Shown::Space),
+            _ => None,
+        };
+        shown.unwrap_or(Shown::Nothing)
+    }
+}
+
+/// What the copy has about a space.
+struct Read {
+    space: Space,
+    tree: wiki::Tree,
+    visits: Vec<u64>,
+    is_copied: bool,
+}
+
+impl Read {
+    /// `None` when the space isn't in the copy.
+    fn new(store: &Store, space: u64) -> Result<Option<Read>, StoreError> {
+        let Some(space) = store.space(space)? else {
+            return Ok(None);
+        };
+        Ok(Some(Read {
+            tree: store.tree(space.id)?,
+            visits: store.visits()?.into_iter().map(|it| it.0).collect(),
+            is_copied: store.is_copied()?,
+            space,
+        }))
+    }
+}
+
+/// The card about the row that the pointer rests on.
+struct Card {
+    about: About,
+    at: Point<Pixels>,
+}
+
+pub struct TreeView {
+    shell: WeakEntity<Shell>,
+    window: AnyWindowHandle,
+    site: SiteUrl,
+    copy: WikiCopy,
+    /// Has the settings.
+    local: LocalCopy,
+    space: Option<Space>,
+    tree: Tree,
+    look: Look,
+    /// Whether that is what someone chose, as far as Jirst can read it.
+    knows_look: bool,
+    rows: Vec<Row>,
+    sizes: Rc<Vec<Size<Pixels>>>,
+    /// Whether everything is there after the first sign-in.
+    is_copied: bool,
+    trouble: Option<SharedString>,
+    /// That is only about "My visits", and another order works.
+    lacks_visits: bool,
+    shown: Shown,
+    /// It is on the main screen, and the tree doesn't have it yet.
+    waits_for: Option<u64>,
+    /// The same for a whole space.
+    waits_for_space: Option<u64>,
+    search: Entity<InputState>,
+    filter: Option<Filter>,
+    /// What is wrong with the words in the search.
+    wrong: Option<SharedString>,
+    /// The row that the keyboard is on.
+    cursor: Option<Key>,
+    /// The row that the pointer is on.
+    pointed: Option<Key>,
+    /// The letters that someone typed to go to a title.
+    typed: String,
+    forgets: Task<()>,
+    /// The setting for the card.
+    has_cards: bool,
+    card: Option<Card>,
+    is_on_card: bool,
+    card_soon: Task<()>,
+    reading: Option<Task<()>>,
+    /// Something changed again while reading.
+    reads_again: bool,
+    scroll: VirtualListScrollHandle,
+    /// Of the rows.
+    focus: FocusHandle,
+    /// Around all of it.
+    whole: FocusHandle,
+    /// The rows had the keyboard when someone went to another window.
+    left_window: bool,
+    _heard: [Subscription; 3],
+}
+
+impl Focusable for TreeView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TreeView {
+    fn new(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Entity<TreeView> {
+        let (this, copy, local) = (
+            cx.weak_entity(),
+            shell.wiki.copy.clone(),
+            shell.copy.clone(),
+        );
+        let site = shell.session().credentials.site.clone();
+        cx.new(|cx| {
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search by title"));
+            let typing = cx.subscribe(&search, |this: &mut Self, _, event, cx| {
+                if let InputEvent::Change = event {
+                    this.look_for(cx);
+                }
+            });
+            let focus = cx.focus_handle().tab_stop(true);
+            // Someone can have scrolled away from the row.
+            // The same news comes when the window is left and comes back, and then nothing moves.
+            let left = cx.on_blur(&focus, window, |this: &mut Self, window, _| {
+                this.left_window = !window.is_window_active();
+            });
+            let focused = cx.on_focus(&focus, window, |this: &mut Self, window, cx| {
+                if std::mem::take(&mut this.left_window) {
+                    return;
+                }
+                if window.last_input_was_keyboard() && !this.rows.is_empty() {
+                    let at = this.at_cursor();
+                    this.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            });
+            TreeView {
+                shell: this,
+                window: window.window_handle(),
+                site,
+                copy,
+                local,
+                space: None,
+                tree: Tree::default(),
+                look: Look::default(),
+                knows_look: true,
+                rows: Vec::new(),
+                sizes: Rc::default(),
+                is_copied: false,
+                trouble: None,
+                lacks_visits: false,
+                shown: Shown::Nothing,
+                waits_for: None,
+                waits_for_space: None,
+                search,
+                filter: None,
+                wrong: None,
+                cursor: None,
+                pointed: None,
+                typed: String::new(),
+                forgets: Task::ready(()),
+                has_cards: true,
+                card: None,
+                is_on_card: false,
+                card_soon: Task::ready(()),
+                reading: None,
+                reads_again: false,
+                scroll: VirtualListScrollHandle::new(),
+                focus,
+                whole: cx.focus_handle(),
+                left_window: false,
+                _heard: [typing, left, focused],
+            }
+        })
+    }
+
+    pub fn space(&self) -> Option<u64> {
+        self.space.as_ref().map(|it| it.id)
+    }
+
+    pub fn order(&self) -> Order {
+        self.look.order
+    }
+
+    #[cfg(test)]
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    #[cfg(test)]
+    pub fn cursor(&self) -> Option<Key> {
+        self.cursor
+    }
+
+    #[cfg(test)]
+    pub fn has_cards(&self) -> bool {
+        self.has_cards
+    }
+
+    #[cfg(test)]
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn in_shell(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+    ) {
+        let shell = self.shell.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| act(shell, window, cx));
+        });
+    }
+
+    // Reading.
+
+    /// Another screen opened.
+    fn follow(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.shown = shown;
+        (self.waits_for, self.waits_for_space) = (None, None);
+        self.hide_card();
+        let space = match shown {
+            Shown::Nothing => Ok(None),
+            Shown::Space(id) | Shown::Overview(id) | Shown::Blog(id) => Ok(Some(id)),
+            Shown::Content(id) => self.copy.read(|store| store.content(id)).map(|content| {
+                let content = content.flatten();
+                if let Some(content) = content.as_ref().filter(|it| it.kind == Kind::Blog) {
+                    self.shown = Shown::Blog(content.space);
+                }
+                self.waits_for = content.is_none().then_some(id);
+                content.map(|it| it.space)
+            }),
+        };
+        match space {
+            Ok(Some(space)) => {
+                self.show_space(space, cx);
+                // Only what someone opened is remembered, and not what Jirst chose.
+                if self.space() == Some(space) {
+                    self.save(SPACE, &space.to_string());
+                }
+            }
+            Ok(None) => match self.space() {
+                Some(space) => self.show_space(space, cx),
+                None => self.show_last(cx),
+            },
+            Err(error) => return self.fail(&error, cx),
+        }
+        if let Shown::Content(id) = self.shown {
+            self.tree.visited(id);
+            self.reveal(id, cx);
+            // The copy has it, and what the tree was made of doesn't yet.
+            if self.space.is_some() && self.waits_for.is_none() && self.tree.node(id).is_none() {
+                self.waits_for = Some(id);
+                if self.reading.is_none() {
+                    self.read_again(cx);
+                }
+            }
+        }
+    }
+
+    fn show_last(&mut self, cx: &mut Context<Self>) {
+        match self.last_space() {
+            Ok(Some(space)) => self.show_space(space, cx),
+            Ok(None) => {
+                self.trouble = None;
+                cx.notify();
+            }
+            Err(error) => self.fail(&error, cx),
+        }
+    }
+
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.whole.contains_focused(window, cx)
+    }
+
+    /// It isn't on the screen any more.
+    pub fn leave(&mut self) {
+        self.pointed = None;
+        self.hide_card();
+    }
+
+    pub fn show_cards(&mut self, has_cards: bool, cx: &mut Context<Self>) {
+        self.has_cards = has_cards;
+        self.hide_card();
+        cx.notify();
+    }
+
+    fn stop_searching_soon(&self, cx: &mut Context<Self>) {
+        let (window, this) = (self.window, cx.weak_entity());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.stop_searching(window, cx))
+            });
+        });
+    }
+
+    fn stop_searching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search.read(cx).value().is_empty() {
+            self.search
+                .update(cx, |it, cx| it.set_value("", window, cx));
+            // That sends no news of its own.
+            self.look_for(cx);
+        }
+    }
+
+    /// Puts the keyboard in "Search by title".
+    pub fn search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |it, cx| it.focus(window, cx));
+    }
+
+    /// The one that someone had open last, or else the first with a star, or else the first by name.
+    fn last_space(&self) -> Result<Option<u64>, StoreError> {
+        let last = self.setting(SPACE).ok().flatten();
+        let last = last.and_then(|it| it.parse().ok());
+        let all = self.copy.read(Store::spaces)?.unwrap_or_default();
+        if last.is_some_and(|last| all.iter().any(|it| it.id == last)) {
+            return Ok(last);
+        }
+        let there = all.into_iter().filter(|it| !it.archived);
+        let first =
+            there.min_by_key(|it| (it.starred != Some(true), it.personal, fold(&it.name), it.id));
+        Ok(first.map(|it| it.id))
+    }
+
+    fn setting(&self, name: &str) -> Result<Option<String>, StoreError> {
+        let store = self.local.store.borrow();
+        store.as_ref().map_or(Ok(None), |it| it.setting(name))
+    }
+
+    /// Without what this saves, only the next start is different.
+    fn save(&self, name: &str, value: &str) {
+        if let Some(store) = self.local.store.borrow_mut().as_mut() {
+            let _ = store.set_setting(name, value);
+        }
+    }
+
+    fn show_space(&mut self, id: u64, cx: &mut Context<Self>) {
+        let is_other = self.space() != Some(id);
+        if !is_other && self.trouble.is_none() {
+            return;
+        }
+        match self.copy.read(|store| Read::new(store, id)) {
+            Ok(Some(Some(read))) => {
+                // What is on its way is older, or about the space before.
+                (self.reading, self.reads_again) = (None, false);
+                if is_other {
+                    let look = self.setting(&format!("{LOOK}{id}"));
+                    // What someone had open isn't overwritten when Jirst can't read it.
+                    let look = match look {
+                        Ok(None) => Some(Look::default()),
+                        Ok(Some(json)) => serde_json::from_str(&json).ok(),
+                        Err(_) => None,
+                    };
+                    self.knows_look = look.is_some();
+                    self.look = look.unwrap_or_default();
+                    // The words are about the space before.
+                    (self.filter, self.wrong) = (None, None);
+                    self.stop_searching_soon(cx);
+                    (self.cursor, self.pointed) = (None, None);
+                    self.rows.clear();
+                    self.scroll.set_offset(point(px(0.), px(0.)));
+                    let shell = self.shell.clone();
+                    // The main window can be busy with this now.
+                    cx.defer(move |cx| {
+                        let _ = shell.update(cx, |shell, _| shell.watch_space(id));
+                    });
+                }
+                self.take(read, cx);
+            }
+            // A page can say that it is in a space that isn't here yet.
+            Ok(_) => {
+                self.waits_for_space = Some(id);
+                cx.notify();
+            }
+            Err(error) => {
+                if is_other {
+                    // The one before isn't what someone opened.
+                    self.space = None;
+                    self.tree = Tree::default();
+                    self.arrange(cx);
+                }
+                self.fail(&error, cx);
+            }
+        }
+    }
+
+    fn fail(&mut self, error: &StoreError, cx: &mut Context<Self>) {
+        self.trouble = Some(error.to_string().into());
+        cx.notify();
+    }
+
+    fn take(&mut self, read: Read, cx: &mut Context<Self>) {
+        (self.trouble, self.lacks_visits) = (None, false);
+        self.is_copied = read.is_copied;
+        self.has_cards = hover::is_on(&self.local);
+        self.tree = Tree::new(read.tree, read.space.home, read.visits);
+        self.space = Some(read.space);
+        self.arrange(cx);
+        if let Some(id) = self.waits_for.filter(|id| self.tree.node(*id).is_some()) {
+            self.waits_for = None;
+            self.reveal(id, cx);
+        }
+    }
+
+    /// Reads the open space again, on another thread.
+    fn read_again(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.space() else {
+            return self.follow(self.shown, cx);
+        };
+        if self.reading.is_some() {
+            self.reads_again = true;
+            return;
+        }
+        let read = self.copy.read_soon(move |store| Read::new(store, id), cx);
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading = None;
+                match read {
+                    Ok(Some(Some(mut read))) => {
+                        // What someone opens doesn't move a list that they look at.
+                        read.visits = this.tree.visits().to_vec();
+                        this.take(read, cx);
+                    }
+                    // The space went, or this person lost it.
+                    Ok(Some(None)) => {
+                        this.space = None;
+                        this.tree = Tree::default();
+                        this.arrange(cx);
+                        this.show_last(cx);
+                        // It can come back, and it is still on the main screen.
+                        if this.shown != Shown::Nothing {
+                            this.waits_for_space = Some(id);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => this.fail(&error, cx),
+                }
+                if std::mem::take(&mut this.reads_again) {
+                    this.read_again(cx);
+                }
+            });
+        }));
+    }
+
+    /// News from sync.
+    pub(super) fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
+        let is_space = match event {
+            WikiEvent::Tree(space) => self.waits_for_space == Some(*space),
+            WikiEvent::Spaces => self.waits_for_space.is_some(),
+            _ => false,
+        };
+        if is_space {
+            self.follow(self.shown, cx);
+        }
+        let is_news = match event {
+            WikiEvent::Tree(space) => self.space().is_none_or(|it| it == *space),
+            WikiEvent::Changed(all) => {
+                if self.waits_for.is_some_and(|id| all.contains(&id)) {
+                    return self.follow(self.shown, cx);
+                }
+                false
+            }
+            WikiEvent::Spaces => true,
+            // The first copy can end without a change in this space.
+            WikiEvent::Progress { .. } => self.space.is_some() && !self.is_copied,
+            _ => false,
+        };
+        if is_news {
+            self.read_again(cx);
+        }
+    }
+
+    // What shows.
+
+    /// Works out the rows. The one that someone is at stays where it is on the screen.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        self.arrange_around(None, cx);
+    }
+
+    /// The same, with this row in its place instead.
+    fn arrange_around(&mut self, hold: Option<Key>, cx: &mut Context<Self>) {
+        let rows = self.tree.rows(&self.look, self.filter.as_ref());
+        let old = std::mem::replace(&mut self.rows, rows);
+        let first = self.first_in_view();
+        let at_pointer = self.pointed.and_then(|key| place(&old, key));
+        let at_cursor = self.cursor.and_then(|key| place(&old, key));
+        let in_view = first..first + self.rows_in_view();
+        let at_cursor = at_cursor.filter(|at| in_view.contains(at));
+        // When that one went, the next that is still there.
+        let held = hold.and_then(|key| place(&old, key));
+        let from = held
+            .or(at_pointer)
+            .or(at_cursor)
+            .unwrap_or(first)
+            .min(old.len());
+        let now = old[from..].iter().zip(from..);
+        let mut now = now.filter_map(|(row, was)| Some((was, place(&self.rows, row.key)?)));
+        if let Some((was, is)) = now.next().filter(|(was, is)| was != is) {
+            let mut offset = self.scroll.offset();
+            offset.y += ROW * (was as f32 - is as f32);
+            offset.y = offset.y.min(px(0.));
+            self.scroll.set_offset(offset);
+        }
+        // The keyboard goes to what took the place of its row.
+        if let Some(key) = self.cursor
+            && place(&self.rows, key).is_none()
+        {
+            let was = place(&old, key).unwrap_or(0);
+            let below = old[was.min(old.len())..].iter().map(|it| it.key);
+            let mut below = below.filter(|key| place(&self.rows, *key).is_some());
+            self.cursor = below.next().or_else(|| self.rows.last().map(|it| it.key));
+        }
+        if self
+            .pointed
+            .is_some_and(|key| place(&self.rows, key).is_none())
+        {
+            self.pointed = None;
+            self.hide_card();
+        }
+        // The pointer can be on the card itself.
+        let about = self.card.as_ref().map(|it| it.about.id());
+        if about.is_some_and(|id| self.tree.node(id).is_none()) {
+            self.hide_card();
+        }
+        if self.sizes.len() != self.rows.len() {
+            self.sizes = Rc::new(vec![size(px(0.), ROW); self.rows.len()]);
+        }
+        cx.notify();
+    }
+
+    fn first_in_view(&self) -> usize {
+        (-self.scroll.offset().y / ROW).max(0.) as usize
+    }
+
+    fn rows_in_view(&self) -> usize {
+        (self.scroll.bounds().size.height / ROW).ceil() as usize
+    }
+
+    fn save_look(&self) {
+        let Some(space) = self.space().filter(|_| self.knows_look) else {
+            return;
+        };
+        if let Ok(json) = serde_json::to_string(&self.look) {
+            self.save(&format!("{LOOK}{space}"), &json);
+        }
+    }
+
+    /// Changes how the tree looks, and remembers that.
+    fn change(
+        &mut self,
+        act: impl FnOnce(&Tree, &mut Look),
+        hold: Option<Key>,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.look.clone();
+        act(&self.tree, &mut self.look);
+        if self.look != before {
+            self.save_look();
+            self.arrange_around(hold, cx);
+        }
+    }
+
+    /// Shows the row of this content, with what is above it open.
+    pub fn reveal(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.change(|tree, look| tree.reveal(id, look), None, cx);
+        // Something that was opened just now can have a new place in "My visits".
+        self.arrange(cx);
+        let key = self.shown_row().unwrap_or(Key::Content(id));
+        if let Some(at) = place(&self.rows, key) {
+            self.cursor = Some(key);
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// The row of what is on the main screen.
+    fn shown_row(&self) -> Option<Key> {
+        match self.shown {
+            Shown::Nothing | Shown::Space(_) => None,
+            Shown::Overview(id) => (self.space() == Some(id)).then_some(Key::Overview),
+            Shown::Blog(id) => (self.space() == Some(id)).then_some(Key::Blog),
+            // In a list without levels it has a row of its own.
+            Shown::Content(id) if self.tree.is_home(id) && self.filter.is_none() => {
+                match self.look.order {
+                    Order::Tree => Some(Key::Overview),
+                    _ => Some(Key::Content(id)),
+                }
+            }
+            Shown::Content(id) => Some(Key::Content(id)),
+        }
+    }
+
+    pub fn set_order(&mut self, order: Order, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.lacks_visits) {
+            self.trouble = None;
+        }
+        if order == Order::Visits {
+            let visits = match self.copy.read(Store::visits) {
+                Ok(visits) => visits.unwrap_or_default(),
+                Err(error) => {
+                    self.lacks_visits = self.trouble.is_none();
+                    return self.fail(&error, cx);
+                }
+            };
+            self.tree
+                .set_visits(visits.into_iter().map(|it| it.0).collect());
+            if let Shown::Content(id) = self.shown {
+                self.tree.visited(id);
+            }
+        }
+        self.pointed = None;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.look.order = order;
+        self.save_look();
+        self.arrange(cx);
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.show_open_row();
+    }
+
+    fn show_open_row(&mut self) {
+        let at = self.shown_row().and_then(|key| place(&self.rows, key));
+        if let Some(at) = at {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// The words in the search changed.
+    fn look_for(&mut self, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).value();
+        let had_filter = self.filter.is_some();
+        (self.filter, self.wrong) = match Filter::new(&text) {
+            Ok(filter) => (filter, None),
+            Err(error) => (None, Some(error.message.into())),
+        };
+        self.hide_card();
+        (self.pointed, self.cursor) = (None, None);
+        self.arrange(cx);
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        if had_filter && self.filter.is_none() {
+            self.show_open_row();
+        }
+    }
+
+    // The keyboard.
+
+    fn set_open(&mut self, key: Key, is_open: bool, cx: &mut Context<Self>) {
+        // While searching, everything that was found is open.
+        if self.filter.is_some() {
+            return;
+        }
+        let act = |_: &Tree, look: &mut Look| match key {
+            Key::Content(id) if is_open => drop(look.open.insert(id)),
+            Key::Content(id) => drop(look.open.remove(&id)),
+            Key::Other => look.hides_other = !is_open,
+            Key::Archived => look.shows_archived = is_open,
+            Key::Overview | Key::Blog => {}
+        };
+        self.change(act, Some(key), cx);
+    }
+
+    fn go_to(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(at) else { return };
+        self.cursor = Some(row.key);
+        self.hide_card();
+        self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// The place of the row that the keyboard is on. Without one it is what is on the screen.
+    fn at_cursor(&self) -> usize {
+        let key = self.cursor.or_else(|| self.shown_row());
+        key.and_then(|key| place(&self.rows, key)).unwrap_or(0)
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, held) = (&*event.keystroke.key, event.keystroke.modifiers);
+        let is_plain = !(held.control || held.alt || held.platform);
+        if self.rows.is_empty() || !(is_plain || key == "enter") {
+            return;
+        }
+        // From here on it is about the row with the keyboard. The next move of the pointer counts again.
+        self.leave();
+        let (at, last) = (self.at_cursor(), self.rows.len() - 1);
+        let row = self.rows[at];
+        let page = self.rows_in_view().saturating_sub(1).max(1);
+        match key {
+            "f10" if held.shift => return self.open_menu_with_key(row.key, window, cx),
+            "menu" => self.open_menu_with_key(row.key, window, cx),
+            "up" => self.go_to(at.saturating_sub(1), cx),
+            "down" => self.go_to((at + 1).min(last), cx),
+            "pageup" => self.go_to(at.saturating_sub(page), cx),
+            "pagedown" => self.go_to((at + page).min(last), cx),
+            "home" => self.go_to(0, cx),
+            "end" => self.go_to(last, cx),
+            "right" => match row.is_open {
+                Some(false) => {
+                    self.go_to(at, cx);
+                    self.set_open(row.key, true, cx);
+                }
+                Some(true) => self.go_to(at + 1, cx),
+                None => {}
+            },
+            "left" => {
+                let above = self.rows[..at].iter().rposition(|it| it.level < row.level);
+                match row.is_open {
+                    Some(true) if self.filter.is_none() => {
+                        self.go_to(at, cx);
+                        self.set_open(row.key, false, cx);
+                    }
+                    _ => self.go_to(above.unwrap_or(at), cx),
+                }
+            }
+            "enter" => self.open_row(row.key, How::of(held, cx), window, cx),
+            "space" if self.typed.is_empty() => self.open_row(row.key, How::Here, window, cx),
+            _ => {
+                let typed = event.keystroke.key_char.as_deref().unwrap_or(match key {
+                    "space" => " ",
+                    key if key.chars().count() == 1 => key,
+                    _ => return,
+                });
+                if typed.chars().any(char::is_control) {
+                    return;
+                }
+                self.jump(typed.to_string(), cx);
+            }
+        }
+        cx.stop_propagation();
+    }
+
+    /// Goes to the next title that starts with what someone types.
+    fn jump(&mut self, letters: String, cx: &mut Context<Self>) {
+        self.typed.push_str(&fold(&letters));
+        self.forgets = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING).await;
+            let _ = this.update(cx, |this, _| this.typed.clear());
+        });
+        // The same letter again goes to the next one.
+        let mut each = self.typed.chars();
+        let first = each.next();
+        let is_same = each.clone().count() > 0 && each.all(|it| Some(it) == first);
+        let start = match is_same {
+            true => first.map(String::from).unwrap_or_default(),
+            false => self.typed.clone(),
+        };
+        let from = self.at_cursor() + usize::from(start.chars().count() == 1);
+        let count = self.rows.len();
+        let mut places = (0..count).map(|step| (from + step) % count);
+        let found = places.find(|at| fold(self.name_of(self.rows[*at].key)).starts_with(&*start));
+        if let Some(at) = found {
+            self.go_to(at, cx);
+        }
+    }
+
+    fn name_of(&self, key: Key) -> &str {
+        match key {
+            Key::Overview => "Overview",
+            Key::Blog => "Blog",
+            Key::Other => "Other content",
+            Key::Archived => "Archived",
+            Key::Content(id) => self.tree.node(id).map_or("", title),
+        }
+    }
+
+    // What someone does with a row.
+
+    /// The content that a row is about. The overview is content too, when this person can see it.
+    fn content_of(&self, key: Key) -> Option<u64> {
+        let id = match key {
+            Key::Content(id) => id,
+            Key::Overview => self.space.as_ref()?.home?,
+            _ => return None,
+        };
+        self.tree.node(id).map(|it| it.id)
+    }
+
+    /// Only content goes beside the open screen.
+    fn open_row(&mut self, key: Key, how: How, window: &mut Window, cx: &mut Context<Self>) {
+        self.cursor = Some(key);
+        self.hide_card();
+        cx.notify();
+        if let Some(id) = self.content_of(key).filter(|_| how != How::Here) {
+            return self.in_shell(window, cx, move |shell, window, cx| {
+                shell.open_content(id, None, how, Where::Main, window, cx);
+            });
+        }
+        let Some(space) = self.space() else { return };
+        let space = space.to_string();
+        let screen = match key {
+            Key::Overview => WikiScreen::Space { space },
+            Key::Blog => WikiScreen::Blog { space },
+            Key::Content(id) => WikiScreen::Content {
+                id: id.to_string(),
+                comment: None,
+                version: None,
+            },
+            Key::Other | Key::Archived => {
+                let row = place(&self.rows, key).and_then(|at| self.rows[at].is_open);
+                return self.set_open(key, row == Some(false), cx);
+            }
+        };
+        self.in_shell(window, cx, move |shell, window, cx| {
+            shell.go(Screen::Wiki(screen), window, cx);
+        });
+    }
+
+    fn address(&self, node: &Node) -> Option<String> {
+        let space = self.space.as_ref()?;
+        let content = self.copy.read(|store| store.content(node.id)).ok()??;
+        let url = link_to(&self.site, &space.key, &content?, None, None)?;
+        Some(url.into())
+    }
+
+    fn open_menu_with_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = place(&self.rows, key) else {
+            return;
+        };
+        let list = self.scroll.bounds();
+        // The menu needs the place of the row now, and not after the next frame.
+        let mut offset = self.scroll.offset();
+        let top = ROW * at as f32;
+        let lowest = (list.size.height - top - ROW).min(px(0.));
+        offset.y = offset.y.max(-top).min(lowest.max(-top));
+        self.scroll.set_offset(offset);
+        let below = list.top() + self.scroll.offset().y + ROW * (at + 1) as f32;
+        self.open_menu(key, point(list.left() + px(24.), below), window, cx);
+    }
+
+    fn open_menu(
+        &mut self,
+        key: Key,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.content_of(key) else {
+            return;
+        };
+        self.cursor = Some(key);
+        self.hide_card();
+        // The menu gives the keyboard back to what had it.
+        self.focus.focus(window, cx);
+        let Some(node) = self.tree.node(id) else {
+            return;
+        };
+        let label = format!("Actions for {}", self.name_of(key));
+        let actions = ROW_ACTIONS.iter().filter(|it| (it.is_there)(self, node));
+        let actions: Vec<&RowAction> = actions.collect();
+        let this = cx.weak_entity();
+        let menu = PopupMenu::build(window, cx, |menu, _, _| {
+            let menu = menu.accessibility_label(label).min_w(px(180.));
+            actions.into_iter().fold(menu, |menu, action| {
+                let this = this.clone();
+                let item = PopupMenuItem::new(action.name).icon(action.icon);
+                menu.item(item.on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| (action.run)(this, id, window, cx));
+                }))
+            })
+        });
+        self.in_shell(window, cx, move |shell, window, cx| {
+            shell.open_menu_at(at, menu, window, cx);
+        });
+        cx.notify();
+    }
+
+    // The card.
+
+    fn hide_card(&mut self) {
+        self.card = None;
+        self.is_on_card = false;
+        self.card_soon = Task::ready(());
+    }
+
+    fn point_at(&mut self, key: Key, is_over: bool, cx: &mut Context<Self>) {
+        if !is_over {
+            if self.pointed == Some(key) {
+                self.pointed = None;
+                self.close_card_soon(cx);
+            }
+            return;
+        }
+        self.pointed = Some(key);
+        // From one row to the next the card goes along.
+        let after = match self.card.is_some() {
+            true => Duration::ZERO,
+            false => hover::AFTER,
+        };
+        self.card_soon = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |this, cx| this.show_card(key, cx));
+        });
+    }
+
+    fn close_card_soon(&mut self, cx: &mut Context<Self>) {
+        self.card_soon = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(hover::STAYS).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.pointed.is_none() && !this.is_on_card {
+                    this.hide_card();
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    fn show_card(&mut self, key: Key, cx: &mut Context<Self>) {
+        let about = match key {
+            Key::Content(id) if self.has_cards => self.copy.read(|store| About::read(store, id)),
+            _ => Ok(None),
+        };
+        // Without an answer there is no card, and the row still has its title.
+        let about = about.ok().flatten().flatten();
+        let list = self.scroll.bounds();
+        self.card = about.zip(place(&self.rows, key)).map(|(about, at)| {
+            let top = list.top() + self.scroll.offset().y + ROW * at as f32;
+            Card {
+                about,
+                at: point(list.right() + px(4.), top),
+            }
+        });
+        cx.notify();
+    }
+
+    // Drawing.
+
+    fn row(&self, at: usize, has_keyboard: bool, cx: &mut Context<Self>) -> AnyElement {
+        let roles = cx.roles();
+        let row = self.rows[at];
+        let key = row.key;
+        let node = match key {
+            Key::Content(id) => self.tree.node(id),
+            _ => None,
+        };
+        let name = SharedString::from(self.name_of(key).to_string());
+        let is_open = self.shown_row() == Some(key);
+        let has_ring = has_keyboard && at == self.at_cursor();
+        let icon = match key {
+            Key::Overview => IconName::BookOpen,
+            Key::Blog => IconName::Newspaper,
+            Key::Other => IconName::EyeOff,
+            Key::Archived => IconName::Archive,
+            Key::Content(_) => node.map_or(IconName::FileText, |it| look_of(it.kind, it.live).0),
+        };
+        let emoji = node.and_then(|it| letters(it.emoji.as_deref()?));
+        let icon = match emoji {
+            Some(emoji) => div().text_sm().child(emoji).into_any_element(),
+            None => Icon::new(icon)
+                .small()
+                .text_color(roles.text_muted)
+                .into_any_element(),
+        };
+        // While searching, everything that was found is open.
+        let opens = row.is_open.filter(|_| self.filter.is_none());
+        let fold = opens.map(|is_open| {
+            let (icon, word) = match is_open {
+                true => (IconName::ChevronDown, "Close"),
+                false => (IconName::ChevronRight, "Open"),
+            };
+            Button::new(id_of("fold", key))
+                .ghost()
+                .xsmall()
+                .size_5()
+                .px_0()
+                .icon(Icon::new(icon).xsmall().text_color(roles.text_muted))
+                .tab_stop(false)
+                .accessibility_label(format!("{word} what is in {name}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.cursor = Some(key);
+                    this.focus.focus(window, cx);
+                    this.set_open(key, !is_open, cx);
+                }))
+        });
+        let is_draft = node.is_some_and(|it| it.status == Life::Draft);
+        let draft = is_draft.then(|| {
+            div()
+                .flex_shrink_0()
+                .px_1()
+                .rounded(cx.theme().radius_tokens().sm)
+                .bg(roles.sunken)
+                .text_xs()
+                .text_color(roles.text_muted)
+                .child("Draft")
+        });
+        let locked = node.and_then(|it| lock(it.lock)).map(|why| {
+            div()
+                .id("lock")
+                .flex_shrink_0()
+                .child(
+                    Icon::new(IconName::Lock)
+                        .xsmall()
+                        .text_color(roles.text_muted),
+                )
+                .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+        });
+        let more = self.content_of(key).map(|_| {
+            let more = Button::new(id_of("more", key))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Ellipsis)
+                .tab_stop(false)
+                .tooltip("More actions")
+                .accessibility_label(format!("More actions for {name}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu_with_key(key, window, cx);
+                }));
+            unseen(div().flex_shrink_0().child(more)).group_hover("content-row", seen)
+        });
+        let mut label = match node {
+            Some(node) => about(node, look_of(node.kind, node.live).1),
+            None => name.to_string(),
+        };
+        let (place, count) = row.place;
+        label += &format!(", level {}, {place} of {count}", row.level + 1);
+        if self.filter.is_some() && row.is_on_the_way {
+            label += ", not a match";
+        }
+        label += match opens {
+            Some(true) => ", open",
+            Some(false) => ", closed",
+            None => "",
+        };
+        // The card has the whole title. Deep down even a short one can be cut off.
+        let has_tooltip = !self.has_cards && node.is_some();
+        // A press on a part such as "Archived" does nothing then.
+        let is_still = self.filter.is_some() && matches!(key, Key::Other | Key::Archived);
+        let is_hit = self.filter.is_some() && !row.is_on_the_way && node.is_some();
+        let whole = name.clone();
+        let line = h_flex()
+            .size_full()
+            .gap_1()
+            .pl(indent(row.level, self.scroll.bounds().size.width))
+            .pr_1()
+            .rounded(cx.theme().radius)
+            .text_sm()
+            .map(|line| match is_open {
+                true => line.bg(roles.selected).text_color(roles.accent_text),
+                false => line,
+            })
+            .map(|line| match () {
+                // Also when it is open, or it looks like something that was found.
+                () if row.is_on_the_way => line.text_color(roles.text_muted),
+                () if is_hit => line.font_weight(FontWeight::MEDIUM),
+                () => line,
+            })
+            .when(!is_open && !is_still, |line| {
+                line.hover(|line| line.bg(roles.hover))
+            })
+            .when(has_ring, |line| {
+                line.shadow(vec![ring(roles.accent_text, 2.)])
+                    .when(!is_open, |line| line.bg(roles.chrome))
+            })
+            .child(h_flex().w_5().flex_shrink_0().children(fold))
+            .child(h_flex().w_5().flex_shrink_0().justify_center().child(icon))
+            .child(
+                div()
+                    .id("title")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .line_height(px(20.))
+                    .child(name)
+                    .when(has_tooltip, |title| {
+                        title.tooltip(move |window, cx| {
+                            Tooltip::new(whole.clone()).build(window, cx)
+                        })
+                    }),
+            )
+            .children(draft)
+            .children(locked)
+            .children(more);
+        div()
+            .id(id_of("tree-row", key))
+            .role(Role::TreeItem)
+            .aria_label(label)
+            .aria_selected(is_open)
+            .when(has_ring, |line| line.aria_active_descendant())
+            .test_support()
+            .group("content-row")
+            .w_full()
+            .h(ROW)
+            .px_2()
+            // Between two rows the rings and colours stay apart.
+            .py(px(1.))
+            .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+                this.point_at(key, *is_over, cx);
+            }))
+            .on_click(
+                cx.listener(move |this, click: &gpui_kit::ClickEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    // The second click of a double-click belongs to the first.
+                    if click.click_count() == 1 {
+                        this.open_row(key, How::of(click.modifiers(), cx), window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, press: &MouseDownEvent, window, cx| {
+                    this.open_menu(key, press.position, window, cx);
+                }),
+            )
+            .child(line)
+            .into_any_element()
+    }
+
+    /// The name of the space, and what can be done with it.
+    fn head(&self, space: &Space, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let roles = cx.roles();
+        let name = SharedString::from(space.name.clone());
+        let is_starred = space.starred == Some(true);
+        let label = match is_starred {
+            true => format!("{name}, starred space"),
+            false => format!("{name}, space"),
+        };
+        let open = Button::new("open-space")
+            .ghost()
+            .small()
+            .flex_1()
+            .min_w_0()
+            .justify_start()
+            .accessibility_label(label)
+            .when(name.len() >= LONG_NAME, |open| open.tooltip(name.clone()))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name.clone()),
+                    )
+                    .when(is_starred, |line| {
+                        let star = Icon::new(IconName::StarFill).xsmall();
+                        line.child(star.text_color(roles.star).flex_shrink_0())
+                    }),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_row(Key::Overview, How::Here, window, cx);
+            }));
+        let mut url = url::Url::parse(&self.site.to_string()).ok();
+        if let Some(mut path) = url.as_mut().and_then(|it| it.path_segments_mut().ok()) {
+            path.extend(["wiki", "spaces", &space.key]);
+        }
+        let url = url.map(String::from);
+        let this = cx.weak_entity();
+        let more = Button::new("space-menu")
+            .ghost()
+            .small()
+            .icon(IconName::Ellipsis)
+            .accessibility_label(format!("More actions for the space {name}"))
+            .hint("More actions")
+            .dropdown_menu(move |menu, _, _| {
+                let (Some(url), this) = (url.clone(), this.clone()) else {
+                    return menu;
+                };
+                let copied = url.clone();
+                let copy = PopupMenuItem::new("Copy link").icon(IconName::Link);
+                let browse = PopupMenuItem::new("Open in browser").icon(IconName::ExternalLink);
+                menu.item(copy.on_click(move |_, window, cx| {
+                    let copied = copied.clone();
+                    let _ = this.update(cx, |this, cx| {
+                        this.in_shell(window, cx, move |shell, _, cx| {
+                            shell.copy_text(copied, "Copied the link".into(), cx);
+                        });
+                    });
+                }))
+                .item(browse.on_click(move |_, _, cx| cx.open_url(&url)))
+            });
+        h_flex().px_2().gap_1().child(open).child(more)
+    }
+
+    /// The search and the orders.
+    fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let search = Input::new(&self.search)
+            .id("search-tree")
+            .aria_label("Search by title")
+            .small()
+            .cleanable(true)
+            .prefix(search_icon(cx));
+        let (order, this) = (self.look.order, cx.weak_entity());
+        let orders = Button::new("tree-order")
+            .ghost()
+            .small()
+            .icon(icon_of(order))
+            .accessibility_label(format!("Order: {}", order.name()))
+            .hint(format!("Order: {}", order.name()))
+            .dropdown_menu(move |menu, _, _| {
+                Order::ALL.into_iter().fold(menu, |menu, it| {
+                    let this = this.clone();
+                    let item = PopupMenuItem::new(it.name()).checked(it == order);
+                    menu.item(item.on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |this, cx| this.set_order(it, cx));
+                    }))
+                })
+            });
+        h_flex()
+            .px_2()
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        cx.stop_propagation();
+                        // To the first that was found, and not what is above it.
+                        let hit = this.rows.iter().position(|it| !it.is_on_the_way);
+                        this.focus.focus(window, cx);
+                        this.go_to(hit.unwrap_or(0), cx);
+                    }))
+                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                        cx.stop_propagation();
+                        match this.search.read(cx).value().is_empty() {
+                            true => this.focus.focus(window, cx),
+                            false => this.stop_searching(window, cx),
+                        }
+                    }))
+                    .child(search),
+            )
+            .child(orders)
+    }
+
+    /// Why there are no rows, or nothing between them.
+    fn note(&self) -> Option<SharedString> {
+        if let Some(wrong) = &self.wrong {
+            return Some(wrong.clone());
+        }
+        let has_content = |row: &Row| !matches!(row.key, Key::Overview | Key::Blog);
+        if self.rows.iter().any(has_content) {
+            return None;
+        }
+        Some(match (self.filter.is_some(), self.look.order) {
+            (true, _) if !self.is_copied => {
+                "Nothing found so far. Jirst is still copying Confluence.".into()
+            }
+            (true, _) => "No title in this space has these words.".into(),
+            (false, _) if !self.is_copied => "Jirst is still copying Confluence.".into(),
+            (false, Order::Visits) => "What you open in this space shows up here.".into(),
+            _ => "There is nothing in this space that you can see.".into(),
+        })
+    }
+
+    /// For a screen reader: what went wrong, and what a search found.
+    pub fn heard(&self) -> SharedString {
+        if let Some(trouble) = self.trouble_text() {
+            return trouble;
+        }
+        if let Some(wrong) = &self.wrong {
+            return wrong.clone();
+        }
+        if self.filter.is_none() {
+            return SharedString::default();
+        }
+        let hits = self
+            .rows
+            .iter()
+            .filter(|it| matches!(it.key, Key::Content(_)) && !it.is_on_the_way);
+        match hits.count() {
+            0 => self.note().unwrap_or_default(),
+            count if self.is_copied => format!("{} found", thousands(count as u64)).into(),
+            count => format!("{} found so far", thousands(count as u64)).into(),
+        }
+    }
+
+    fn trouble_text(&self) -> Option<SharedString> {
+        let why = self.trouble.as_ref()?;
+        Some(format!("Jirst can't read this space: {why}").into())
+    }
+}
+
+/// How far a row is to the right. A narrow list keeps room for the title.
+fn indent(level: usize, width: Pixels) -> Pixels {
+    let most = STEP * DEEPEST as f32;
+    let room = match width > px(0.) {
+        true => (width - BESIDE).max(STEP * 2.),
+        // Before the first frame.
+        false => most,
+    };
+    (STEP * level as f32).min(room).min(most)
+}
+
+fn place(rows: &[Row], key: Key) -> Option<usize> {
+    rows.iter().position(|it| it.key == key)
+}
+
+fn id_of(what: &str, key: Key) -> SharedString {
+    match key {
+        Key::Overview => format!("{what}-overview"),
+        Key::Blog => format!("{what}-blog"),
+        Key::Other => format!("{what}-other"),
+        Key::Archived => format!("{what}-archived"),
+        Key::Content(id) => format!("{what}-{id}"),
+    }
+    .into()
+}
+
+impl Render for TreeView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let roles = cx.roles();
+        let said = |text: SharedString| {
+            div()
+                .id("tree-note")
+                .role(Role::Note)
+                .aria_label(text.clone())
+                .test_support()
+                .px_4()
+                .py_2()
+                .text_sm()
+                .text_color(roles.text_muted)
+                .child(text)
+        };
+        let all = v_flex()
+            .size_full()
+            .pt_2()
+            .gap_1()
+            .border_t_1()
+            .border_color(roles.line)
+            .track_focus(&self.whole);
+        let heard = LiveRegion::new("tree-heard", self.heard());
+        let heard = div().absolute().size_0().overflow_hidden().child(heard);
+        let all = all.relative().child(heard);
+        let trouble = self.trouble_text().map(|text| {
+            let again = Button::new("read-tree-again")
+                .small()
+                .label("Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.follow(this.shown, cx)));
+            v_flex()
+                .child(said(text))
+                .child(h_flex().px_4().pb_2().child(again))
+        });
+        let Some(space) = self.space.clone() else {
+            let text = "Your spaces show up here when Jirst has copied them.";
+            let said = match trouble {
+                Some(trouble) => trouble.into_any_element(),
+                None => said(text.into()).into_any_element(),
+            };
+            return all.child(said).into_any_element();
+        };
+        let list = v_virtual_list(
+            cx.entity(),
+            "tree-rows",
+            self.sizes.clone(),
+            |this, range: Range<usize>, window, cx| {
+                let has_keyboard =
+                    this.focus.is_focused(window) && window.last_input_was_keyboard();
+                let range = range.start..range.end.min(this.rows.len());
+                range
+                    .map(|at| this.row(at, has_keyboard, cx))
+                    .collect::<Vec<_>>()
+            },
+        );
+        let list = div()
+            .id("content-tree")
+            .role(Role::Tree)
+            .aria_label(format!("Content of {}", space.name))
+            .key_context(&*format!("{LIST} {CONTENT_TREE}"))
+            .test_support()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.hide_card();
+                cx.notify();
+            }))
+            .flex_1()
+            .min_h_0()
+            .child(list.size_full().track_scroll(&self.scroll))
+            .vertical_scrollbar(&self.scroll);
+        let card = self.card.as_ref().map(|card| {
+            let over = cx.listener(|this: &mut Self, is_over: &bool, _, cx| {
+                this.is_on_card = *is_over;
+                if !is_over {
+                    this.close_card_soon(cx);
+                }
+            });
+            let place = anchored()
+                .position(card.at)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    div()
+                        .id("content-card-area")
+                        // Here and not on the card, or the card keeps the pointer from this.
+                        .occlude()
+                        .on_hover(over)
+                        .child(hover::card(&card.about, cx)),
+                );
+            deferred(place).with_priority(POPUP_PRIORITY)
+        });
+        let note = self.note().filter(|_| trouble.is_none());
+        // At the bottom, so no row moves when it goes.
+        let is_partial = !self.is_copied && note.is_none() && trouble.is_none();
+        let partial = is_partial.then(|| said("Still copying. More can come.".into()));
+        all.child(self.head(&space, cx))
+            .child(self.tools(cx))
+            .children(note.map(said))
+            .child(list)
+            .children(trouble)
+            .children(partial)
+            .children(card)
+            .into_any_element()
+    }
+}
+
+/// The other orders, and the search.
+pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
+    const ORDERS: [fn(&mut Shell, &mut Window, &mut Context<Shell>); 4] = [
+        |shell, window, cx| shell.order_tree(Order::Tree, window, cx),
+        |shell, window, cx| shell.order_tree(Order::Visits, window, cx),
+        |shell, window, cx| shell.order_tree(Order::Changed, window, cx),
+        |shell, window, cx| shell.order_tree(Order::Title, window, cx),
+    ];
+    let tree = shell.wiki.tree.as_ref().map(|it| it.read(cx));
+    let tree = tree.filter(|it| shell.screens.side() == Side::Confluence && it.space.is_some());
+    let Some(tree) = tree else { return Vec::new() };
+    let orders = Order::ALL.into_iter().zip(ORDERS);
+    let orders = orders.filter(|(order, _)| *order != tree.order());
+    let orders = orders.map(|(order, run)| Command {
+        name: format!("Order content by: {}", order.name()).into(),
+        icon: icon_of(order),
+        keys: None,
+        run,
+    });
+    let search = Command {
+        name: "Search by title in this space".into(),
+        icon: IconName::Search,
+        keys: None,
+        run: |shell, window, cx| {
+            shell.with_tree(window, cx, |tree, window, cx| tree.search(window, cx));
+        },
+    };
+    [search].into_iter().chain(orders).collect()
+}
+
+fn icon_of(order: Order) -> IconName {
+    match order {
+        Order::Tree => IconName::ListTree,
+        Order::Visits => IconName::Clock,
+        Order::Changed => IconName::Pencil,
+        Order::Title => IconName::ArrowDownWideNarrow,
+    }
+}
+
+impl Shell {
+    fn order_tree(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_tree(window, cx, move |tree, _, cx| tree.set_order(order, cx));
+    }
+
+    /// Shows the sidebar when it is hidden, and does something with the tree in it.
+    fn with_tree(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut TreeView, &mut Window, &mut Context<TreeView>) + 'static,
+    ) {
+        if !self.shows_sidebar() {
+            self.toggle_sidebar(window, cx);
+        }
+        let Some(tree) = self.wiki.tree.clone() else {
+            return;
+        };
+        // After the palette gave the keyboard back.
+        window.defer(cx, move |window, cx| {
+            tree.update(cx, |tree, cx| act(tree, window, cx));
+        });
+    }
+
+    /// Has the tree show the space and the row of the open screen.
+    pub(crate) fn follow_in_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screens.side() != Side::Confluence {
+            return;
+        }
+        let tree = match &self.wiki.tree {
+            Some(tree) => tree.clone(),
+            None => {
+                let tree = TreeView::new(self, window, cx);
+                self.wiki.tree.insert(tree).clone()
+            }
+        };
+        let shown = Shown::of(self.screens.wiki());
+        tree.update(cx, |tree, cx| tree.follow(shown, cx));
+    }
+
+    /// What moved in it comes sooner than in the others.
+    fn watch_space(&self, space: u64) {
+        if let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki()) {
+            sync.look(WikiCommand::Watch(space));
+        }
+    }
+
+    pub(crate) fn tell_tree(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
+        if let Some(tree) = &self.wiki.tree {
+            tree.update(cx, |tree, cx| tree.hear(event, cx));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_for_the_title() {
+        assert_eq!(indent(2, px(480.)), px(24.));
+        assert_eq!(indent(30, px(480.)), px(96.));
+        for width in [180., 260.] {
+            assert!(px(width) - indent(30, px(width)) >= px(150.));
+        }
+        assert_eq!(indent(1, px(180.)), px(12.), "levels still differ");
+    }
+}

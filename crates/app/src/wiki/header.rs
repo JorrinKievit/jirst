@@ -25,6 +25,7 @@ use super::{
     links::{How, Link, LinkMenu, OpenAtSide, OpenBehind, look_of},
     page::{PageView, Trouble, Where, has_text},
     screens::WikiScreen,
+    tree::letters,
 };
 use crate::{
     panel::{date_text, rich_text::Beside, time_text, when},
@@ -40,13 +41,6 @@ pub const MOST_BELOW: usize = 200;
 /// A small one with words.
 pub fn button(id: impl Into<ElementId>, label: &'static str, _: &Context<PageView>) -> Button {
     Button::new(id).small().label(label)
-}
-
-/// The emoji of a page. Confluence writes it as code points, such as `1f600`.
-fn letters(stored: &str) -> Option<String> {
-    let letter = |code: &str| char::from_u32(u32::from_str_radix(code, 16).ok()?);
-    let letters: Option<String> = stored.split('-').map(letter).collect();
-    letters.filter(|it| !it.chars().any(|it| it.is_ascii()))
 }
 
 /// The space and the parents. In a narrow place the ones in the middle are in a menu.

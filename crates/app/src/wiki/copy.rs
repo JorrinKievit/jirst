@@ -9,7 +9,7 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    App, Context, SharedString, Window,
+    App, Context, SharedString, Task, Window,
     component::{
         WindowExt,
         button::{Button, ButtonVariant},
@@ -76,7 +76,7 @@ impl WikiCopy {
         self.is_shut.get()
     }
 
-    fn open_again(&self) {
+    pub(super) fn open_again(&self) {
         self.is_shut.set(false);
     }
 
@@ -95,6 +95,25 @@ impl WikiCopy {
         })
         .detach();
     }
+
+    /// The same on another thread, with a connection of its own.
+    pub fn read_soon<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+        cx: &App,
+    ) -> Task<Result<Option<T>, StoreError>> {
+        let (path, key, reader) = (self.path.clone(), self.key.clone(), self.reader.clone());
+        let is_shut = self.is_shut.get();
+        cx.background_spawn(async move {
+            let done = reader.read(|| {
+                if is_shut || !path.exists() {
+                    return Ok(None);
+                }
+                read(&Store::read_only(&path, &key)?).map(Some)
+            });
+            done.unwrap_or(Ok(None))
+        })
+    }
 }
 
 /// There is at most one message about a copy that Jirst can't open.
@@ -110,6 +129,7 @@ impl Shell {
             _ => {}
         }
         self.tell_pages(&event, cx);
+        self.tell_tree(&event, cx);
         match event {
             WikiEvent::Unreadable { loses_drafts } => self.offer_copy_again(loses_drafts, cx),
             WikiEvent::NeedsUpdate => {

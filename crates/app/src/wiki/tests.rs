@@ -44,7 +44,7 @@ pub const MADE_UP: Keys = Keys {
 
 const KEY: &str = "secondary-alt-j";
 
-fn page(id: &str) -> Screen {
+pub(super) fn page(id: &str) -> Screen {
     Screen::Wiki(WikiScreen::Content {
         id: id.into(),
         comment: None,
@@ -52,7 +52,7 @@ fn page(id: &str) -> Screen {
     })
 }
 
-fn with<R>(
+pub(super) fn with<R>(
     app: &mut TestApp,
     act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
 ) -> R {
@@ -62,17 +62,17 @@ fn with<R>(
     done
 }
 
-fn go(app: &mut TestApp, to: Screen) {
+pub(super) fn go(app: &mut TestApp, to: Screen) {
     with(app, |shell, window, cx| shell.go(to, window, cx));
 }
 
-fn here(app: &mut TestApp) -> Screen {
+pub(super) fn here(app: &mut TestApp) -> Screen {
     with(app, |shell, _, _| {
         shell.screens.here.clone().unwrap().screen
     })
 }
 
-fn has_confluence(app: &mut TestApp, has: bool) {
+pub(super) fn has_confluence(app: &mut TestApp, has: bool) {
     store(app, |store| {
         store
             .set_setting("site.confluence", &has.to_string())
@@ -82,7 +82,7 @@ fn has_confluence(app: &mut TestApp, has: bool) {
 }
 
 /// Board 10 with 60 cards, on a site with a Confluence.
-fn open(cx: &mut TestAppContext) -> TestApp<'_> {
+pub(super) fn open(cx: &mut TestAppContext) -> TestApp<'_> {
     let items = (1..=60).map(|id| item(id, TO_DO, serde_json::json!({})));
     let mut app = start(cx, settings("10"), items.collect());
     has_confluence(&mut app, true);

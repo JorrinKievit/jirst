@@ -135,6 +135,9 @@ pub const CHART_POINT: &str = "Chart ChartPoint";
 /// The key context of the list of boards.
 pub const SIDEBAR: &str = "Sidebar";
 
+/// The key context of the content tree, next to [`LIST`]. Letters go to a title there.
+pub const CONTENT_TREE: &str = "ContentTree";
+
 /// Where GPUI Kit puts the keyboard of a table.
 const TABLE: &str = "DataTable";
 /// Next to it, around a table with rows that open and close.
@@ -257,7 +260,10 @@ fn context(side: Option<Side>, place: Place, keys: &str) -> String {
         None => window.into(),
     };
     let in_menu = "PopoverContent || PopupMenu";
-    let typing = format!("Input || {}", crate::editor::CONTEXT);
+    let mut typing = format!("Input || {}", crate::editor::CONTEXT);
+    if is_typed(keys) && !keys.starts_with(|c: char| c.is_ascii_punctuation()) {
+        typing += &format!(" || {CONTENT_TREE}");
+    }
     match place {
         // Only `S` is a key of the sidebar, and it would wait there for a second one.
         Place::Main if keys.contains(' ') => {

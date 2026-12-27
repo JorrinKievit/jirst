@@ -244,8 +244,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 
 | ID | Feature | Part | Source | Status | Confluence help |
 |---|---|---|---|---|---|
-| F211 | Space with its content tree | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/decide-how-you-see-pages-in-a-space/) |
-| F212 | Other orders of the tree, search by title and hover card | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/decide-how-you-see-pages-in-a-space/) |
+| F211 | Space with its content tree | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/decide-how-you-see-pages-in-a-space/) |
+| F212 | Other orders of the tree, search by title and hover card | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/decide-how-you-see-pages-in-a-space/) |
 | F213 | Home, recent and starred | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/use-home-to-jump-into-work-and-see-whats-happening/) |
 | F214 | All spaces, categories and archived spaces | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/navigate-spaces/) |
 | F215 | Overview and blog of a space | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/set-up-your-space-homepage/) |

@@ -1162,7 +1162,7 @@ impl Shell {
         self.full_screen(!self.is_full, window, cx);
     }
 
-    fn shows_sidebar(&self) -> bool {
+    pub(crate) fn shows_sidebar(&self) -> bool {
         !self.is_sidebar_hidden && !self.is_full
     }
 
@@ -1176,8 +1176,13 @@ impl Shell {
         }
         self.is_sidebar_hidden = !self.is_sidebar_hidden;
         let gone = [&self.list_focus, &self.account_focus];
-        if self.is_sidebar_hidden && gone.iter().any(|it| it.is_focused(window)) {
+        let tree = self.wiki.tree.as_ref();
+        let in_tree = tree.is_some_and(|it| it.read(cx).has_keyboard(window, cx));
+        if self.is_sidebar_hidden && (in_tree || gone.iter().any(|it| it.is_focused(window))) {
             self.toggle_focus.focus(window, cx);
+        }
+        if let Some(tree) = &self.wiki.tree {
+            tree.update(cx, |tree, _| tree.leave());
         }
         self.set(SIDEBAR_HIDDEN, &self.is_sidebar_hidden.to_string(), cx);
     }

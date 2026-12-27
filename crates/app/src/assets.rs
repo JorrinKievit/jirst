@@ -40,6 +40,7 @@ icon_assets!(
         Newspaper,
         Shapes,
         TableOfContents,
+        ArrowDownWideNarrow,
         Columns2,
         CopyPlus,
         CornerDownRight,

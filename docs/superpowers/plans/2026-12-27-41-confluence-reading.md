@@ -21,19 +21,40 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 **Files:** Create `crates/app/src/wiki/{tree,tree_view,hover}.rs`.
 
-**Public:** `Tree { space, order: Order::{Tree, Visits, Changed, Title} }`, event `Open(id)`; `Tree::reveal(id)`; `hover::card(content)`, used by later screens.
+**Public:** `TreeView` on `Shell::wiki.tree`, with `space()`, `order()`, `set_order(Order::{Tree, Visits, Changed, Title})` and `reveal(id)`. It opens content with `Shell::go`. `tree::Tree` is the same without a screen. `ROW_ACTIONS` in `tree_view.rs` is the menu of a row, one line per feature. `hover::card(about)` with `About::read(store, id)`, used by later screens. `WikiCopy::{read, read_soon}` reads the copy, on this thread or another.
 
 **Behaviour**
-- A virtual list in the sidebar with the open space on top: name, star, `+` and menu. Rows have the emoji or an icon of their kind, "Draft", "Live doc" for the reader's ear, and a lock when restricted.
+- A virtual list in the sidebar with the open space on top: name, star and menu. **With C26:** pressing the star, which only shows until then. `+` comes with C35. Rows have the emoji or an icon of their kind, "Draft", "Live doc" for the reader's ear, and a lock when restricted.
 - What is open stays open per space, also after a restart. Opening a page shows its row and opens what is above it.
 - Right opens or goes in, Left closes or goes to the parent, letters jump to a title, Home and End.
 - The orders "My visits", "Last updated" and "Title, A to Z" are flat lists. Numbers and signs come first in the last one. The choice is remembered per space.
 - "Search by title" filters while you type, with the words joined by OR as in Confluence, and with the parents of each hit in grey. The syntax of the search box works here too (`words` of C08).
 - After half a second on a row: title, who changed it and when, owner. **With C28:** "Edit". **With C34:** "Star". A setting turns it off.
-- Archived content is behind "Archived" at the bottom, in the trash only what this person may see there.
-- The menu of a row has what a later block adds through `row_actions`, a list with one line per feature. This block has "Open", "Copy link" and "Open in browser". **With C17:** "Open in side panel".
+- Archived content is behind "Archived" at the bottom. What is in the trash isn't in the tree: it has the screen `Trash`.
+- The menu of a row has what a later block adds through `row_actions`, a list with one line per feature. This block has "Open", "Open in side panel", "Open behind side panel", "Copy link" and "Open in browser". Alt and Ctrl with a click or Enter do the same as on a link.
 
-**Help** (`decide-how-you-see-pages-in-a-space`, `take-quick-action-from-the-page-title`). Dragging, `+` and changing actions are in C35. "Share" and "watch" aren't on the card in Confluence either.
+**Decided**
+- "Overview" and "Blog" are the first rows. What is below the page that is the overview starts at the top level, or every row of nearly every space would be one level deeper for nothing. For C35: dropping something at the top level means below that page. When this person can't see the overview itself, what is below it still starts at the top.
+- What is below something that this person can't see is behind "Other content", which is open at first.
+- The tree goes along when another screen opens, and not when sync moves the open page to another space.
+- The first time the open space is the one of last time, or else the first by name with a star, or else the first by name. Only a space that someone opens is remembered, and not one that Jirst chose. Another space starts with an empty search. Choosing another one is for the screen "Spaces" (C22) and quick search (C18).
+- The last word in the search counts as the start of a word, because someone may still be typing it. Confluence's own rule isn't documented.
+- "My visits" keeps its order while it is on the screen. The other lists change with sync, and what someone looks at stays in its place.
+- Blog posts aren't in the flat lists. They are behind "Blog".
+- In the tree a letter is never a shortcut. Signs such as `/` and `[` are.
+- The whole of what a screen reader says is in the name of the row, so nothing is said twice.
+
+**Help**
+
+| In Confluence (`decide-how-you-see-pages-in-a-space`, `keep-content-organized`, `take-quick-action-from-the-page-title`) | Here |
+|---|---|
+| "Search by title", words joined by OR, and the syntax of the search | Built |
+| The views Tree, My visits, Last updated and Title, remembered | Built, per space |
+| The card with when it was updated and the owner, and turning it off | Built, with who updated it. "Share" and "watch" aren't on the card in Confluence either |
+| Edit and star from the card | C28 and C34 |
+| "More actions" on a row: copy link | Built, with "Open" and "Open in browser" |
+| Edit, rename, star, add to shortcuts, copy, move, archive and delete there | C28, C35, C34 and C21 |
+| Dragging, only in the order Tree | C35 |
 
 | Test | Asserts |
 |---|---|
@@ -42,8 +63,13 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | `sync_while_open` | a page that comes in above doesn't move the row under the pointer or the focus |
 | `moved_away` | the open page moves to another space: the row goes, the page stays and names the new space |
 | `loop` | shows once |
+| `comes_later_at_once`, `space_comes_later` | a page or space that sync brings after it was opened gets its row |
+| `folds_in_place` | a row that opens or closes with the keyboard stays where it is, also with the pointer on another row |
 | `keyboard` | the whole tree without a mouse, one Tab stop |
+| `beside` | with the keyboard and the menu a page opens in the side panel, the main screen stays, and Escape goes back to the row |
 | `spoken` | "Rounding, page, level 2, 3 of 7, closed" |
+
+**Open:** the 100 ms of `twenty_thousand` isn't measured yet. The test checks what is drawn, and the time needs a release build on a quiet computer.
 
 ### Task 2: A page on screen (C17)
 

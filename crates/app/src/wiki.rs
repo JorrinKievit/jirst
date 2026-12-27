@@ -7,6 +7,7 @@
 pub mod commands;
 pub mod copy;
 mod header;
+pub mod hover;
 pub mod keys;
 pub mod links;
 mod outline;
@@ -14,11 +15,15 @@ pub mod page;
 pub mod screens;
 pub mod side;
 pub mod side_panel;
+pub mod tree;
+pub mod tree_view;
 
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tree_tests;
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -30,12 +35,14 @@ use jirst_core::{
     wiki::{WikiCommand, WikiEvent},
 };
 
-use self::{copy::WikiCopy, page::PageView, side::Side};
+use self::{copy::WikiCopy, page::PageView, side::Side, tree_view::TreeView};
 use crate::shell::{Reader, Shell};
 
 /// What the main window keeps for the side of Confluence.
 pub(crate) struct Wiki {
     pub copy: WikiCopy,
+    /// From the first time that someone is on that side.
+    pub tree: Option<Entity<TreeView>>,
     pub side: side_panel::SidePanel,
     /// How far someone was in pages whose view is gone, for "Back".
     pub places: Places,
@@ -51,6 +58,7 @@ impl Wiki {
     pub fn new(session: &Session, reader: Reader) -> Wiki {
         Wiki {
             copy: WikiCopy::new(session, reader),
+            tree: None,
             side: side_panel::SidePanel::default(),
             places: Places::default(),
             is_signed_out: false,
@@ -171,6 +179,6 @@ impl Shell {
 
     /// Below the screens in the sidebar, in the room that they leave.
     pub(crate) fn wiki_sidebar(&self, _: &mut Context<Self>) -> Option<AnyElement> {
-        None
+        Some(self.wiki.tree.clone()?.into_any_element())
     }
 }
