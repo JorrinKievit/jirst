@@ -173,7 +173,7 @@ pub(super) fn new_key() -> u64 {
 }
 
 /// Jira asks for one on every task and decision.
-fn local_id() -> Value {
+pub(super) fn local_id() -> Value {
     let mut bytes = [0; 16];
     if getrandom::fill(&mut bytes).is_err() {
         bytes[..8].copy_from_slice(&new_key().to_be_bytes());
@@ -661,9 +661,24 @@ impl HolderNode {
         attrs.is_some_and(|attrs| attrs["isNumberColumnEnabled"] == true)
     }
 
+    /// Whether the columns of a table keep their widths on a narrow screen.
+    pub fn has_fixed_widths(&self) -> bool {
+        self.attrs()["displayMode"] == "fixed"
+    }
+
+    /// The colour that someone gave a cell.
+    pub fn colour(&self) -> Option<&str> {
+        self.attrs()["background"].as_str()
+    }
+
     /// Where it stands and how wide it is.
     pub fn look(&self) -> Look {
         look(&self.shell)
+    }
+
+    pub(super) fn marks(&self) -> &[Value] {
+        let marks = self.shell.get("marks").and_then(Value::as_array);
+        marks.map_or(&[], Vec::as_slice)
     }
 
     /// Its attributes as in the document, or null.
@@ -979,6 +994,11 @@ fn is_placed(node: &Node) -> bool {
 /// Makes blocks into ones that a place takes. What can't be there at all goes to `left`.
 pub(super) fn fit(nodes: Vec<Node>, place: Place, left: &mut Vec<Node>) -> Vec<Node> {
     fit_all(nodes, place, left, false)
+}
+
+/// The same for what was in a cell already: a macro with text in it stays, as Confluence lets it.
+pub(super) fn fit_from_cell(nodes: Vec<Node>, left: &mut Vec<Node>) -> Vec<Node> {
+    fit_all(nodes, Place::Cell, left, true)
 }
 
 /// `inside`: the blocks were in a place like this already, and only move along with it.

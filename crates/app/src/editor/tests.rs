@@ -1,3 +1,5 @@
+mod tables;
+
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{
@@ -22,6 +24,8 @@ struct Page<'a> {
     said: Rc<RefCell<Vec<RichTextEvent>>>,
     /// For the next document.
     people: Option<Mentionable>,
+    /// The next document is a page of Confluence.
+    page: bool,
 }
 
 fn paragraph(text: &str) -> Value {
@@ -94,6 +98,7 @@ impl<'a> Page<'a> {
             gallery,
             said: Rc::default(),
             people: None,
+            page: false,
         }
     }
 
@@ -107,11 +112,12 @@ impl<'a> Page<'a> {
     fn show(&mut self, content: Value) {
         let document = json!({"type": "doc", "version": 1, "content": content});
         let gallery = self.gallery.clone();
-        let (said, people) = (self.said.clone(), self.people.clone());
+        let (said, people, page) = (self.said.clone(), self.people.clone(), self.page);
         self.window(|window, cx| {
             let about = About {
                 name: "Description".into(),
                 people,
+                page,
                 ..About::default()
             };
             let editor = cx.new(|cx| RichText::new(Some(&document), about, window, cx));
@@ -396,6 +402,13 @@ fn every_shortcut(cx: &mut TestAppContext) {
         ("Quote", "blockquote(text)"),
     ];
     let mut tried = Vec::new();
+    let two = |text: &str| {
+        let row = json!({"type": "tableRow", "content": [
+            cell(json!([paragraph(text)])), cell(json!([paragraph("b")]))]});
+        let other = json!({"type": "tableRow", "content": [
+            cell(json!([paragraph("c")])), cell(json!([paragraph("d")]))]});
+        json!([{"type": "table", "attrs": {}, "content": [row, other]}])
+    };
     let mut key = |name: &'static str| {
         tried.push(name);
         let row = SHORTCUTS.iter().find(|(it, ..)| *it == name).unwrap();
@@ -438,6 +451,35 @@ fn every_shortcut(cx: &mut TestAppContext) {
     page.cx.write_to_clipboard(copied);
     page.press(key("Paste plain text"));
     assert_eq!(page.shown(), "text**not bold**");
+
+    page.show(json!([paragraph("text")]));
+    page.press(key("Table"));
+    assert_eq!(page.shown().matches("tableRow").count(), 3);
+    // Row by row, and then its cells.
+    for (name, after) in [
+        ("Insert row above", " , a b, c d"),
+        ("Insert row below", "a b,  , c d"),
+        ("Insert column left", " a b,  c d"),
+        ("Insert column right", "a  b, c  d"),
+        ("Move row down", "c d, a b"),
+        ("Move column right", "b a, d c"),
+    ] {
+        page.show(two("a"));
+        page.press(key(name));
+        assert_eq!(page.rows().join(", "), after, "{name}");
+    }
+    for (name, after) in [
+        ("Move row up", "c d, a b"),
+        ("Move column left", "b a, d c"),
+    ] {
+        page.show(two("a"));
+        page.put((3, 0), (3, 0));
+        page.press(key(name));
+        assert_eq!(page.rows().join(", "), after, "{name}");
+    }
+    page.press(key("Menu of a cell"));
+    page.press("down enter");
+    assert_eq!(page.rows().join(", "), "b a,  , d c");
     for (name, ..) in SHORTCUTS {
         assert!(tried.contains(&name), "{name}");
     }

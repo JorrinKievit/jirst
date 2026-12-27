@@ -182,6 +182,12 @@ impl RichText {
         cx: &mut Context<Self>,
     ) {
         let now = bounds.size.width;
+        // Of a table inside something else.
+        let is_other = std::mem::take(&mut self.rooms.borrow_mut().changed);
+        if is_other {
+            self.list.remeasure();
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         if self.about.page && !self.about.plain && self.room.replace(now) != now {
             self.list.remeasure();
             cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -234,7 +240,10 @@ impl RichText {
         }
         let index = row - self.row(0);
         let width = widths.map(|widths| match self.listed.get(index) {
-            Some(node) => look::width(node, widths),
+            Some(node) => {
+                let dragged = self.dragged_width(node, widths);
+                dragged.unwrap_or_else(|| look::width(node, widths))
+            }
             None => widths.text,
         });
         let block = self.item(index, width, window, cx);

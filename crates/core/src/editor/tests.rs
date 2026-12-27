@@ -9,6 +9,7 @@ use crate::adf::same;
 mod pages;
 mod random;
 mod schema;
+mod tables;
 mod take;
 
 /// Reads the short form.
@@ -871,7 +872,7 @@ fn selection_over_blocks() {
     check(
         "table(tr(td(p(a^b)) td(p(c|d))))",
         [Act::Back(By::Letter)],
-        "table(tr(td(p(a|)) td(p(d))))",
+        "table(tr(td(p(|)) td(p())))",
     );
     check("p(a) rule(^) p(b|c)", [typed("x")], "p(a) p(x|c)");
     check("p(a^b) rule(|)", [Act::Back(By::Letter)], "p(a|) rule()");
@@ -1849,7 +1850,7 @@ fn paste() {
     check(
         "table(tr(td(p(a|))))",
         from("table(tr(td(p(x)) td(p(y))))"),
-        "table(tr(td(p(a) p(x) p(y|))))",
+        "table(tr(td(p(x)) td(p(y|))))",
     );
     check(
         "table(tr(td(p(a|)))) p(b)",
@@ -1942,13 +1943,13 @@ fn copy_and_paste_is_the_same() {
     assert_eq!(show_nodes(&copied.nodes, None), "ul(li(p(e)) li(p(tw)))");
     assert_eq!(copied.plain, "e\ntw");
     assert_eq!(copied.html, "<ul><li><p>e</p></li><li><p>tw</p></li></ul>");
-    // Out of a table, the shape of it comes along.
+    // Out of a table, whole cells come along, and only those.
     let copied = editor("table(tr(td(p(a^b)) td(p(c))) tr(td(p(d|)) td(p(e))))").copy();
     assert_eq!(
         show_nodes(&copied.nodes, None),
-        "table(tr(td(p(b)) td(p(c))) tr(td(p(d)) td(p())))"
+        "table(tr(td(p(ab))) tr(td(p(d))))"
     );
-    assert_eq!(copied.plain, "b\tc\nd\t");
+    assert_eq!(copied.plain, "ab\nd");
     let nodes = |short: &str| show_nodes(&editor(short).copy().nodes, None);
     assert_eq!(nodes("h2(o^n|e)"), "p(n)");
     assert_eq!(nodes("h2(^one|)"), "h2(one)");

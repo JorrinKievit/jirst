@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::{Block, Inline, Macro},
-    editor::{Act, Holder, HolderNode, Node, Spot, TextKind, TextNode, WholeNode},
+    editor::{Act, Holder, HolderNode, Node, Spot, TextKind, TextNode, Whole, WholeNode},
 };
 use serde_json::Value;
 
@@ -124,6 +124,9 @@ impl RichText {
         match node {
             Node::Text(it) => self.text_block(it, marked, inside, window, cx),
             Node::Holder(it) => self.holder(it, inside, window, cx),
+            Node::Whole(it) if self.about.page && it.kind() == Whole::Chart => {
+                self.chart(it, marked, inside, window, cx)
+            }
             Node::Whole(it) => self.whole(it, marked, inside, window, cx),
         }
     }
@@ -655,17 +658,27 @@ impl RichText {
 
     /// A box that scrolls sideways by itself when its content is wider.
     pub fn scroll_sideways(&mut self, key: u64, content: Div) -> Div {
+        self.scroll_sideways_with(key, content, px(0.))
+    }
+
+    /// The same with room above and at the left of it, for what stands outside the content. That
+    /// room is taken from what is around it, so the content stays in its place.
+    pub fn scroll_sideways_with(&mut self, key: u64, content: Div, outside: Pixels) -> Div {
         let handle = self.sideways.entry(key).or_default();
         let area = content
             .id(("sideways", key))
-            .w_full()
+            .map(|area| match outside > px(0.) {
+                true => area.mt(-outside).pt(outside).ml(-outside).pl(outside),
+                false => area.w_full(),
+            })
             .overflow_x_scroll()
             // The wheel is for the whole text. Shift turns it sideways.
             .restrict_scroll_to_axis()
             .track_scroll(handle)
             .test_support();
         let scrollbar = Scrollbar::horizontal(handle).id(ElementId::from(("scrollbar", key)));
-        div()
+        // In a column, so that the room outside isn't taken from what is around this too.
+        v_flex()
             .relative()
             .w_full()
             .child(area)
@@ -674,7 +687,7 @@ impl RichText {
 }
 
 /// Remembers where a block is, and draws the selection and caret on it.
-fn mark_whole(
+pub(super) fn mark_whole(
     key: u64,
     cell: Option<u64>,
     marked: Marked,

@@ -112,6 +112,8 @@ pub struct Look {
     pub size: Option<f32>,
     /// Small letters.
     pub small: bool,
+    /// The columns of a table keep their widths when there is less room.
+    pub is_fixed: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -495,6 +497,7 @@ fn look(node: &Value) -> Look {
 pub(crate) fn look_of(attrs: &Value, marks: &Value) -> Look {
     let mut look = Look {
         size: number(&attrs["width"]),
+        is_fixed: attrs["displayMode"] == "fixed",
         ..Look::default()
     };
     let width = |mode: &Value| match mode.as_str() {

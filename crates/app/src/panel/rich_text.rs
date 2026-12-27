@@ -52,8 +52,9 @@ use url::Url;
 #[allow(unused_imports, reason = "for the editor")]
 pub use self::words::{AROUND, Commented, Look, marks, raised_or_lowered, special};
 pub(crate) use self::{
-    layouts::{BETWEEN, COLUMNS_FROM, Widths, shares},
+    layouts::{BETWEEN, COLUMNS_FROM, FULL, TEXT, WIDE, Widths, shares},
     reader::EdgeFn,
+    wide::{NUMBERS, widths},
 };
 pub use self::{
     macros::{Macros, Seat, Shown, name as macro_name},
@@ -1643,7 +1644,11 @@ impl<'a> Draw<'a> {
         for (content, place) in cells.zip(places) {
             let blocks = self.blocks(&content.blocks, depth);
             let index = self.next();
-            let drawn = cell(content.header, self.cx).child(blocks);
+            let colour = content.colour.as_deref();
+            let colour = colour.and_then(|colour| chosen_background(colour, self.cx));
+            let drawn = cell(content.header, self.cx)
+                .when_some(colour, |cell, colour| cell.bg(colour))
+                .child(blocks);
             let first = place.column * PARTS + before;
             let drawn = put(drawn, first, place.columns * PARTS, place.row, place.rows);
             grid = grid.child(drawn.id(("cell", index)).test_support());

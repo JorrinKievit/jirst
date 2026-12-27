@@ -3,6 +3,7 @@
 
 mod act;
 mod blocks;
+mod charts;
 mod comments;
 mod find;
 mod history;
@@ -36,7 +37,7 @@ pub use self::{
     find::{Find, Hit},
     line::{ATOM, Atom, Line, Span},
     paste::{Copied, read_paste, with_new_pictures, without_sources},
-    table::{Area, Grid},
+    table::{Area, Grid, Lines},
     take::Snapshot,
     tree::{Holder, HolderNode, Node, TextKind, TextNode, Whole, WholeNode},
 };
@@ -218,6 +219,26 @@ pub enum TableAct {
     HeaderRow,
     HeaderColumn,
     DeleteTable,
+    /// Puts a copy of the rows or columns after them.
+    CopyRow,
+    CopyColumn,
+    /// Past the next one.
+    RowUp,
+    RowDown,
+    ColumnBack,
+    ColumnOn,
+    Merge,
+    Split,
+    /// The rows, by the column with the caret.
+    Sort {
+        descending: bool,
+    },
+    /// Behind the cells, such as `#deebff`.
+    Colour(Option<&'static str>),
+    /// Turns the numbers in front of the rows on or off.
+    Numbered,
+    /// Whether the columns keep their widths on a narrow screen.
+    Fixed,
 }
 
 impl Editor {
@@ -565,6 +586,14 @@ impl Editor {
 
     /// The texts in the selection, each with the part that is selected.
     fn covered(&self) -> Vec<(Path, Range<usize>)> {
+        if let Some(cells) = self.selected_cells() {
+            let leaves = cells.cells().into_iter().flat_map(|cell| self.leaves(cell));
+            let whole = leaves.filter_map(|path| {
+                let end = self.text_at(&path)?.line.text.len();
+                Some((path, 0..end))
+            });
+            return whole.collect();
+        }
         let Some([from, to]) = self.ends() else {
             return Vec::new();
         };

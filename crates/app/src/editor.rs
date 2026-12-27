@@ -2,6 +2,7 @@
 //! [`jirst_core::editor`], this draws it and says where the caret is.
 
 mod blocks;
+mod chart_form;
 pub(crate) mod clipboard;
 mod element;
 pub mod insert;
@@ -10,6 +11,7 @@ pub mod macros;
 pub mod place;
 pub mod popup;
 mod table;
+mod table_menu;
 pub mod templates;
 #[cfg(test)]
 mod tests;
@@ -39,7 +41,7 @@ use gpui_kit::{
     px, size,
 };
 use jirst_core::{
-    adf,
+    adf::{self, Align, Width},
     editor::{
         Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Snapshot, Spot, TableAct,
         TextKind, TextNode, with_new_pictures, without_sources,
@@ -49,11 +51,14 @@ use serde_json::Value;
 
 pub use self::insert::Mentionable;
 use self::{
+    chart_form::{ChartForm, ChartShown},
     element::{Geometry, Marked, Places},
     insert::{Asked, Suggest},
     macros::Came,
     place::Bring,
     popup::{LinkTo, Popup},
+    table::{Landing, Rooms, Sizing},
+    table_menu::LinesMenu,
 };
 use crate::{
     new_files::{self, Added},
@@ -123,6 +128,20 @@ pub enum Command {
     /// Ticks the task that the caret is in.
     Check,
     Table(TableAct),
+    InsertTable,
+    /// Asks how many rows and columns.
+    TableSize,
+    /// What can be done with the cell or cells, their rows and columns.
+    CellMenu,
+    /// Asks for the colour of the selected cells.
+    CellColour,
+    /// Asks for the width of the selected columns.
+    ColumnWidth,
+    EqualColumns,
+    /// Asks for the width when it is none of those of the page.
+    TableWidth(Option<Width>),
+    TableAlign(Align),
+    MakeChart,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -141,7 +160,7 @@ pub struct Do(pub Command);
 
 /// The shortcuts of Jira's help page, as people read them there. "View changes" belongs to editing
 /// together, which Jirst doesn't have. `/`, `:` and `@` are typed.
-pub const SHORTCUTS: [(&str, &str, Command); 16] = [
+pub const SHORTCUTS: [(&str, &str, Command); 26] = [
     ("Bold", "secondary-b", Command::Bold),
     ("Italic", "secondary-i", Command::Italic),
     ("Underline", "secondary-u", Command::Underline),
@@ -162,6 +181,48 @@ pub const SHORTCUTS: [(&str, &str, Command); 16] = [
     ("Undo", "secondary-z", Command::Undo),
     ("Redo", "secondary-shift-z", Command::Redo),
     ("Paste plain text", "secondary-shift-v", Command::PastePlain),
+    ("Table", "shift-alt-t", Command::InsertTable),
+    ("Menu of a cell", "shift-f10", Command::CellMenu),
+    (
+        "Insert row above",
+        "secondary-alt-up",
+        Command::Table(TableAct::RowAbove),
+    ),
+    (
+        "Insert row below",
+        "secondary-alt-down",
+        Command::Table(TableAct::RowBelow),
+    ),
+    (
+        "Insert column left",
+        "secondary-alt-left",
+        Command::Table(TableAct::ColumnLeft),
+    ),
+    (
+        "Insert column right",
+        "secondary-alt-right",
+        Command::Table(TableAct::ColumnRight),
+    ),
+    (
+        "Move row up",
+        "secondary-alt-shift-up",
+        Command::Table(TableAct::RowUp),
+    ),
+    (
+        "Move row down",
+        "secondary-alt-shift-down",
+        Command::Table(TableAct::RowDown),
+    ),
+    (
+        "Move column left",
+        "secondary-alt-shift-left",
+        Command::Table(TableAct::ColumnBack),
+    ),
+    (
+        "Move column right",
+        "secondary-alt-shift-right",
+        Command::Table(TableAct::ColumnOn),
+    ),
 ];
 
 /// Call it once, when the app starts.
@@ -170,6 +231,7 @@ pub fn init(cx: &mut App) {
         .iter()
         .map(|(_, keys, command)| (keys.to_string(), command.clone()))
         .collect();
+    all.push(("menu".into(), Command::CellMenu));
     let mac = cfg!(target_os = "macos");
     let forward = true;
     let steps = [
@@ -397,6 +459,19 @@ pub struct RichText {
     toolbar_width: Rc<Cell<Option<Pixels>>>,
     /// Tables and code can scroll sideways.
     sideways: HashMap<u64, ScrollHandle>,
+    /// The table, rows and columns of the selected cells, when there are several.
+    cells: Option<(u64, Range<usize>, Range<usize>)>,
+    rooms: Rc<RefCell<Rooms>>,
+    /// A width of a table that is being dragged.
+    sizing: Option<Sizing>,
+    /// Where the rows or columns that are being dragged would go.
+    landing: Option<Landing>,
+    /// Escape during that.
+    _drag_keys: Option<Subscription>,
+    /// The menu of a row, a column or the table.
+    menu: Option<LinesMenu>,
+    charts: HashMap<u64, ChartShown>,
+    chart_form: Option<ChartForm>,
     /// With `JIRST_TIMING=1`, when the last change came in. It prints how long the frame took.
     since: Option<Instant>,
     _focus: [Subscription; 2],
@@ -482,6 +557,14 @@ impl RichText {
             clicked: None,
             toolbar_width: Rc::default(),
             sideways: HashMap::new(),
+            cells: None,
+            rooms: Rc::default(),
+            sizing: None,
+            landing: None,
+            _drag_keys: None,
+            menu: None,
+            charts: HashMap::new(),
+            chart_form: None,
             since: None,
             _focus: subscriptions,
         }
@@ -551,7 +634,10 @@ impl RichText {
 
     /// Whether the keyboard is in a menu or popup of the editor, or somewhere else.
     pub fn is_elsewhere(&self, window: &Window) -> bool {
-        self.popup.is_some() || self.suggest.is_some() || !self.focus.is_focused(window)
+        self.popup.is_some()
+            || self.menu.is_some()
+            || self.suggest.is_some()
+            || !self.focus.is_focused(window)
     }
 
     /// Starts again with nothing in it.
@@ -569,6 +655,7 @@ impl RichText {
         self.close_suggestions();
         self.dismissed = None;
         self.popup = None;
+        self.chart_form = None;
         self.follow(cx);
     }
 
@@ -599,6 +686,10 @@ impl RichText {
             || self.suggest.is_some()
             || self.drag.is_some()
             || self.is_set_up
+            || self.sizing.is_some()
+            || self.landing.is_some()
+            || self.menu.is_some()
+            || self.chart_form.is_some()
     }
 
     /// Goes on with another version of the text. The caret stays on its words, and what is in view
@@ -693,6 +784,7 @@ impl RichText {
             }
         }
         self.listed = new.to_vec();
+        self.charts_changed();
         true
     }
 
@@ -725,6 +817,7 @@ impl RichText {
                 return self.open_focus.focus(window, cx);
             }
             Command::Tab { back } => return self.tab(*back, window, cx),
+            Command::Escape if self.sizing.is_some() => return self.stop_sizing(cx),
             Command::Escape if self.popup.is_some() => return self.close_popup(window, cx),
             Command::Escape => return cx.emit(RichTextEvent::Leave),
             Command::Save => return cx.emit(RichTextEvent::Save),
@@ -749,6 +842,9 @@ impl RichText {
             Command::Enter if self.open_synced(window, cx) => {
                 self.open_focus.focus(window, cx);
                 return;
+            }
+            Command::Enter if self.selected_chart().is_some() => {
+                return self.open_chart_options(self.selected_chart(), window, cx);
             }
             Command::Enter if self.open_macro(window, cx) => {
                 self.open_focus.focus(window, cx);
@@ -792,7 +888,24 @@ impl RichText {
             Command::Tasks => Act::Wrap(Some(Holder::Tasks)),
             Command::Quote => Act::Wrap(Some(Holder::Quote)),
             Command::Rule => Act::InsertBlock(NewBlock::Rule),
-            Command::Table(act) => Act::Table(*act),
+            Command::Table(act) => return self.table_act(*act, window, cx),
+            Command::InsertTable | Command::TableSize
+                if self.is_in_table() && !self.can_have_table() =>
+            {
+                return self.say_no_table_here(window, cx);
+            }
+            Command::InsertTable => Act::InsertBlock(NewBlock::Table {
+                rows: 3,
+                columns: 3,
+            }),
+            Command::TableSize => return self.open_table_size(window, cx),
+            Command::CellMenu => return self.open_cell_menu(window, cx),
+            Command::CellColour => return self.open_cell_colours(window, cx),
+            Command::ColumnWidth => return self.ask_column_width(window, cx),
+            Command::EqualColumns => return self.equal_columns(window, cx),
+            Command::TableWidth(to) => return self.widen_table(*to, window, cx),
+            Command::TableAlign(to) => return self.align_table(*to, window, cx),
+            Command::MakeChart => return self.make_chart(window, cx),
         };
         self.act(act, window, cx);
     }
@@ -1393,6 +1506,9 @@ impl RichText {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sizing.is_some() {
+            return self.size(event, cx);
+        }
         let Some(Drag { grain, first }) = &self.drag else {
             return;
         };
@@ -1456,6 +1572,9 @@ impl RichText {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.end_sizing(window, cx) {
+            return;
+        }
         if self.drag.take().is_none() {
             return;
         }
@@ -1523,6 +1642,12 @@ impl RichText {
 impl RichText {
     fn find_selected(&mut self) {
         self.selected.clear();
+        self.cells = self.editor.selected_lines();
+        if self.editor.has_cells() {
+            // Those are filled as a whole.
+            return;
+        }
+        self.cells = None;
         let Selection { anchor, head } = self.editor.selection();
         if anchor == head {
             return;
@@ -1547,8 +1672,13 @@ impl RichText {
 
     /// Everything that listens to the keyboard and the mouse outside of one element.
     fn listen(this: &Entity<Self>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let RichText { focus, drag, .. } = this.read(cx);
-        let (focus, is_dragging) = (focus.clone(), drag.is_some());
+        let RichText {
+            focus,
+            drag,
+            sizing,
+            ..
+        } = this.read(cx);
+        let (focus, is_dragging) = (focus.clone(), drag.is_some() || sizing.is_some());
         let handler = ElementInputHandler::new(bounds, this.clone());
         window.handle_input(&focus, handler, cx);
         if !is_dragging {
@@ -1640,6 +1770,10 @@ impl Render for RichText {
         let head = self.editor.selection().head;
         self.last_caret = self.caret_bounds(head, self.upstream).or(self.last_caret);
         let popup = self.draw_popup(window, cx);
+        let menu = self.draw_lines_menu();
+        if !cx.has_active_drag() {
+            self.landing = None;
+        }
         let suggest = self.draw_suggestions(window, cx);
         *self.places.borrow_mut() = Geometry::default();
         if self.reveal
@@ -1773,6 +1907,7 @@ impl Render for RichText {
             })
             .children(hint)
             .child(after.absolute().inset_0())
+            .children(menu)
             .children(suggest)
             .when(!plain, |text| text.vertical_scrollbar(&self.list));
         v_flex()

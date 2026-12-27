@@ -105,6 +105,8 @@ use std::{
     sync::Arc,
 };
 
+pub(crate) use self::macros::{ChartPart, chart_in_editor};
+
 use gpui_kit::{
     AnyElement, App, Context, Entity, ListOffset, Role, SharedString, Task, Window,
     assets::IconName,

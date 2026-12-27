@@ -26,12 +26,13 @@ use crate::theme::{ActiveRoles, chosen_background};
 /// The narrowest column, unless someone made it narrower.
 const NARROW: f32 = 100.;
 /// The column with the numbers of the rows.
-const NUMBERS: f32 = 42.;
+pub(crate) const NUMBERS: f32 = 42.;
 /// A table that is a little too wide is made smaller, at most until this part of its widths.
 const SMALLEST: f32 = 0.6;
 
-/// The width of each column. `given` has 0 for one without a width.
-fn widths(given: &[f32], room: f32) -> Vec<f32> {
+/// The width of each column. `given` has 0 for one without a width. With `is_fixed` they stay as
+/// they are when there is less room.
+pub(crate) fn widths(given: &[f32], room: f32, is_fixed: bool) -> Vec<f32> {
     let is_given = |width: &&f32| width.is_finite() && **width > 0.;
     let taken: f32 = given.iter().filter(is_given).sum();
     let open = given.len() - given.iter().filter(is_given).count();
@@ -39,7 +40,7 @@ fn widths(given: &[f32], room: f32) -> Vec<f32> {
     let wide = |width: &f32| if is_given(&width) { *width } else { share };
     let all: Vec<f32> = given.iter().map(wide).collect();
     let sum: f32 = all.iter().sum();
-    let fits = sum < room || (open == 0 && sum * SMALLEST <= room);
+    let fits = sum < room || (open == 0 && !is_fixed && sum * SMALLEST <= room);
     let factor = if fits { room / sum } else { 1. };
     all.into_iter().map(|width| width * factor).collect()
 }
@@ -83,7 +84,11 @@ impl Draw<'_> {
             .map(|at| given.get(*at).copied().unwrap_or(0.))
             .collect();
         // The line at the left is one pixel.
-        let widths = widths(&given, (f32::from(room) - before - 1.).max(1.));
+        let widths = widths(
+            &given,
+            (f32::from(room) - before - 1.).max(1.),
+            look.is_fixed,
+        );
         // The left edge of each column, and of what comes after the last.
         let mut edges = vec![before];
         edges.extend(widths.iter().scan(before, |at, width| {
@@ -517,14 +522,15 @@ mod tests {
     #[test]
     fn widths_of_columns() {
         // Without a width they share what is left.
-        assert_eq!(widths(&[0., 0.], 760.), [380., 380.]);
-        assert_eq!(widths(&[200., 0.], 760.), [200., 560.]);
+        assert_eq!(widths(&[0., 0.], 760., false), [380., 380.]);
+        assert_eq!(widths(&[200., 0.], 760., false), [200., 560.]);
         // Narrower than their place: they fill it. A little too wide: they shrink.
-        assert_eq!(widths(&[100., 300.], 800.), [200., 600.]);
-        assert_eq!(widths(&[500., 500.], 800.), [400., 400.]);
+        assert_eq!(widths(&[100., 300.], 800., false), [200., 600.]);
+        assert_eq!(widths(&[500., 500.], 800., false), [400., 400.]);
+        assert_eq!(widths(&[500., 500.], 800., true), [500., 500.]);
         // Far too wide, so it scrolls.
-        assert_eq!(widths(&[0.; 40], 760.), [100.; 40]);
-        assert_eq!(widths(&[900., 900.], 760.), [900., 900.]);
-        assert_eq!(widths(&[f32::NAN, -5.], 760.), [380., 380.]);
+        assert_eq!(widths(&[0.; 40], 760., false), [100.; 40]);
+        assert_eq!(widths(&[900., 900.], 760., false), [900., 900.]);
+        assert_eq!(widths(&[f32::NAN, -5.], 760., false), [380., 380.]);
     }
 }

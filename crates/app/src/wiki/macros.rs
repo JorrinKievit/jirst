@@ -48,6 +48,7 @@ use jirst_core::{
 use serde_json::Value;
 use url::Url;
 
+pub(crate) use self::chart::{ChartPart, chart_in_editor};
 use super::copy::{Away, WikiCopy};
 use crate::{
     board::BoardArea,

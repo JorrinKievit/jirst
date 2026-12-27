@@ -624,6 +624,49 @@ Tests: `every_known_macro` (form, write, read, the same), `unknown_parameter_sta
 
 Tests: `delete_a_column_through_merged_cells`, `paste_from_excel` (recorded), `sort_undo`, `chart_follows_its_table`, `copy_table_with_chart` (points to the copy), `hundred_columns`, `widths_come_back_the_same`, `keyboard`, `spoken`.
 
+**Decided while building**
+- Everything about a table is in one of three places. The handles are along the top and the left side of the table that the caret is in. The menu of the cell has the row, the column and the table. On a page there is also a bar below the table with "Table options", "Cell colour", "Make a chart" and "Delete table". The bar and the button of the cell hide while you type.
+- A click on a handle selects its row or column and opens its menu, Shift+click adds the ones between, and dragging moves them. A dot between two handles inserts there. Rows and columns that a merged cell holds together can't be moved apart or sorted, and Jirst says so.
+- Dragging a border changes the two columns next to it. Dragging the right border changes the table. It catches at the width of the text, wide and full width. Escape puts it back.
+- Without a hand on the mouse: Shift+F10 opens the menu of the cell, also for the cells selected with Shift and the arrows. Ctrl+Alt with an arrow inserts, with Shift as well it moves, and "Column width…" and "Another width…" ask for pixels, from 48 to 1800.
+- A new table is 3 by 3 with a header row (Shift+Alt+T). "Table of another size" shows squares up to 10 by 10.
+- The columns look the same while reading and while editing, because both use the same calculation. In Jira all columns are as wide as each other, as Jira draws them there.
+- A chart knows its table by the id in the mark `fragment`, and its columns by their number. So moving, inserting or deleting a column changes the settings of its charts in the same step, and one Ctrl+Z takes all of it back. A copy of a table with its chart gets a new id, and the copied chart draws the copy.
+- A list or quote on several selected cells goes into each of them. A chart can stand in a cell of another table and still follows its own.
+- Pasting cells keeps what they had, also a macro with text in it. What a cell can't have comes below the table, and so does a macro from one cell that is pasted in the middle of a text.
+- Confluence saves an empty group of settings as `""`. That made Jirst say "Confluence changed something" after every new chart, so it never writes an empty group.
+
+**Every sentence of the help**
+
+| Help | Jirst |
+|---|---|
+| Insert from the toolbar, with `/table` or Shift+Alt+T, 3 by 3 with a header row, or choose the size | Built |
+| Add, delete, copy and move rows and columns. Tab in the last cell adds a row | Built |
+| Select several with Shift. Merge and split cells | Built |
+| Header row, header column, numbered rows | Built |
+| Sort by a column | Built, and it changes the order for everyone, as in the editor of Confluence. Sorting while reading was already there |
+| Colour of cells | Built, with the 14 light colours of Confluence. Another colour that is there stays |
+| Column widths by dragging, equal widths, fixed widths | Built |
+| Width of the table with a handle at the right, with guides. Align left or in the middle | Built |
+| The header row stays in view | Built while reading. Left out while editing: it would lie over the rows below it and take the clicks and arrow keys meant for them |
+| A table on a page with full width starts at the left | Left out: the editor doesn't know the width of the page. "Align left" does it |
+| Deleting a table offers to delete its charts | Built |
+| Make a chart from a table, below it. Bars, lines and pie | Built |
+| Names, numbers, adding up rows with the same name | Built |
+| Height, width, lying bars, points, smooth lines, colours per series | Built. No choice of colours when a chart draws more than 12 columns: they repeat by then |
+| Colours of the slices of a pie | Left out: what Confluence calls these settings isn't measured |
+| Title and names of the axes. A pie has only a title | Built |
+| Legend and its place | Built. A pie in Jirst always has its names next to it, and the form says so |
+| The chart follows the table | Built, while you type |
+| Deleting the chart keeps the table. Hide the table in an expand | Built |
+
+Also left out:
+- Choosing which rows a chart shows: Confluence always draws all of them and has no setting for it.
+- Lying lines: Confluence offers them only for bars.
+- Pasting text with tabs from a program that gives no table along: it stays text. Excel, Google Sheets and Word give one.
+- Widths, alignment and charts in Jira: the editor of Jira has none of them. Merged cells and colours work there too. A table pasted from a page keeps its width and its mark there, because Jira saves both (tried on the test site).
+- Scrolling sideways by itself while you drag a column. The keys move a column as far as needed.
+
 ### Task 13: Pictures, files and links in the editor (C38)
 
 **Files:** Modify `crates/app/src/editor/insert.rs`, `crates/app/src/new_files.rs`. Create `crates/app/src/wiki/{edit_media,edit_link,missing_page}.rs`.

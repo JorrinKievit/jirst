@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::{self, Inline, Macro, Width},
-    editor::{ATOM, Act, By, Copied, Holder, NewBlock, Node, Refused, Selection, Spot},
+    editor::{ATOM, Act, By, Copied, Holder, NewBlock, Node, Refused, Selection, Spot, Whole},
     wiki::macros::forms::{self, Offer, Settings},
 };
 use serde_json::Value;
@@ -222,6 +222,8 @@ impl RichText {
             return None;
         }
         let first = match self.leaf(head.text)? {
+            // It has a form of its own.
+            Node::Whole(it) if it.kind() == Whole::Chart => return None,
             Node::Whole(_) => Spot { at: 0, ..head },
             _ if anchor.at.abs_diff(head.at) != ATOM.len_utf8() => return None,
             _ if anchor.at < head.at => anchor,

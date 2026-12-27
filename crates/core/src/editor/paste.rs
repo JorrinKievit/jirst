@@ -9,7 +9,7 @@ use super::{
     html,
     line::Line,
     lists::same_list,
-    tree::{self, Holder, Node, Path, Place, TextKind, fit},
+    tree::{self, Holder, Node, Path, Place, TextKind, fit, has_macro},
 };
 use crate::{
     adf::{self, synced},
@@ -141,6 +141,9 @@ impl Editor {
         if is_all && (start < end || from != to) {
             return self.nodes.clone();
         }
+        if let Some(table) = self.copied_cells() {
+            return vec![table];
+        }
         if from == to {
             let node = self.node(&from).cloned();
             return match node {
@@ -196,6 +199,37 @@ impl Editor {
             let read = || synced::sources(&self.nodes.iter().map(Node::json).collect());
             !here.get_or_insert_with(read).insert(id.into())
         });
+        // Cells go into the cells that are there. One alone is only what is in it.
+        let is_code = self
+            .text_with(self.selection.head.text)
+            .is_some_and(TextNode::is_code);
+        let mut into_cells = false;
+        let mut filled = nodes.iter().filter(|it| !it.is_blank());
+        if let (Some(Node::Holder(table)), None) = (filled.next(), filled.next())
+            && table.kind == Holder::Table
+            && !is_code
+            && self.table().is_some()
+        {
+            // The table around them stays behind, so a chart in them goes on with the one it has.
+            let mut table = table.clone();
+            std::sync::Arc::make_mut(&mut table).children =
+                self.renew_links(table.children.clone());
+            match &table.children[..] {
+                // An empty cell takes it whole, also a macro that can't come in at a caret.
+                [row]
+                    if row.children().len() == 1
+                        && !(has_macro(row) && self.is_in_empty_cell()) =>
+                {
+                    nodes = row.children()[0].children().to_vec();
+                    into_cells = true;
+                }
+                _ if self.paste_cells(&table) => return,
+                _ => {}
+            }
+        }
+        if !into_cells {
+            nodes = self.renew_links(nodes);
+        }
         let Some((path, at)) = self.caret_text() else {
             return;
         };

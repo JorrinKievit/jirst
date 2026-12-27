@@ -116,6 +116,22 @@ pub enum Popup {
         at: Spot,
         _enter: Subscription,
     },
+    CellColour {
+        at: Spot,
+        /// The focus of "No colour" and then of each colour: arrows go from one to the other.
+        places: Vec<gpui_kit::FocusHandle>,
+    },
+    /// Asks for the width of a column, or of the whole table.
+    Width {
+        input: Entity<InputState>,
+        of_table: bool,
+        /// Saving was tried with something else than a number that fits.
+        is_wrong: bool,
+        at: Spot,
+        _enter: Subscription,
+    },
+    /// Asks how large a new table is.
+    TableSize { at: Spot, rows: u16, columns: u16 },
 }
 
 impl Popup {
@@ -130,7 +146,10 @@ impl Popup {
             | Popup::Macro { at }
             | Popup::Macros { at, .. }
             | Popup::Templates { at, .. }
-            | Popup::NewTemplate { at, .. } => *at,
+            | Popup::NewTemplate { at, .. }
+            | Popup::CellColour { at, .. }
+            | Popup::Width { at, .. }
+            | Popup::TableSize { at, .. } => *at,
         }
     }
 }
@@ -600,6 +619,22 @@ impl RichText {
             } => {
                 let form = self.draw_new_template(input, *is_whole, *is_nameless, window, cx);
                 ("Save as template", form)
+            }
+            Popup::CellColour { places, .. } => {
+                let colours = self.draw_cell_colours(places, window, cx);
+                ("Colour of the cells", colours)
+            }
+            Popup::Width {
+                input,
+                of_table,
+                is_wrong,
+                ..
+            } => {
+                let form = self.draw_width(input, *of_table, *is_wrong, window, cx);
+                ("Width", form)
+            }
+            Popup::TableSize { rows, columns, .. } => {
+                ("Table", self.draw_table_size(*rows, *columns, cx))
             }
         };
         let anchor = self.caret_bounds(popup.at(), false).or(self.last_caret)?;

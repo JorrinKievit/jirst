@@ -463,7 +463,7 @@ fn change(random: &mut Random, editor: &mut Editor) -> (String, bool, Result<(),
         Node::Holder(it) if it.kind == Holder::Table => Some((it.key, Grid::of(it).columns)),
         _ => None,
     });
-    let (name, keeps, result) = match random.below(22) {
+    let (name, keeps, result) = match random.below(26) {
         0 | 1 => ("set_layout", true, editor.set_layout(&widths)),
         2 => ("add_column", true, editor.add_column(on)),
         3 => ("remove_column", true, editor.remove_column()),
@@ -524,6 +524,37 @@ fn change(random: &mut Random, editor: &mut Editor) -> (String, bool, Result<(),
             true,
             editor.set_cell_colour(on.then_some("#deebff")),
         ),
+        21 | 22 => {
+            let acts = [
+                TableAct::CopyRow,
+                TableAct::CopyColumn,
+                TableAct::RowUp,
+                TableAct::RowDown,
+                TableAct::ColumnBack,
+                TableAct::ColumnOn,
+                TableAct::Numbered,
+                TableAct::Fixed,
+            ];
+            let act = random.pick(&acts);
+            let is_copy = matches!(act, TableAct::CopyRow | TableAct::CopyColumn);
+            ("table_act", !is_copy, editor.table_act(act))
+        }
+        23 => {
+            let (key, columns) = columns.unwrap_or((near, 1));
+            let from = random.below(columns.max(1));
+            let to = random.below(columns + 1);
+            let lines = Lines::Columns(from..from + 1);
+            ("move_lines", true, editor.move_lines(key, lines, to))
+        }
+        24 => {
+            // Over whatever is selected, also half a table.
+            let source = document(random, false);
+            let content = adf::content(&source);
+            let table = content.iter().find(|it| it["type"] == "table").cloned();
+            let nodes = Node::read_all(table.as_slice());
+            editor.act(Act::Paste(nodes), Instant::now());
+            ("copy_block", false, Ok(()))
+        }
         _ => {
             let (key, columns) = columns.unwrap_or((near, 1));
             let widths: Vec<f32> = (0..columns).map(|at| at as f32 * 40.).collect();

@@ -168,26 +168,7 @@ impl MacroView {
             true => self.draw_table(ready, &drawn.table, cx),
             false => draw(chart, &self.chart.state, cx),
         };
-        let mut notes = Vec::new();
-        match chart.unread {
-            0 => {}
-            1 => notes.push("1 cell isn't a number, so it isn't in the chart.".to_string()),
-            count => notes.push(format!(
-                "{count} cells aren't numbers, so they aren't in the chart."
-            )),
-        }
-        // The table says it by itself.
-        if chart.more && !as_table {
-            notes.push(format!(
-                "Only the first {} rows are here.",
-                chart.places.len()
-            ));
-        }
-        let is_below = |value: &Option<f64>| value.is_some_and(|it| it < 0.);
-        if chart.shape == Shape::Pie && chart.series.iter().any(|it| it.values.iter().any(is_below))
-        {
-            notes.push("What is below zero has no part in a pie.".into());
-        }
+        let notes = notes(chart, as_table);
         let label = SharedString::from(chart.name());
         let flip = flip_button(as_table, &label).on_click(cx.listener(|this, _, _, cx| {
             this.chart.as_table = !this.chart.as_table;
@@ -221,6 +202,58 @@ impl MacroView {
             .child(second)
             .into_any_element()
     }
+}
+
+/// What a chart can't show, in words.
+fn notes(chart: &Chart, as_table: bool) -> Vec<String> {
+    let mut notes = Vec::new();
+    match chart.unread {
+        0 => {}
+        1 => notes.push("1 cell isn't a number, so it isn't in the chart.".to_string()),
+        count => notes.push(format!(
+            "{count} cells aren't numbers, so they aren't in the chart."
+        )),
+    }
+    // The table says it by itself.
+    if chart.more && !as_table {
+        notes.push(format!(
+            "Only the first {} rows are here.",
+            chart.places.len()
+        ));
+    }
+    let is_below = |value: &Option<f64>| value.is_some_and(|it| it < 0.);
+    if chart.shape == Shape::Pie && chart.series.iter().any(|it| it.values.iter().any(is_below)) {
+        notes.push("What is below zero has no part in a pie.".into());
+    }
+    notes
+}
+
+/// The same box while someone writes the page. Its table is there too, so it can't be one.
+pub(crate) fn chart_in_editor(chart: &Chart, part: &ChartPart, cx: &App) -> AnyElement {
+    let muted = cx.roles().text_muted;
+    let notes = notes(chart, false).into_iter().map(|it| {
+        div()
+            .id("chart-note")
+            .role(Role::Note)
+            .aria_label(it.clone())
+            .test_support()
+            .text_xs()
+            .text_color(muted)
+            .child(it)
+    });
+    let body = v_flex()
+        .gap_2()
+        .child(draw(chart, &part.state, cx))
+        .children(notes);
+    tile(
+        chart.name().into(),
+        chart.title.clone().map(Into::into),
+        chart.subtitle.clone().map(Into::into),
+        None,
+        body.into_any_element(),
+        part.seen.clone(),
+        cx,
+    )
 }
 
 fn side_of(chart: &Chart) -> LegendSide {

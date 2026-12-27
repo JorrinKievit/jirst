@@ -5,7 +5,7 @@ use std::ops::Range;
 use serde_json::{Value, json};
 
 use super::{
-    Act, By, Editor, Mark, NewBlock, Spot,
+    Act, By, Editor, Mark, NewBlock, Selection, Spot,
     comments::without_comments,
     line::{ATOM, Line, MarkList},
     lists::MAX_DEPTH,
@@ -70,7 +70,12 @@ impl Editor {
                     expand.set_kind(Holder::Expand { title });
                 }
             }
-            Act::Table(act) => self.change_table(act),
+            Act::Table(act) => {
+                let before = (self.nodes.clone(), self.selection);
+                if self.change_table(act).is_err() {
+                    (self.nodes, self.selection) = before;
+                }
+            }
             Act::Unsync { node, content } => self.unsync(node, &content),
             Act::Remove(key) => {
                 let path = self.path(key);
@@ -104,6 +109,18 @@ impl Editor {
 
     /// Removes the selection. After this, the caret is where it started.
     pub(super) fn delete_selection(&mut self) {
+        if let Some(cells) = self.selected_cells() {
+            let cells = cells.cells();
+            for path in &cells {
+                if let Some(node) = tree::node_at_mut(&mut self.nodes, path) {
+                    empty_cells(node);
+                }
+            }
+            if let Some(first) = cells.first() {
+                self.put_caret_at(&[&first[..], &[0]].concat(), false);
+            }
+            return;
+        }
         let Some([(from, start), (to, end)]) = self.ends() else {
             return;
         };
@@ -836,6 +853,29 @@ impl Editor {
     }
 
     fn wrap(&mut self, holder: Option<Holder>) {
+        // Each cell by itself: together they have only the table around them.
+        // ponytail: cells that are a list already become text while the others become one.
+        if let Some(selected) = self.selected_cells() {
+            let before = self.selection;
+            for cell in selected.cells() {
+                let leaves = self.leaves(cell);
+                let spot = |path: Option<&Path>, is_end: bool| {
+                    let node = self.node(path?)?;
+                    let at = if is_end { super::len(node) } else { 0 };
+                    Some(Spot {
+                        text: node.key(),
+                        at,
+                    })
+                };
+                let ends = (spot(leaves.first(), false), spot(leaves.last(), true));
+                if let (Some(anchor), Some(head)) = ends {
+                    self.selection = Selection { anchor, head };
+                    self.wrap(holder.clone());
+                }
+            }
+            self.selection = before;
+            return;
+        }
         let Some(holder) = holder else {
             return self.unwrap_around();
         };

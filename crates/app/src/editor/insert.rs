@@ -21,7 +21,7 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    adf::{Inline, PanelKind},
+    adf::{Align, Inline, PanelKind, Width},
     api::ApiError,
     editor::{Act, By, Holder, NewBlock, Spot, TableAct, TextKind},
     edits::Person,
@@ -43,7 +43,8 @@ const REST: Duration = Duration::from_millis(250);
 
 pub enum Adds {
     Act(fn() -> Act),
-    Table(TableAct),
+    /// Something with the table that the caret is in.
+    Run(Command),
     Date,
     Status,
     Link,
@@ -83,7 +84,7 @@ const fn insert(
 }
 
 /// In Jira's order.
-pub static INSERTS: [Insert; 29] = {
+pub static INSERTS: [Insert; 30] = {
     use Adds::Act as Do;
     [
         insert(
@@ -104,6 +105,13 @@ pub static INSERTS: [Insert; 29] = {
                     columns: 3,
                 })
             }),
+        ),
+        insert(
+            "Table of another size",
+            IconName::Table,
+            "grid rows columns",
+            "",
+            Adds::Run(Command::TableSize),
         ),
         insert(
             "Bullet list",
@@ -291,12 +299,31 @@ pub static INSERTS: [Insert; 29] = {
     ]
 };
 
-/// The same as the menu of a cell, for who has no mouse.
-static IN_A_TABLE: [Insert; 9] = {
-    use IconName::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Delete, Table};
+/// The same as the menus of a table, for who has no mouse.
+static IN_A_TABLE: [Insert; 31] = {
+    use IconName::{
+        ArrowDown, ArrowDownWideNarrow, ArrowLeft, ArrowRight, ArrowUp, ChartColumn,
+        ChevronsLeftRight, CopyPlus, Delete, Equal, GitMerge, ListOrdered, Palette, Table,
+    };
     use TableAct::*;
     const fn row(name: &'static str, icon: IconName, act: TableAct) -> Insert {
-        insert(name, icon, "table", "", Adds::Table(act))
+        run(name, icon, "table", Command::Table(act))
+    }
+    const fn run(
+        name: &'static str,
+        icon: IconName,
+        words: &'static str,
+        command: Command,
+    ) -> Insert {
+        insert(name, icon, words, "", Adds::Run(command))
+    }
+    const fn wide(name: &'static str, to: Option<Width>) -> Insert {
+        run(
+            name,
+            ChevronsLeftRight,
+            "table size",
+            Command::TableWidth(to),
+        )
     }
     [
         row("Insert row above", ArrowUp, RowAbove),
@@ -308,6 +335,66 @@ static IN_A_TABLE: [Insert; 9] = {
         row("Header column", Table, HeaderColumn),
         row("Delete column", Delete, DeleteColumn),
         row("Delete table", Delete, DeleteTable),
+        row("Copy row", CopyPlus, CopyRow),
+        row("Move row up", ArrowUp, RowUp),
+        row("Move row down", ArrowDown, RowDown),
+        row("Copy column", CopyPlus, CopyColumn),
+        row("Move column left", ArrowLeft, ColumnBack),
+        row("Move column right", ArrowRight, ColumnOn),
+        row(
+            "Sort A to Z",
+            ArrowDownWideNarrow,
+            Sort { descending: false },
+        ),
+        row(
+            "Sort Z to A",
+            ArrowDownWideNarrow,
+            Sort { descending: true },
+        ),
+        row("Merge cells", GitMerge, Merge),
+        row("Split cell", IconName::Split, TableAct::Split),
+        row("Numbered rows", ListOrdered, Numbered),
+        run(
+            "Cell colour",
+            Palette,
+            "table background color",
+            Command::CellColour,
+        ),
+        run(
+            "Make a chart",
+            ChartColumn,
+            "graph pie bar line",
+            Command::MakeChart,
+        ),
+        run(
+            "Column width",
+            ChevronsLeftRight,
+            "table size pixels",
+            Command::ColumnWidth,
+        ),
+        run(
+            "Equal column widths",
+            Equal,
+            "table distribute",
+            Command::EqualColumns,
+        ),
+        row("Keep column widths", ChevronsLeftRight, Fixed),
+        wide("Table as wide as the text", Some(Width::Text)),
+        wide("Wide table", Some(Width::Wide)),
+        wide("Full width table", Some(Width::Full)),
+        wide("Table width", None),
+        run(
+            "Align table left",
+            Table,
+            "",
+            Command::TableAlign(Align::Start),
+        ),
+        run(
+            "Align table in the middle",
+            Table,
+            "centre center",
+            Command::TableAlign(Align::Center),
+        ),
     ]
 };
 
@@ -336,7 +423,10 @@ pub const SOURCES: &[Source] = &[
     Source {
         at_once: true,
         choices: |text, _| match text.around().iter().any(|node| is_table(node)) {
-            true => IN_A_TABLE.iter().map(Choice::Insert).collect(),
+            true => {
+                let all = IN_A_TABLE.iter().filter(|it| text.can_add(it));
+                all.map(Choice::Insert).collect()
+            }
             false => Vec::new(),
         },
     },
@@ -488,6 +578,13 @@ pub fn is_called(person: &Person, typed: &str) -> bool {
 }
 
 impl RichText {
+    pub(super) fn can_have_table(&self) -> bool {
+        self.editor.can_insert(NewBlock::Table {
+            rows: 3,
+            columns: 3,
+        })
+    }
+
     pub fn can_add(&self, insert: &Insert) -> bool {
         match insert.adds {
             Adds::Mention => self.about.people.is_some(),
@@ -498,6 +595,16 @@ impl RichText {
                 Act::InsertBlock(block) => self.editor.can_insert(block),
                 _ => true,
             },
+            Adds::Run(Command::TableSize) => self.can_have_table(),
+            // Only Confluence has these.
+            Adds::Run(
+                Command::MakeChart
+                | Command::ColumnWidth
+                | Command::EqualColumns
+                | Command::TableWidth(_)
+                | Command::TableAlign(_)
+                | Command::Table(TableAct::Fixed),
+            ) => self.about.page,
             _ => true,
         }
     }
@@ -787,7 +894,6 @@ impl RichText {
                 }
                 act => act,
             },
-            Adds::Table(act) => Act::Table(*act),
             Adds::Date => Act::Insert(Inline::Date(chrono::Local::now().date_naive())),
             Adds::Status => Act::Insert(Inline::Status {
                 text: "Status".into(),
@@ -806,11 +912,13 @@ impl RichText {
                     | Adds::Templates
                     | Adds::Macros
                     | Adds::Synced
+                    | Adds::Run(_)
             ) => {}
             None => self.act(act, window, cx),
         }
         match adds {
-            Adds::Act(_) | Adds::Table(_) => {}
+            Adds::Act(_) => {}
+            Adds::Run(command) => self.run(command, window, cx),
             Adds::Link => self.open_link(window, cx),
             Adds::Templates => self.open_templates(window, cx),
             Adds::Macros => self.open_macros(window, cx),

@@ -152,6 +152,7 @@ impl Editor {
             let nodes: Vec<_> = places.iter().map(|at| siblings[*at].clone()).collect();
             let nodes = without_comments(&without_sources(nodes), &|_| true);
             let nodes: Vec<_> = nodes.iter().map(Node::copy).collect();
+            let nodes = it.renew_links(nodes);
             let below = places[places.len() - 1] + 1;
             if let Some(children) = it.children_mut(&parent) {
                 children.splice(below..below, nodes);

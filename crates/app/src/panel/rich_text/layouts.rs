@@ -15,8 +15,8 @@ use super::{Draw, gap};
 /// A line of text that reads well, as wide as in Confluence.
 pub const TEXT: Pixels = px(760.);
 /// What Confluence calls "wide" and "full width".
-const WIDE: Pixels = px(1011.);
-const FULL: Pixels = px(1800.);
+pub(crate) const WIDE: Pixels = px(1011.);
+pub(crate) const FULL: Pixels = px(1800.);
 /// Between the text and the edge of the window.
 const MARGIN: Pixels = px(24.);
 /// Narrower than this, columns are below each other.
@@ -27,7 +27,7 @@ pub(crate) const BETWEEN: Pixels = px(24.);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Widths {
     pub text: Pixels,
-    room: Pixels,
+    pub room: Pixels,
 }
 
 impl Widths {

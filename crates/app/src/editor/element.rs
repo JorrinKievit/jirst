@@ -474,7 +474,9 @@ impl Element for LeafText {
             text: Some((self.shown.clone(), rows(layout))),
         };
         if let Some((at, upstream)) = self.marked.reveal {
-            window.request_autoscroll(leaf.caret(at, upstream).dilate(px(8.)));
+            // In a table with room for the handles above its first row.
+            let room = px(if self.cell.is_some() { 24. } else { 8. });
+            window.request_autoscroll(leaf.caret(at, upstream).dilate(room));
         }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let opens = self.shown.opens();

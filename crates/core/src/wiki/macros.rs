@@ -4,7 +4,7 @@
 //! What Confluence really does is measured, and written down in `macros/recorded.json`. The help
 //! pages are wrong about several of these.
 
-mod chart;
+pub(crate) mod chart;
 pub mod conditions;
 mod contents;
 mod convert;
@@ -28,7 +28,7 @@ use serde_json::Value;
 pub(crate) use self::preview::start_of;
 use self::site::Site;
 pub use self::{
-    chart::{Chart, LegendAt, Series, Shape, Side, written},
+    chart::{Chart, LegendAt, Series, Setup, Shape, Side, written},
     contents::{Bullet, Contents, Flat, Heading, Place},
     convert::{Converter, Kept, NoResult, Reach, keep, kept},
     database::{Inside, Part as DatabasePart, database_of, is_database},

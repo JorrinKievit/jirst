@@ -1,7 +1,7 @@
 //! Charts of a table: the ones of today, which point to a table elsewhere on the page, and the old
 //! macro, which has its tables in it.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     About, Around, Cell, File, Group, Out, ParamKind as Is, Params, Table, TableRow, convert, param,
@@ -361,6 +361,317 @@ fn without_unit(text: &str) -> Option<(&str, String)> {
     is_code(&text[end..]).then(|| (text[..end].trim_end(), text[end..].into()))
 }
 
+/// What someone chose for a chart of today.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setup {
+    /// A bar, line or pie.
+    pub shape: Shape,
+    /// The column with the names below the bars or points, or of the slices.
+    pub names: usize,
+    /// The columns with the numbers. A pie draws only the first.
+    pub series: Vec<usize>,
+    /// Their colours, such as `#1d7afc`. Shorter when the last ones have none.
+    pub colours: Vec<Option<String>>,
+    /// Rows with the same name become one.
+    pub adds_up: bool,
+    pub title: String,
+    pub x_label: String,
+    pub y_label: String,
+    /// `None` hides it.
+    pub legend: Option<LegendAt>,
+    pub is_sideways: bool,
+    pub has_points: bool,
+    pub is_smooth: bool,
+    pub height: f32,
+}
+
+/// Where the settings are in the parameters of a chart.
+const DATA: [&str; 2] = ["chartGroup", "dataTab"];
+const STYLE: [&str; 3] = ["chartGroup", "customizeTab", "styleField"];
+const TITLES: [&str; 3] = ["chartGroup", "customizeTab", "titlesField"];
+const LEGEND: [&str; 3] = ["chartGroup", "customizeTab", "legendField"];
+
+fn at<'a>(raw: &'a Value, path: &[&str]) -> &'a Value {
+    path.iter().fold(raw, |value, name| &value[*name])
+}
+
+/// Changes one setting. Whatever else is there stays, and null takes it away. No group is left
+/// empty: Confluence saves `{}` as `""`, which would count as something it changed.
+fn put(raw: &mut Value, path: &[&str], name: &str, value: Value) {
+    if !raw.is_object() {
+        if value.is_null() {
+            return;
+        }
+        *raw = json!({});
+    }
+    let Some(group) = raw.as_object_mut() else {
+        return;
+    };
+    let Some((first, rest)) = path.split_first() else {
+        match value {
+            Value::Null => _ = group.remove(name),
+            value => _ = group.insert(name.to_string(), value),
+        }
+        return;
+    };
+    let next = group.entry(*first).or_insert(Value::Null);
+    put(next, rest, name, value);
+    if next.is_null() || next.as_object().is_some_and(|it| it.is_empty()) {
+        group.remove(*first);
+    }
+}
+
+fn colour_key(at: usize) -> String {
+    format!("colorLinear{}", at + 1)
+}
+
+impl Setup {
+    fn read(raw: &Value, texts: &Texts) -> Setup {
+        let [data, style] = [at(raw, &DATA), at(raw, &STYLE)];
+        let [titles, legend] = [at(raw, &TITLES), at(raw, &LEGEND)];
+        let column = |value: &Value| {
+            let at = number(value).filter(|it| *it >= 0.)? as usize;
+            (at < texts.width()).then_some(at)
+        };
+        let names = column(&data["xAxisIdxField"]).unwrap_or(0);
+        let chosen = match &data["yAxisIdxField"] {
+            Value::Array(all) => Some(all.iter().filter_map(column).collect()),
+            Value::Null => None,
+            one => Some(column(one).into_iter().collect()),
+        };
+        // Nobody chose yet: every column with numbers.
+        let series: Vec<usize> = chosen.unwrap_or_else(|| texts.with_numbers(names));
+        let colour = |at| style[colour_key(at)].as_str().map(String::from);
+        // As it is written, because someone can be typing: the next word comes after the space.
+        let words = |value: &Value| match value.as_str() {
+            Some(it) => it.to_string(),
+            None => text(value).unwrap_or_default(),
+        };
+        Setup {
+            shape: match raw["chartType"].as_str().unwrap_or("BAR") {
+                "LINE" => Shape::Line,
+                "PIE" => Shape::Pie,
+                _ => Shape::Bar,
+            },
+            names,
+            colours: (0..series.len()).map(colour).collect(),
+            series,
+            adds_up: data["aggregateData"] == true,
+            title: words(&titles["chartTitle"]),
+            x_label: words(&titles["xLabel"]),
+            y_label: words(&titles["yLabel"]),
+            legend: (legend["showLegend"] != false).then(|| {
+                match legend["legendPosition"].as_str() {
+                    Some("left") => LegendAt::Left,
+                    Some("right") => LegendAt::Right,
+                    Some("bottom") => LegendAt::Bottom,
+                    _ => LegendAt::Top,
+                }
+            }),
+            is_sideways: style["orientation"] == "horizontal",
+            has_points: style["showPoints"] == true,
+            is_smooth: style["smooth"] == true,
+            height: height(number(&style["height"]), 350.),
+        }
+    }
+
+    /// Writes down what is other than before. The rest stays as Confluence wrote it.
+    fn write(&self, was: &Setup, raw: &mut Value) {
+        let words = |it: &str| {
+            if it.is_empty() {
+                Value::Null
+            } else {
+                json!(it)
+            }
+        };
+        if self.shape != was.shape {
+            let kind = match self.shape {
+                Shape::Line => "LINE",
+                Shape::Pie => "PIE",
+                _ => "BAR",
+            };
+            put(raw, &[], "chartType", kind.into());
+        }
+        if self.names != was.names {
+            put(raw, &DATA, "xAxisIdxField", self.names.to_string().into());
+        }
+        if self.series != was.series {
+            let all: Vec<_> = self.series.iter().map(usize::to_string).collect();
+            put(raw, &DATA, "yAxisIdxField", all.into());
+        }
+        if self.colours != was.colours {
+            for at in 0..self.colours.len().max(was.colours.len()) {
+                let colour = self.colours.get(at).cloned().flatten();
+                put(raw, &STYLE, &colour_key(at), json!(colour));
+            }
+        }
+        if self.adds_up != was.adds_up {
+            put(raw, &DATA, "aggregateData", self.adds_up.into());
+        }
+        for (name, now, before) in [
+            ("chartTitle", &self.title, &was.title),
+            ("xLabel", &self.x_label, &was.x_label),
+            ("yLabel", &self.y_label, &was.y_label),
+        ] {
+            if now != before {
+                put(raw, &TITLES, name, words(now));
+            }
+        }
+        if self.legend != was.legend {
+            put(raw, &LEGEND, "showLegend", self.legend.is_some().into());
+            if let Some(side) = self.legend {
+                let side = match side {
+                    LegendAt::Top => "top",
+                    LegendAt::Left => "left",
+                    LegendAt::Right => "right",
+                    LegendAt::Bottom => "bottom",
+                };
+                put(raw, &LEGEND, "legendPosition", side.into());
+            }
+        }
+        if self.is_sideways != was.is_sideways {
+            let side = if self.is_sideways {
+                "horizontal"
+            } else {
+                "vertical"
+            };
+            put(raw, &STYLE, "orientation", side.into());
+        }
+        for (name, now, before) in [
+            ("showPoints", self.has_points, was.has_points),
+            ("smooth", self.is_smooth, was.is_smooth),
+        ] {
+            if now != before {
+                put(raw, &STYLE, name, now.into());
+            }
+        }
+        if self.height != was.height {
+            let height = height(Some(self.height.into()), 350.).round();
+            put(raw, &STYLE, "height", height.to_string().into());
+        }
+    }
+}
+
+/// The words of a cell, and how many places it takes.
+pub(crate) struct CellText {
+    pub text: String,
+    pub header: bool,
+    pub columns: u16,
+    pub rows: u16,
+}
+
+impl CellText {
+    fn of(cell: &adf::Cell) -> CellText {
+        CellText {
+            text: words(&cell.blocks),
+            header: cell.header,
+            columns: cell.columns,
+            rows: cell.rows,
+        }
+    }
+
+    /// Of blocks as JSON.
+    pub(crate) fn words(blocks: &Value) -> String {
+        words(&adf::read(&json!({"type": "doc", "content": blocks})))
+    }
+}
+
+/// The settings of a chart that is in a document now, with the table it draws, as JSON.
+pub(crate) struct OfTable(Texts);
+
+impl OfTable {
+    pub(crate) fn new(table: &Value) -> Option<OfTable> {
+        let blocks = adf::read(&json!({"type": "doc", "content": [table]}));
+        match blocks.first() {
+            Some(Block::Table { rows, .. }) => Some(OfTable(Texts::of(rows))),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn of_cells(rows: &[Vec<CellText>]) -> OfTable {
+        OfTable(Texts::of_cells(rows))
+    }
+
+    pub(crate) fn heads(&self) -> Vec<String> {
+        (0..self.0.width()).map(|at| self.0.head(at)).collect()
+    }
+
+    pub(crate) fn setup(&self, raw: &Value) -> Setup {
+        Setup::read(raw, &self.0)
+    }
+
+    pub(crate) fn change(&self, raw: &mut Value, to: &Setup) {
+        to.write(&Setup::read(raw, &self.0), raw);
+    }
+
+    pub(crate) fn chart(&self, raw: &Value) -> Chart {
+        of_today(raw, &self.0)
+    }
+
+    /// The settings that a new chart starts with. All of them are written down, so that Confluence
+    /// draws the same.
+    pub(crate) fn new_chart(&self) -> Value {
+        let mut series = self.0.with_numbers(0);
+        if series.is_empty() && self.0.width() > 1 {
+            series.push(1);
+        }
+        let series: Vec<_> = series.iter().map(usize::to_string).collect();
+        json!({
+            "chartType": "BAR",
+            "chartGroup": {
+                "dataTab": {"xAxisIdxField": "0", "yAxisIdxField": series, "aggregateData": false},
+                "customizeTab": {
+                    "styleField": {"height": "350", "orientation": "vertical"},
+                    "legendField": {"showLegend": true, "legendPosition": "top"},
+                },
+            },
+        })
+    }
+}
+
+/// Columns of the table got another place, or went away. The chart goes on with the same ones.
+pub(crate) fn follow(raw: &mut Value, to: &dyn Fn(usize) -> Option<usize>) {
+    let place = |value: &Value| number(value).filter(|it| *it >= 0.).map(|it| it as usize);
+    let written = |at: usize| Value::from(at.to_string());
+    let names = &at(raw, &DATA)["xAxisIdxField"];
+    // Without one, the first column has the names.
+    let (is_written, names) = (!names.is_null(), place(names).unwrap_or(0));
+    let new = to(names).unwrap_or(0);
+    if is_written || new != 0 {
+        put(raw, &DATA, "xAxisIdxField", written(new));
+    }
+    match at(raw, &DATA)["yAxisIdxField"].clone() {
+        Value::Array(all) => {
+            let old = all.iter().filter_map(place).enumerate();
+            let stays: Vec<_> = old.filter_map(|(at, it)| Some((at, to(it)?))).collect();
+            let style = at(raw, &STYLE).clone();
+            if stays.len() < all.len() {
+                for new in 0..all.len() {
+                    let colour = stays
+                        .get(new)
+                        .map(|(old, _)| style[colour_key(*old)].clone());
+                    put(raw, &STYLE, &colour_key(new), colour.unwrap_or_default());
+                }
+            }
+            // Without any it draws all columns with numbers.
+            let all: Vec<_> = stays.iter().map(|(_, new)| written(*new)).collect();
+            let all = if all.is_empty() {
+                Value::Null
+            } else {
+                all.into()
+            };
+            put(raw, &DATA, "yAxisIdxField", all);
+        }
+        // ponytail: with colours but without chosen columns, a deleted column shifts the colours. It
+        // takes the texts of the table to know which ones have numbers.
+        Value::Null => {}
+        one => {
+            let new = place(&one).and_then(to).map(written);
+            put(raw, &DATA, "yAxisIdxField", new.unwrap_or_default());
+        }
+    }
+}
+
 /// A table as texts, with a cell that takes several places in each of them.
 struct Texts {
     rows: Vec<Vec<String>>,
@@ -370,6 +681,13 @@ struct Texts {
 
 impl Texts {
     fn of(rows: &[Vec<adf::Cell>]) -> Texts {
+        let rows = rows
+            .iter()
+            .map(|row| row.iter().map(CellText::of).collect());
+        Texts::of_cells(&rows.collect::<Vec<_>>())
+    }
+
+    fn of_cells(rows: &[Vec<CellText>]) -> Texts {
         let mut all: Vec<Vec<Option<String>>> = vec![Vec::new(); rows.len()];
         for (y, row) in rows.iter().enumerate() {
             let mut x = 0;
@@ -377,7 +695,7 @@ impl Texts {
                 while all[y].get(x).is_some_and(Option::is_some) {
                     x += 1;
                 }
-                let text = words(&cell.blocks);
+                let text = &cell.text;
                 let below = usize::from(cell.rows.max(1)).min(rows.len() - y);
                 let beside = usize::from(cell.columns.max(1)).min(WIDEST.saturating_sub(x));
                 for line in &mut all[y..y + below] {
@@ -422,6 +740,16 @@ impl Texts {
         let own = own.and_then(|row| row.get(column)).cloned();
         own.filter(|it| !it.is_empty())
             .unwrap_or_else(|| format!("Column {}", column + 1))
+    }
+
+    /// The columns with a number in them, next to the one with names.
+    fn with_numbers(&self, names: usize) -> Vec<usize> {
+        let has_numbers = |at: &usize| {
+            let mut cells = self.body().iter().filter_map(|row| row.get(*at));
+            cells.any(|it| Raw::read(it).is_some())
+        };
+        let all = (0..self.width()).filter(|at| *at != names);
+        all.filter(has_numbers).collect()
     }
 
     /// The other way around, for a table whose rows are the series.
@@ -613,35 +941,8 @@ pub(super) fn of_table(it: &Macro, around: &Around) -> Result<Out, StoreError> {
 }
 
 fn of_today(raw: &Value, texts: &Texts) -> Chart {
-    let group = &raw["chartGroup"];
-    let (data, custom) = (&group["dataTab"], &group["customizeTab"]);
-    let (style, titles) = (&custom["styleField"], &custom["titlesField"]);
-    let shape = match raw["chartType"].as_str().unwrap_or("BAR") {
-        "LINE" => Shape::Line,
-        "PIE" => Shape::Pie,
-        _ => Shape::Bar,
-    };
-    let column = |value: &Value| {
-        let at = number(value).filter(|it| *it >= 0.)? as usize;
-        (at < texts.width()).then_some(at)
-    };
-    let x = column(&data["xAxisIdxField"]).unwrap_or(0);
-    let chosen = match &data["yAxisIdxField"] {
-        Value::Array(all) => Some(all.iter().filter_map(column).collect()),
-        Value::Null => None,
-        one => Some(column(one).into_iter().collect()),
-    };
-    // Nobody chose yet: every column with numbers.
-    let mut ys: Vec<usize> = chosen.unwrap_or_else(|| {
-        let has_numbers = |at: &usize| {
-            let mut cells = texts.body().iter().filter_map(|row| row.get(*at));
-            cells.any(|it| Raw::read(it).is_some())
-        };
-        (0..texts.width())
-            .filter(|at| *at != x)
-            .filter(has_numbers)
-            .collect()
-    });
+    let setup = Setup::read(raw, texts);
+    let (shape, x, mut ys) = (setup.shape, setup.names, setup.series);
     if shape == Shape::Pie {
         ys.truncate(1);
     }
@@ -652,42 +953,36 @@ fn of_today(raw: &Value, texts: &Texts) -> Chart {
     let rows: Vec<Vec<String>> = texts.body().iter().filter(is_used).cloned().collect();
     let mut numbers = Numbers::read(&rows, &ys, None);
     let names = rows.iter().map(|row| row[x].clone());
-    let adds_up = data["aggregateData"] == true;
-    let places = match adds_up {
+    let places = match setup.adds_up {
         true => add_up(names, &mut numbers.columns),
         false => told_apart(names),
     };
-    let series = ys.iter().zip(numbers.columns).enumerate();
-    let series = series.map(|(at, (column, values))| Series {
+    let series = ys.iter().zip(numbers.columns).zip(&setup.colours);
+    let series = series.map(|((column, values), own)| Series {
         name: texts.head(*column),
-        colour: style[format!("colorLinear{}", at + 1)]
-            .as_str()
+        colour: own
+            .as_deref()
             .filter(|_| shape != Shape::Pie)
             .and_then(colour),
         values,
     });
-    let legend = &custom["legendField"];
+    let words = |text: String| Some(text.trim().to_string()).filter(|it| !it.is_empty());
     let chart = Chart {
         shape,
-        title: text(&titles["chartTitle"]),
+        title: words(setup.title),
         subtitle: None,
-        x_label: text(&titles["xLabel"]).filter(|_| shape != Shape::Pie),
-        y_label: text(&titles["yLabel"]).filter(|_| shape != Shape::Pie),
+        x_label: words(setup.x_label).filter(|_| shape != Shape::Pie),
+        y_label: words(setup.y_label).filter(|_| shape != Shape::Pie),
         places,
         what: texts.head(x),
         xs: Vec::new(),
         series: series.collect(),
-        legend: (legend["showLegend"] != false).then(|| match legend["legendPosition"].as_str() {
-            Some("left") => LegendAt::Left,
-            Some("right") => LegendAt::Right,
-            Some("bottom") => LegendAt::Bottom,
-            _ => LegendAt::Top,
-        }),
+        legend: setup.legend,
         is_stacked: false,
-        is_sideways: style["orientation"] == "horizontal",
-        has_points: style["showPoints"] == true,
-        is_smooth: style["smooth"] == true,
-        height: height(number(&style["height"]), 350.),
+        is_sideways: setup.is_sideways,
+        has_points: setup.has_points,
+        is_smooth: setup.is_smooth,
+        height: setup.height,
         unit: numbers.unit,
         unread: numbers.unread,
         more: false,
