@@ -166,13 +166,20 @@ pub(crate) fn fill_in(db: &Connection, page: u64, doc: &mut Value) -> Result<boo
     }))
 }
 
-/// Changes the pictures in every layer of a page at once, also in what they were written on, so
-/// that nothing looks like a change of someone.
+/// Changes the pictures in the comments that wait and in every layer of a page at once, also in
+/// what they were written on, so that nothing looks like a change of someone.
 pub(crate) fn change_texts(
     change: &Transaction,
     page: u64,
     mut act: impl FnMut(&mut Value) -> Result<bool, StoreError>,
 ) -> Result<(), StoreError> {
+    for mut edit in super::edits::beside(change, page)? {
+        if let Some(doc) = edit.data.get_mut("doc")
+            && act(doc)?
+        {
+            super::edits::set_data(change, edit.id, &edit.data)?;
+        }
+    }
     let mut all = layers(change, page)?;
     let mut has_changed = false;
     for Layer { on, text, .. } in &mut all {

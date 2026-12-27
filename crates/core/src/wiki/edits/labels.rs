@@ -80,4 +80,8 @@ impl Step for Label {
         }
         true
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }

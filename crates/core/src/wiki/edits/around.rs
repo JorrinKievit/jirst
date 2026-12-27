@@ -7,9 +7,10 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use super::{
-    ADD_ENTRIES, CATEGORY, CHANGE_ENTRIES, COVER, DELETE_SPACE, EMOJI, FILE, LABEL, LIKE, NotNow,
-    PUBLISH, RENAME, RESTRICT, ROLE, SPACE, STAR, STAR_SPACE, STATUS, WIDTH, Why, WikiEdit,
-    WikiState, refuse, restrictions::shows_more, rows, space_people::opens_up, step,
+    ADD_ENTRIES, CATEGORY, CHANGE_ENTRIES, COMMENT, COMMENT_FILE, COVER, DELETE_SPACE,
+    EDIT_COMMENT, EMOJI, FILE, LABEL, LIKE, NotNow, PUBLISH, RENAME, RESTRICT, ROLE, SPACE, STAR,
+    STAR_SPACE, STATUS, WIDTH, Why, WikiEdit, WikiState, refuse, restrictions::shows_more, rows,
+    space_people::opens_up, step,
 };
 use crate::{
     store::StoreError,
@@ -183,7 +184,7 @@ fn put(
         return Ok(Err(NotNow::BeingDeleted));
     }
     if set.step == RESTRICT {
-        let words = meant_for_fewer(rows::edits_of(change, set.content)?, set);
+        let words = meant_for_fewer(rows::all_of(change, set.content)?, set);
         if let Err(why) = hold_words(change, words)? {
             return Ok(Err(why));
         }
@@ -289,13 +290,22 @@ fn meant_for_fewer(all: Vec<WikiEdit>, set: &Set) -> Vec<WikiEdit> {
 }
 
 /// Words may not go to more people than this person thought: a publish becomes the draft again, and
-/// a new title or file stops.
+/// a new title, file or comment stops.
 pub(super) fn hold_words(
     change: &Transaction,
     waiting: Vec<WikiEdit>,
 ) -> Result<Result<(), NotNow>, StoreError> {
-    let has_words =
-        |it: &WikiEdit| [PUBLISH, RENAME, FILE, ADD_ENTRIES, CHANGE_ENTRIES].contains(&&*it.step);
+    let steps = [
+        PUBLISH,
+        RENAME,
+        FILE,
+        COMMENT,
+        EDIT_COMMENT,
+        COMMENT_FILE,
+        ADD_ENTRIES,
+        CHANGE_ENTRIES,
+    ];
+    let has_words = |it: &WikiEdit| steps.contains(&&*it.step);
     for it in waiting.into_iter().rev().filter(has_words) {
         if !it.is_here() {
             return Ok(Err(NotNow::OnItsWay));

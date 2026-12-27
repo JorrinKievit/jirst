@@ -86,4 +86,8 @@ impl Step for Rename {
         new["from"] = old["from"].clone();
         new["from"] != new["to"]
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }

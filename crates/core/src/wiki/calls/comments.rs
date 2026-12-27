@@ -32,6 +32,27 @@ pub(crate) fn of_page(client: &Client, kind: Kind, page: u64) -> Result<Vec<Comm
     Ok(found)
 }
 
+/// The same from one of both lists.
+pub(crate) fn first_ones(
+    client: &Client,
+    kind: Kind,
+    page: u64,
+    list: &str,
+) -> Result<Vec<Comment>, ApiError> {
+    let kind = plural(kind).ok_or_else(|| ApiError::Unexpected("an unknown kind".into()))?;
+    texts(client, &format!("{V2}/{kind}/{page}/{list}"))
+}
+
+/// The answers to a comment, without those to them.
+pub(crate) fn children(client: &Client, list: &str, id: u64) -> Result<Vec<Comment>, ApiError> {
+    texts(client, &format!("{V2}/{list}/{id}/children"))
+}
+
+/// How a request has the text of a comment.
+pub(crate) fn body(doc: &Value) -> Value {
+    json!({"representation": "atlas_doc_format", "value": doc.to_string()})
+}
+
 /// Every answer to a comment, also to those answers. `is_inline` is of the first one.
 pub(crate) fn answers(
     client: &Client,
@@ -41,7 +62,7 @@ pub(crate) fn answers(
     let list = BOTH[usize::from(is_inline)];
     let (mut found, mut left) = (Vec::new(), vec![comment]);
     while let Some(id) = left.pop() {
-        let more = texts(client, &format!("{V2}/{list}/{id}/children"))?;
+        let more = children(client, list, id)?;
         left.extend(more.iter().map(|it| it.id));
         found.extend(more);
     }

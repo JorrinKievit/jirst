@@ -37,7 +37,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 **Decided while building:**
 - A new value takes the place of the last change about the same thing that waits, and of one that was stopped. That one keeps its place in the queue, so a publish that waited for a restriction waits for the new one. When the page has the value already, nothing is left.
-- **Taking back a restriction that Confluence never got** puts the publishes that waited behind it back into the draft, both with "Undo" and with "Cancel". Otherwise the secret text would go out to more people than it was meant for. Any change that lets someone see or edit more does the same with what still waits and was meant for fewer people, also when Confluence has the first restriction already. What a text was meant for is the last restriction before it. When the text itself is on its way, the change has to wait (`OnItsWay`). A new title or a file that waited behind it stops with `NotRestricted`, and "Try again" sends it.
+- **Taking back a restriction that Confluence never got** puts the publishes that waited behind it back into the draft, both with "Undo" and with "Cancel". Otherwise the secret text would go out to more people than it was meant for. Any change that lets someone see or edit more does the same with what still waits and was meant for fewer people, also when Confluence has the first restriction already. What a text was meant for is the last restriction before it. When the text itself is on its way, the change has to wait (`OnItsWay`). A new title, a file or a comment that waited behind it stops with `NotRestricted`, and "Try again" sends it.
 - **A page that isn't made yet** takes all of these too, by its temporary id. They wait for the edit that makes it, and show meanwhile. An `Undo` from before still finds the page by its real id. Taking back a restriction that waits makes such a page only a draft again.
 - When a page is open and stays open, a name that Confluence doesn't let you take off its list is left there, because the list means nothing then.
 - `restrict` adds this person to the list when a page is closed and neither list names them. `LocksYouOut` comes before sending when they are certainly off, and from Confluence when only a group could still have them in it. The answer to the question is `locks_out`, or `Store::restrict_anyway` for one that Confluence refused.
@@ -116,7 +116,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 **Decided while building:**
 - `Store::tree` has the moves, trash, archiving and restoring that wait. One that asks or was refused didn't happen, so it is where it was. A copy isn't in the tree until it is there.
-- A text can wait behind a move into a restricted page, or to another space. When that move is dropped, the text becomes the draft again and a new title or file stops, as with a restriction that is taken back. For a page below the one that moves this doesn't count, because each page has its own queue.
+- A text can wait behind a move into a restricted page, or to another space. When that move is dropped, the text becomes the draft again and a new title, file or comment stops, as with a restriction that is taken back. For a page below the one that moves this doesn't count, because each page has its own queue.
 - Several go to the trash or the archive from the bottom of the tree to the top. The other way round, a page would be open for a moment between the trashing of its restricted parent and its own.
 - **Who can see it** compares lists, not people. Whoever sees something is in the list of everything above it. Afterwards each old list has to have a new one that is as strict. A person next to a group counts as someone else, because Jirst doesn't look who is in a group. A list that can't be read is only as strict as itself. Confluence leaves out what this person can't see below something, so nobody hears of that.
 - "Keep it restricted" gives it the people who are in all lists that count now, and yourself. A copy is made below the first one, where nobody else sees it, gets its restrictions, and then goes to its place and gets its title. The restrictions of the pages below go along then.
@@ -218,26 +218,61 @@ Tests: `empty_draft_disappears`, `title_taken`, `parent_in_the_trash`, `offline_
 
 ### Task 5: Comments without a screen (C30)
 
-**Files:** Create `crates/core/src/wiki/comments.rs`, `crates/core/src/wiki/edits/comments.rs`.
+**Files:** Create `crates/core/src/wiki/comments.rs` with `comments/threads.rs`, and `crates/core/src/wiki/edits/comments.rs`.
 
-**Public:** on `Comment` of C03: `threads(page)`, `add`, `reply`, `edit`, `delete`, `resolve`, `reopen`; `place(doc, mark) -> Place::{Here(range), Lost}`.
+**Public:** on `Store`: `threads(page, me)`, `add_comment(page, doc, on)`, `reply`, `edit_comment`, `resolve(comment, bool)`, `may_delete_comment`, `delete_comment`, `put_below(edit)`. In `wiki::comments`: `letters(doc)`, `place(doc, mark) -> Place::{Here(range), Lost}`, `with_waiting(doc, threads)`. Ranges count `letters`.
 
 **Behaviour**
-- Footer and inline comments with their replies. An open thread, a resolved one and one that lost its place are different states.
-- A new inline comment sends the words, how often they are in the text and which one it is, counted as Confluence does over the published version. This block measures how it counts over blocks, tables and mentions. When the page changed meanwhile: count again. When the words are gone: a footer comment with the words as a quote, after asking.
-- The mark comes back with the page. Until then the comment shows at its words.
-- An inline comment on a draft waits for publishing, as in Confluence.
-- An edit sends version plus one, and 409 shows both texts. A lost answer is found by what is new: the ids of this account's comments on the page are stored before sending, and afterwards a new one with the same parent and text is it, however long that takes.
-- You can't delete your own comment when it has replies. An administrator of the space can delete any. `operations` decides, and Jirst says so before it asks.
-- Pictures in a comment go through "files, then text" of C58, **with C58** once it is there, on the files of the page.
+- Footer and inline comments with their replies in one list per thread. `Stand` is one of: a footer comment, open, resolved, lost its place, or not known because the text with the mark isn't here yet.
+- A new inline comment sends the words, how often they are in the text and which one it is, counted as Confluence does over the published version. How it counts is in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md), "Words of an inline comment". When the page changed meanwhile: count again. When the words are gone: a footer comment with the words as a quote, after asking.
+- The mark comes back with the page. Until then the comment shows at its words, through `with_waiting`.
+- An inline comment on words that are only in a draft waits until they are published.
+- An edit sends version plus one. When someone changed the same comment, the edit is in conflict and has both texts: `theirs` and `doc` in its data. "Try again" sends mine, and `edit_comment` a third one.
+- A lost answer is found by what is new: the ids of this account's comments in the same place are stored before sending, and afterwards a new one with the same parent and text is it, however long that takes.
+- You can't delete your own comment when it has replies. An administrator of the space can delete any. `operations` of the space decides, and Jirst says so before it asks.
+- Pictures in a comment go through "files, then text" of C58, on the files of the page.
+
+**Decided while building:**
+- Comments go beside the queue of their page. A publish in conflict doesn't hold up a comment, and a refused comment doesn't hold up a publish. A comment does wait for every earlier change of the page that can decide who reads it. `Step::holds_comments` says which ones can't, and a new kind of step holds comments until it says otherwise.
+- A comment also waits for its pictures, for the comment that it answers or changes, and for the first publish of its page.
+- Words are found back by up to 200 letters on both sides, of which 20 have to be the same. When another place looked like it, all of them have to be. In doubt it asks.
+- A comment that waits is changed in place. Resolving and reopening before it goes cancel each other out.
+- When someone answers a comment that is about to be deleted, it stays and says so. "Try again" then deletes it for an administrator.
+- A half-written answer to a comment that waits follows to its real id, when its `place` has the id of that comment between spaces, such as `answer 123`. Saving under the temporary id works too.
+- A new comment remembers that a request for it can have arrived, also after it was refused for another reason, such as a page in the trash. Until that is settled, another text is an edit behind it, and deleting it finds it first. "Cancel" (`drop_edit`) only takes it away here. So a screen offers `delete_comment` for a new comment too.
+- When it surely isn't there, what the person did with it since then goes into the comment itself, and one that they deleted never goes out.
+- Deleting waits for a change that is on its way and for an earlier reply of this person, and not for one that someone has to look at. A new comment that is refused after this person deleted it goes away with the deletion.
+- A second change of a text takes the place of a first one that was refused or in conflict, and starts from what that one started from.
+- A deletion or resolving doesn't wait for a restriction, because nobody reads more after those.
+- A comment, a changed one or its picture that waited behind a restriction stops with `NotRestricted` when that is taken back or loosened, or when a move that hides the page is dropped, like a title or a file. "Try again" on the comment sends its pictures too.
+- What waits about the comments of a page goes away when the page is deleted for good.
+- A deleted inline comment leaves its mark in the text, so only colour the marks of threads that are open.
+
+**Tried on the test site:** everything about counting, resolving, editing and deleting. One account can't show what someone without administration gets, so those rights are tested against the fake Confluence.
 
 | Test | Asserts |
 |---|---|
 | `third_of_five` | the same words five times: the third gets the comment |
 | `words_changed` | asks again, never on another place |
-| `lost_answer` | one comment |
+| `alike_places` | rows of a table that say the same, and one of them goes: asks |
+| `page_changes_just_then` | someone publishes between looking and sending: counted again |
+| `lost_answer` | one comment, also next to older ones with the same text |
+| `two_lost_answers` | two of the same text: each finds its own |
 | `resolved_by_someone` | shows without a new version of the page |
-| `lost_place` | listed under "On text that is gone" with its words |
+| `lost_place` | the thread is lost, with its words |
+| `after_a_restriction` | nothing goes before the page is closed, and nothing after "Undo" or "Cancel" of that until "Try again" |
+| `picture_after_a_restriction` | its picture stops and goes along with it |
+| `after_a_refused_star` | a comment doesn't wait for what can't decide who reads it |
+| `beside_the_page` | a refused publish and a refused comment don't hold up each other |
+| `deletes_one_with_replies` | refused, allowed for an administrator, and someone answers just before |
+| `changed_while_it_goes` | the text that someone types while the old one goes out isn't lost |
+| `lost_answer_and_the_trash` | trying again, changing and deleting: one comment or none |
+| `deletes_after_a_stopped_change` | the deletion goes, whatever became of what was before it |
+| `deleted_on_its_way_and_not_there` | a comment that was deleted is never posted |
+| `changed_on_its_way_and_refused` | the last text counts, in one request |
+| `deletes_after_an_own_reply` | the reply stays, whatever happened to its answer |
+| `damaged_page` | a damaged page holds up only its own comments |
+| `picture_first` | the file goes before the comment, and a refused one becomes its name |
 
 ### Task 6: Comments on screen (C31)
 

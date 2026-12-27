@@ -90,6 +90,10 @@ impl Step for Tick {
     fn lay_text(&self, about: &str, to: &Value, on: &mut Text) {
         tick(&mut on.doc, about, *to == true);
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }
 
 pub(in crate::wiki) fn is_task(node: &Value) -> bool {

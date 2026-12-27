@@ -27,12 +27,8 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::{Serialize, de::DeserializeOwned};
 
-pub use self::{
-    content::{Lock, Node, Tree},
-    drafts::{Unpublished, Unsent},
-    new::NewFile,
-};
 pub(crate) use self::{
+    comments::{comment, replies},
     content::{put_content, put_text, read_content, read_doc, read_text},
     drafts::{layers, put_layers},
     edits::{progress, set_progress},
@@ -44,6 +40,11 @@ pub(crate) use self::{
     progress::Known,
     spaces::read_space,
     tree_edits::{Places, WasAt, drop_new, forget_was_at, put_new, sorted},
+};
+pub use self::{
+    content::{Lock, Node, Tree},
+    drafts::{Unpublished, Unsent},
+    new::NewFile,
 };
 use super::words;
 use crate::store::{DbKey, StoreError, begin, wait_for_others};

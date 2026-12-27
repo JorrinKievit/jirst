@@ -1069,6 +1069,10 @@ fn gone_for_good() {
     let edit = s.store().edits().unwrap()[0].id;
     s.store().drop_edit(edit).unwrap().unwrap();
 
+    // It would wait for its page for ever.
+    s.it.look_open(draft);
+    let comment = s.store().add_comment(draft, &doc(&["Hello"]), None, now);
+    comment.unwrap().unwrap();
     s.store()
         .delete_draft(draft, now)
         .unwrap()
@@ -1720,8 +1724,12 @@ fn text_behind_a_move_that_is_dropped() {
             .unwrap()
             .unwrap()[0];
         p.put(&["for a few"]);
+        let comment = p.store().add_comment(id, &doc(&["too"]), None, now);
+        comment.unwrap().unwrap();
         p.store().drop_edit(edit).unwrap().unwrap();
         p.finish();
+        let stopped = is_secret.then_some(WikiState::Refused(Why::NotRestricted));
+        assert_eq!(p.states(), Vec::from_iter(stopped), "the comment");
         match is_secret {
             true => {
                 assert_eq!(p.site(), ["a"]);

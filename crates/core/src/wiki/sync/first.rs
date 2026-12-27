@@ -127,7 +127,7 @@ impl WikiSyncer {
         self.fetch_comments_of(id, kind)
     }
 
-    fn fetch_comments_of(&mut self, page: u64, kind: Kind) -> Result<(), Halt> {
+    pub(in crate::wiki) fn fetch_comments_of(&mut self, page: u64, kind: Kind) -> Result<(), Halt> {
         if !matches!(kind, Kind::Page | Kind::Blog) {
             return Ok(());
         }

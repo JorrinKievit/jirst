@@ -662,7 +662,7 @@ impl Store {
             change.commit()?;
             return Ok(Ok(made));
         }
-        for edit in &edits {
+        for edit in &rows::all_of(&change, id)? {
             if edit.step == MAKE {
                 drop(&change, edit)?.ok();
             }
@@ -678,7 +678,7 @@ impl Store {
     fn throw_away(&mut self, id: u64) -> Result<(), StoreError> {
         let change = self.change()?;
         put_layers(&change, id, &[])?;
-        for edit in rows::edits_of(&change, id)? {
+        for edit in rows::all_of(&change, id)? {
             rows::remove(&change, edit.id)?;
         }
         Ok(change.commit()?)

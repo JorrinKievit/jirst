@@ -234,10 +234,10 @@ impl State {
                 let mark = format!("00000000-0000-4000-8000-{id:012}");
                 // In the same version.
                 let last = self.content_mut(page).versions.last_mut().unwrap();
-                annotate(&mut last.doc, &places[index], words.len(), &mark);
+                annotate(&mut last.doc, places[index], words.chars().count(), &mark);
                 Some(About {
                     mark,
-                    words: words.into(),
+                    words: words.trim().into(),
                     status: "open",
                     changed: None,
                 })
@@ -294,9 +294,6 @@ fn unknown_node(ask: &Ask) -> Answer {
     ask.refusal(400, "Could not create content with type comment")
 }
 
-/// Where words start: which block of text, counting in order, and how far in it.
-type Place = (usize, usize);
-
 fn lines(doc: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     walk(&mut doc.clone(), &mut |line| {
@@ -311,54 +308,68 @@ pub(super) fn plain(doc: &Value) -> String {
     lines(doc).join(" ")
 }
 
-/// Every place in a text that has these words. They can go on in the next piece of a line.
-fn places(doc: &Value, words: &str) -> Vec<Place> {
-    let lines = lines(doc);
-    if words.is_empty() {
-        return Vec::new();
-    }
-    let all = lines.iter().enumerate();
-    all.flat_map(|(at, line)| line.match_indices(words).map(move |(from, _)| (at, from)))
-        .collect()
+/// Every place in a text that has these words, counted in letters. All text is one piece without
+/// anything in between, and text in a code block isn't there. See the recording `counting`.
+fn places(doc: &Value, words: &str) -> Vec<usize> {
+    let mut all = Vec::new();
+    texts(&mut doc.clone(), &mut |pieces, at| {
+        let text = pieces[at]["text"].as_str().unwrap().replace('\u{a0}', " ");
+        all.extend(text.chars());
+        at + 1
+    });
+    let words: Vec<char> = words.chars().collect();
+    let starts = 0..(all.len() + 1).saturating_sub(words.len());
+    let starts = starts.filter(|at| !words.is_empty() && all[*at..].starts_with(&words));
+    starts.collect()
 }
 
 /// Puts the mark of a comment on words.
-fn annotate(doc: &mut Value, place: &Place, length: usize, mark: &str) {
+fn annotate(doc: &mut Value, start: usize, length: usize, mark: &str) {
     let mark = json!({"type": "annotation",
         "attrs": {"annotationType": "inlineComment", "id": mark}});
-    let mut line = 0;
-    walk(doc, &mut |pieces| {
-        line += 1;
-        if line != place.0 + 1 {
-            return;
-        }
-        let mut at = 0;
-        for piece in std::mem::take(pieces) {
-            let Some(text) = piece["text"].as_str().map(String::from) else {
-                pieces.push(piece);
-                continue;
-            };
-            // Before the words, the words, and after them.
-            let end = at + text.len();
-            let cuts = [at, place.1, place.1 + length, end].map(|it| it.clamp(at, end) - at);
-            for (n, cut) in cuts
-                .windows(2)
-                .enumerate()
-                .filter(|(_, cut)| cut[0] < cut[1])
-            {
-                let mut part = piece.clone();
-                part["text"] = json!(text[cut[0]..cut[1]]);
-                if n == 1 {
-                    match part["marks"].as_array_mut() {
-                        Some(marks) => marks.insert(0, mark.clone()),
-                        None => part["marks"] = json!([mark]),
-                    }
+    let mut before = 0;
+    texts(doc, &mut |pieces, n| {
+        let piece = pieces.remove(n);
+        let text: Vec<char> = piece["text"].as_str().unwrap().chars().collect();
+        // Before the words, the words, and after them.
+        let cut = |to: usize| to.clamp(before, before + text.len()) - before;
+        let cuts = [0, cut(start), cut(start + length), text.len()];
+        before += text.len();
+        let mut next = n;
+        for (part, cut) in cuts.windows(2).enumerate().filter(|(_, it)| it[0] < it[1]) {
+            let mut new = piece.clone();
+            new["text"] = json!(text[cut[0]..cut[1]].iter().collect::<String>());
+            if part == 1 {
+                match new["marks"].as_array_mut() {
+                    Some(marks) => marks.insert(0, mark.clone()),
+                    None => new["marks"] = json!([mark]),
                 }
-                pieces.push(part);
             }
-            at = end;
+            pieces.insert(next, new);
+            next += 1;
         }
+        next
     });
+}
+
+/// Every piece of text outside code blocks, in order. `f` gets the list that it is in and its place,
+/// and gives the place behind it.
+fn texts(one: &mut Value, f: &mut dyn FnMut(&mut Vec<Value>, usize) -> usize) {
+    if one["type"] == "codeBlock" {
+        return;
+    }
+    let Some(all) = one.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut at = 0;
+    while at < all.len() {
+        if all[at]["type"] == "text" {
+            at = f(all, at);
+        } else {
+            texts(&mut all[at], f);
+            at += 1;
+        }
+    }
 }
 
 /// Every list of pieces of text in a document, in order.

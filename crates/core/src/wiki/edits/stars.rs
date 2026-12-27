@@ -64,6 +64,10 @@ impl Step for Star {
         let extras = on.extras.as_mut();
         extras.map(|it| it.starred = *to == true).is_some()
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }
 
 pub(super) struct Like;
@@ -94,6 +98,10 @@ impl Step for Like {
             _ => {}
         }
         was.is_some()
+    }
+
+    fn holds_comments(&self) -> bool {
+        false
     }
 }
 

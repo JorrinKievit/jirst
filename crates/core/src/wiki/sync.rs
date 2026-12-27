@@ -921,7 +921,7 @@ impl WikiSyncer {
 
     /// Stores comments. The text of a page with a new one on words comes again, because its mark is
     /// in there.
-    fn put_comments(&mut self, all: &[Comment]) -> Result<(), Halt> {
+    pub(super) fn put_comments(&mut self, all: &[Comment]) -> Result<(), Halt> {
         self.meet(all.iter().filter_map(|it| it.by.as_ref()));
         let pages = self.store.put_comments(all)?;
         if pages.is_empty() {

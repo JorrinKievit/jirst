@@ -240,6 +240,10 @@ impl Step for Copy {
         to.wake(Part::Changes);
         Ok(Next::Done)
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }
 
 /// Confluence puts a number behind a title that is there already.

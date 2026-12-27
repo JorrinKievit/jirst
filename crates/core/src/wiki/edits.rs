@@ -5,6 +5,7 @@ mod archive;
 mod around;
 mod audience;
 mod classification;
+pub(super) mod comments;
 mod copy;
 mod create;
 mod files;
@@ -38,6 +39,7 @@ use rusqlite::Transaction;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use self::comments::{COMMENT, COMMENT_FILE, DELETE_COMMENT, EDIT_COMMENT, RESOLVE};
 pub use self::{
     around::Undo,
     audience::{Agreed, Audience, Only, Sight, TreeChange, Weighing},
@@ -103,6 +105,11 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (ROLE, &space_people::Role),
     (THEME, &space_look::Look),
     (NEW_LEVEL, &space_look::NewLevel),
+    (COMMENT, &comments::NewComment),
+    (EDIT_COMMENT, &comments::EditComment),
+    (RESOLVE, &comments::Resolve),
+    (DELETE_COMMENT, &comments::DeleteComment),
+    (COMMENT_FILE, &files::File),
     #[cfg(test)]
     ("untold", &tests::Untold),
 ];
@@ -205,6 +212,12 @@ pub(crate) trait Step: Sync {
 
     /// The same on a text.
     fn lay_text(&self, _about: &str, _to: &Value, _on: &mut Text) {}
+
+    /// Whether a later comment on the page has to wait for it. Only `false` for what can never
+    /// decide who reads that comment.
+    fn holds_comments(&self) -> bool {
+        true
+    }
 }
 
 /// What to do with an edit now.
@@ -349,6 +362,12 @@ pub enum Why {
     DatabaseGone,
     /// Atlassian doesn't let apps change entries on this site.
     NotOnThisSite,
+    /// The words that a new comment is about. See [`Store::put_below`].
+    WordsGone,
+    /// The comment that this is about.
+    CommentGone,
+    /// Someone answered the comment that this person deletes.
+    HasReplies,
     /// In Confluence's words. Show them, but keep them out of logs.
     Said(String),
 }
@@ -397,6 +416,9 @@ impl fmt::Display for Why {
                 "This database is gone or in the trash, or you can't see it any more"
             }
             Why::NotOnThisSite => "On this site, entries can only be changed in the browser",
+            Why::WordsGone => "The words that this comment is about aren't on the page any more",
+            Why::CommentGone => "This comment is gone, or you can't see it any more",
+            Why::HasReplies => "Someone answered this comment, so it wasn't deleted",
             Why::Said(words) if words.is_empty() => "Confluence refused this",
             Why::Said(words) => words,
         })
@@ -512,6 +534,21 @@ pub enum NotNow {
     OwnRole,
     #[error("Do this in the browser, because it can show the space to people outside your site")]
     OnlyInBrowser,
+    #[error("Write something first")]
+    NoText,
+    /// Nothing is selected, or only text in a code block.
+    #[error("Select some text first. Confluence has no comments on code")]
+    NoWords,
+    #[error("Confluence doesn't allow you to comment here")]
+    NoComments,
+    #[error("This comment is gone, or you can't see it any more")]
+    CommentGone,
+    #[error("Someone else wrote this comment")]
+    NotYours,
+    #[error("This comment has replies, so only an administrator of the space can delete it")]
+    HasReplies,
+    #[error("Jirst doesn't know yet what you may do in this space. Try again in a moment")]
+    NotKnown,
 }
 
 impl Store {
@@ -637,6 +674,9 @@ impl Store {
             if edit.step == CHANGE_ENTRIES && take_theirs(&mut edit.data) {
                 rows::set_data(&change, id, &edit.data)?;
             }
+            if edit.state == WikiState::Refused(Why::NotRestricted) {
+                comments::retry_pictures(&change, &edit)?;
+            }
             if let Some(theirs) = edit.data.as_object_mut().and_then(|it| it.remove("theirs")) {
                 edit.data["from"] = theirs;
                 rows::set_data(&change, id, &edit.data)?;
@@ -702,6 +742,9 @@ fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, Sto
     if !edit.is_here() {
         return Ok(Err(NotNow::OnItsWay));
     }
+    if rows::is_beside(&edit.step) {
+        return comments::take_back(change, edit);
+    }
     let all = rows::edits_of(change, edit.content)?;
     let create = all.iter().find(|it| it.step == CREATE);
     let is_text = [CREATE, PUBLISH].contains(&&*edit.step);
@@ -732,7 +775,7 @@ fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, Sto
     }
     // Words behind it were meant for those who would see it then.
     if around::loosens(edit, &edit.data["from"]) || move_content::hides(change, edit)? {
-        let mut behind = rows::edits_of(change, edit.content)?;
+        let mut behind = rows::all_of(change, edit.content)?;
         behind.retain(|it| it.id > edit.id);
         if let Err(why) = around::hold_words(change, behind)? {
             return Ok(Err(why));

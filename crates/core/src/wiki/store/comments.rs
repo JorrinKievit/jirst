@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{
     Store, content::is_here, from_json, from_time, layout::Feature, new::real_id, time, to_json,
@@ -166,6 +166,22 @@ impl Store {
         self.db.execute(sql, [to_json(&ids)?])?;
         Ok(())
     }
+}
+
+pub(crate) fn comment(db: &Connection, id: u64) -> Result<Option<Comment>, StoreError> {
+    let mut query = db.prepare_cached("SELECT * FROM comment WHERE id = ?1")?;
+    let mut rows = query.query([id as i64])?;
+    rows.next()?.map(read).transpose()
+}
+
+/// The ids of the answers to a comment. The page is what the index has.
+pub(crate) fn replies(db: &Connection, page: u64, id: u64) -> Result<Vec<u64>, StoreError> {
+    let sql = "SELECT id FROM comment WHERE page = ?1 AND parent = ?2 ORDER BY id";
+    let mut query = db.prepare_cached(sql)?;
+    let all = query.query_map([page as i64, id as i64], |row| {
+        Ok(row.get::<_, i64>(0)? as u64)
+    })?;
+    Ok(all.collect::<rusqlite::Result<_>>()?)
 }
 
 fn read(row: &Row) -> Result<Comment, StoreError> {

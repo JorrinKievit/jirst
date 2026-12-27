@@ -198,8 +198,8 @@ macro_rules! recorded {
 
 // 409, 200 without a new version, 400 for a title: `versions`. An unknown node, what gets dropped,
 // tables: `saving`. A label and a move leave the order alone, a dead login: `lists`. Resolving
-// leaves the place, and the marks of new comments: `comments`. Macros worked out: `convert`.
-recorded!(versions creating saving edges parents trash drafts blogs comments files tree moving copies around changes lists sync convert databases spaces);
+// leaves the place, and the marks of new comments: `comments`. Which words those are: `counting`. Macros worked out: `convert`.
+recorded!(versions creating saving edges parents trash drafts blogs comments counting files tree moving copies around changes lists sync convert databases spaces);
 
 /// Someone's own site with a page. Gives both ids.
 fn site() -> (FakeWiki, u64, u64) {

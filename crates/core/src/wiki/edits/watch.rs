@@ -133,4 +133,8 @@ impl Step for Watch {
     fn after(&self, _: &mut WikiSyncer, _: &WikiEdit) -> Result<Next, Halt> {
         Ok(Next::Done)
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }

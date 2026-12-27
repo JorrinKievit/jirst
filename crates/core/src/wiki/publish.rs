@@ -168,6 +168,10 @@ impl Step for Publish {
             done => done,
         }
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }
 
 impl WikiSyncer {

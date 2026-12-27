@@ -125,6 +125,10 @@ impl Step for TitleExtra {
         }
         true
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }
 
 /// Gives a property this value. One that isn't there is only made when it `is_needed`.

@@ -11,6 +11,7 @@ use super::{
     Store, from_json, from_time, layout::Feature, new::real_id, pack, time, to_json, unpack,
 };
 use crate::{
+    edits::is_new,
     store::StoreError,
     wiki::{Layer, LayerKind, Text},
 };
@@ -105,9 +106,10 @@ impl Store {
     }
 
     /// A comment that someone is still writing. `place` tells which one on the page, such as a new
-    /// one or the answer to another.
+    /// one or the answer to another. The id of a comment stands between spaces in it.
     pub fn half_comment(&self, page: u64, place: &str) -> Result<Option<Value>, StoreError> {
         let page = real_id(&self.db, page)?;
+        let place = real_place(&self.db, place)?;
         let sql = "SELECT doc FROM half_comment WHERE page = ?1 AND place = ?2";
         let mut query = self.db.prepare_cached(sql)?;
         let doc = query.query_row(params![page as i64, place], |row| row.get::<_, String>(0));
@@ -122,6 +124,7 @@ impl Store {
         doc: Option<&Value>,
     ) -> Result<(), StoreError> {
         let page = real_id(&self.db, page)?;
+        let place = real_place(&self.db, place)?;
         match doc {
             Some(doc) => {
                 let sql =
@@ -168,6 +171,15 @@ impl Store {
         })?;
         Ok(all.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// With the real id of a comment that was only here when the screen opened.
+fn real_place(db: &Connection, place: &str) -> Result<String, StoreError> {
+    let words = place.split(' ').map(|it| match it.parse() {
+        Ok(id) if is_new(id) => Ok(real_id(db, id)?.to_string()),
+        _ => Ok(it.to_string()),
+    });
+    Ok(words.collect::<Result<Vec<_>, StoreError>>()?.join(" "))
 }
 
 pub(crate) fn layers(db: &Connection, content: u64) -> Result<Vec<Layer>, StoreError> {

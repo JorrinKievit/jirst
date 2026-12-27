@@ -50,4 +50,8 @@ impl Step for Status {
         let status = serde_json::from_value(to.clone()).unwrap_or_default();
         on.extras.as_mut().map(|it| it.status = status).is_some()
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }

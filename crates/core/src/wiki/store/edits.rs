@@ -11,7 +11,10 @@ use super::{
 use crate::{
     edits::is_new,
     store::StoreError,
-    wiki::edits::{CREATE, MAKE, MAKE_SPACE, Remark, Why, WikiEdit, WikiState},
+    wiki::edits::{
+        CREATE, MAKE, MAKE_SPACE, Remark, Why, WikiEdit, WikiState,
+        comments::{Turn, turn},
+    },
 };
 
 /// `edit` itself is in `drafts.rs`.
@@ -32,6 +35,20 @@ pub(super) const FEATURE: Feature = Feature {
     forget_spaces: &[],
     mine: &[],
 };
+
+/// The steps that go beside the others of their page.
+macro_rules! beside {
+    () => {
+        "('comment', 'edit comment', 'resolve', 'delete comment', 'comment file')"
+    };
+}
+const BESIDE: [&str; 5] = [
+    "comment",
+    "edit comment",
+    "resolve",
+    "delete comment",
+    "comment file",
+];
 
 /// How long an edit waits after Confluence gave an error on it, each time longer.
 const RETRY_AFTER: [i64; 5] = [5, 10, 20, 60, 5 * 60];
@@ -60,7 +77,8 @@ impl Store {
     /// and after the page above it is published. Until it is there, nothing else about it can go.
     /// One that is halfway goes first: what it already did can be in the wrong place. Deleting a
     /// space only waits for what is on its way.
-    /// Labels aren't content, so what is about those has 0, and each label its own order.
+    /// Labels aren't content, so what is about those has 0, and each label its own order. Comments
+    /// go beside all that, see [`turn`](crate::wiki::edits::comments::turn).
     ///
     /// A cell or entry of a database that someone has to look at doesn't hold up the others. But a
     /// new entry waits while nobody knows whether the one before it arrived: two with the same words
@@ -70,8 +88,14 @@ impl Store {
         now: DateTime<Utc>,
         tried: &[i64],
     ) -> Result<(Option<WikiEdit>, Option<DateTime<Utc>>), StoreError> {
-        let sql = "SELECT * FROM edit AS it WHERE state IN ('waiting', 'sending')
-                   AND NOT EXISTS (SELECT 1 FROM edit WHERE content = it.content
+        let sql = concat!(
+            "SELECT * FROM edit AS it WHERE state IN ('waiting', 'sending')
+                   AND (step IN ",
+            beside!(),
+            " OR NOT EXISTS (SELECT 1 FROM edit
+                       WHERE content = it.content AND step NOT IN ",
+            beside!(),
+            "
                        AND iif(it.step IN ('create', 'make'), 0,
                            step IN ('create', 'make') OR id < it.id)
                        AND (it.content <> 0 OR about = it.about)
@@ -79,12 +103,13 @@ impl Store {
                        AND NOT (step IN ('add entries', 'change entries')
                            AND it.step IN ('add entries', 'change entries')
                            AND (state IN ('refused', 'conflict') OR state = 'unsure'
-                               AND NOT (step = 'add entries' AND it.step = 'add entries'))))
+                               AND NOT (step = 'add entries' AND it.step = 'add entries')))))
                    AND NOT (step IN ('create', 'make') AND EXISTS (SELECT 1 FROM content AS new
                        JOIN content AS above ON above.id = new.parent AND above.status = 'draft'
                        JOIN edit AS first ON first.content = above.id AND first.step IN ('publish', 'make')
                        WHERE new.id = it.content))
-                   ORDER BY state <> 'sending', id";
+                   ORDER BY state <> 'sending', id"
+        );
         let mut query = self.db.prepare_cached(sql)?;
         let mut rows = query.query([])?;
         let mut soonest: Option<DateTime<Utc>> = None;
@@ -97,7 +122,18 @@ impl Store {
             {
                 continue;
             }
-            let later = edit.next_try;
+            let mut later = edit.next_try;
+            if is_beside(&edit.step) {
+                match turn(&self.db, &edit) {
+                    Ok(Turn::Now) => {}
+                    Ok(Turn::Waits) => continue,
+                    // What is damaged is about this page, and the others go on.
+                    Ok(Turn::LookAgain) | Err(StoreError::Damaged) => {
+                        later = Some(now + TimeDelta::minutes(1))
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             match later.filter(|at| *at > now && *at < now + LONGEST_WAIT) {
                 Some(at) => soonest = Some(soonest.map_or(at, |it| it.min(at))),
                 None if tried.contains(&edit.id) => {}
@@ -287,10 +323,74 @@ pub(crate) fn edits_of_steps(db: &Connection, steps: &[&str]) -> Result<Vec<Wiki
     Ok(all)
 }
 
-/// In the order in which they go: a page has to be there before anything else about it.
+pub(crate) fn is_beside(step: &str) -> bool {
+    BESIDE.contains(&step)
+}
+
+/// The changes of the comments of a page, and the files for them, in the order in which they were
+/// made.
+pub(crate) fn beside(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, StoreError> {
+    let content = real_id(db, content)?;
+    let sql = concat!(
+        "SELECT * FROM edit WHERE content = ?1 AND step IN ",
+        beside!(),
+        " ORDER BY id"
+    );
+    let mut query = db.prepare_cached(sql)?;
+    let mut rows = query.query([content as i64])?;
+    let mut all = Vec::new();
+    while let Some(row) = rows.next()? {
+        all.push(read(row)?);
+    }
+    Ok(all)
+}
+
+/// Both, in the order in which they were made.
+pub(crate) fn all_of(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, StoreError> {
+    let mut all = edits_of(db, content)?;
+    all.extend(beside(db, content)?);
+    all.sort_by_key(|it| (![CREATE, MAKE].contains(&&*it.step), it.id));
+    Ok(all)
+}
+
+/// The comment that an edit is about, by its real id when it has one. 0 for a file.
+pub(crate) fn about_comment(db: &Connection, edit: &WikiEdit) -> Result<u64, StoreError> {
+    real_id(db, edit.about.parse().unwrap_or(0))
+}
+
+/// Whether Confluence made this for an edit that was here.
+pub(crate) fn is_made(db: &Connection, id: u64) -> Result<bool, StoreError> {
+    let mut query = db.prepare_cached("SELECT 1 FROM made WHERE id = ?1")?;
+    Ok(query.exists([id as i64])?)
+}
+
+/// The real id of a comment, for its temporary one. A half-written answer has that in its place.
+pub(crate) fn comment_is_made(change: &Transaction, was: &str, id: u64) -> Result<(), StoreError> {
+    let was_id: i64 = was.parse().map_err(|_| StoreError::Damaged)?;
+    let sql = "INSERT OR REPLACE INTO made (was, id) VALUES (?1, ?2)";
+    change.execute(sql, params![was_id, id as i64])?;
+    let sql = "UPDATE OR REPLACE half_comment SET place = replace(place, ?1, ?2)
+               WHERE instr(place, ?1) > 0";
+    change.execute(sql, [was, &id.to_string()])?;
+    Ok(())
+}
+
+pub(crate) fn set_step(db: &Connection, id: i64, step: &str) -> Result<(), StoreError> {
+    let sql = "UPDATE edit SET step = ?2 WHERE id = ?1";
+    db.prepare_cached(sql)?.execute(params![id, step])?;
+    Ok(())
+}
+
+/// In the order in which they go: a page has to be there before anything else about it. Without
+/// those that go [`beside`] them.
 pub(crate) fn edits_of(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, StoreError> {
     let content = real_id(db, content)?;
-    let sql = "SELECT * FROM edit WHERE content = ?1 ORDER BY step NOT IN ('create', 'make'), id";
+    let sql = concat!(
+        "SELECT * FROM edit WHERE content = ?1 AND step NOT IN ",
+        beside!(),
+        "
+               ORDER BY step NOT IN ('create', 'make'), id"
+    );
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query([content as i64])?;
     let mut all = Vec::new();

@@ -10,7 +10,7 @@ use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Arrived, FILE, Next, Place, Step, Why, WikiEdit};
+use super::{Arrived, COMMENT_FILE, FILE, Next, Place, Step, Why, WikiEdit, comments::marks_of};
 use crate::{
     api::{ApiError, Failed},
     edits::{FileFrom, Outgoing, Real, change_pictures, mark_of, name_in_jira, name_of, new_mark},
@@ -172,6 +172,10 @@ impl Step for File {
     fn after(&self, _: &mut WikiSyncer, _: &WikiEdit) -> Result<Next, Halt> {
         Ok(Next::Done)
     }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
 }
 
 impl WikiSyncer {
@@ -218,8 +222,8 @@ fn free_name(name: &str, there: &[&str]) -> String {
     all.find(|it| is_free(it)).unwrap_or_else(|| name.into())
 }
 
-/// Has the files of the pictures in a text go before its publish, which comes behind them. Those
-/// whose picture is in no text that waits don't go any more.
+/// Has the files of the pictures in a text go before its publish, which comes behind them, and those
+/// in a comment before that. Those whose picture is in no text that waits don't go any more.
 pub(in crate::wiki) fn send_pictures(
     change: &Transaction,
     content: u64,
@@ -231,19 +235,24 @@ pub(in crate::wiki) fn send_pictures(
     let mut wanted = Vec::new();
     for layer in layers(change, id)? {
         if layer.kind == LayerKind::Publish {
-            change_pictures(&mut layer.text.doc.clone(), &mut |attrs| {
-                let mark = mark_of(attrs)?.to_string();
-                if !wanted.contains(&mark) {
-                    wanted.push(mark);
-                }
-                None
-            });
+            wanted.extend(marks_of(&layer.text.doc));
         }
     }
+    let of_page: HashSet<String> = wanted.iter().cloned().collect();
+    let beside = rows::beside(change, id)?;
+    for edit in &beside {
+        wanted.extend(marks_of(&edit.data["doc"]));
+    }
+    let mut seen = HashSet::new();
+    wanted.retain(|it| seen.insert(it.clone()));
     let mut going = HashSet::new();
-    for edit in rows::edits_of(change, id)? {
-        if edit.step != FILE {
+    for edit in rows::edits_of(change, id)?.into_iter().chain(beside) {
+        if ![FILE, COMMENT_FILE].contains(&&*edit.step) {
             continue;
+        }
+        if edit.step == COMMENT_FILE && of_page.contains(&edit.about) {
+            // Now a publish waits for it too.
+            rows::set_step(change, edit.id, FILE)?;
         }
         let is_wanted = edit.data["picture"] != true || wanted.contains(&edit.about);
         if !is_wanted && edit.is_here() {
@@ -256,6 +265,10 @@ pub(in crate::wiki) fn send_pictures(
         let Some(file) = new_file(change, &mark)? else {
             put_name(change, id, &mark, None)?;
             continue;
+        };
+        let step = match of_page.contains(&mark) {
+            true => FILE,
+            false => COMMENT_FILE,
         };
         let mut own = mark.clone();
         if file.page.is_some_and(|it| it != id) {
@@ -271,7 +284,7 @@ pub(in crate::wiki) fn send_pictures(
         }
         goes_to(change, &own, id)?;
         let data = json!({"name": file.name, "picture": true});
-        rows::insert(change, id, (FILE, &own), &data, now)?;
+        rows::insert(change, id, (step, &own), &data, now)?;
     }
     Ok(())
 }

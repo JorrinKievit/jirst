@@ -1,6 +1,7 @@
 //! Everything of Confluence that has no screen. Its local copy is a file of its own, see ADR 0005.
 
 pub mod calls;
+pub mod comments;
 pub mod compare;
 pub mod cql;
 pub mod databases;
