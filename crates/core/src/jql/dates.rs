@@ -4,7 +4,7 @@
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveDateTime, TimeDelta, Utc, Weekday};
 use chrono_tz::Tz;
 
-pub(super) struct Clock {
+pub(crate) struct Clock {
     pub now: DateTime<Utc>,
     pub zone: Tz,
     pub week_start: Option<Weekday>,
@@ -12,7 +12,7 @@ pub(super) struct Clock {
 
 /// A moment in a query, and whether it was written with a time.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Moment {
+pub(crate) struct Moment {
     pub at: DateTime<Utc>,
     pub timed: bool,
 }
@@ -148,7 +148,7 @@ impl Clock {
         self.utc(moved)
     }
 
-    fn utc(&self, local: NaiveDateTime) -> Option<DateTime<Utc>> {
+    pub fn utc(&self, local: NaiveDateTime) -> Option<DateTime<Utc>> {
         let at = local.and_local_timezone(self.zone).single()?;
         Some(at.to_utc())
     }
@@ -160,7 +160,7 @@ fn sane(at: DateTime<Utc>) -> bool {
 }
 
 /// Such as `-1`, `+20h` or `1M`. Here `M` is months and `m` is minutes.
-fn increment(text: &str, own_unit: char) -> Option<(i32, char)> {
+pub(crate) fn increment(text: &str, own_unit: char) -> Option<(i32, char)> {
     let (count, unit) = match text.chars().last()? {
         unit @ ('y' | 'M' | 'w' | 'd' | 'h' | 'm') => (&text[..text.len() - 1], unit),
         _ => (text, own_unit),

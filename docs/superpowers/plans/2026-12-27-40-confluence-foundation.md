@@ -244,27 +244,43 @@ These rules were tried in a small model with 80,000 random orders for pages and 
 
 ### Task 7: CQL (C08)
 
-**Files:** Create `crates/core/src/wiki/cql.rs`, `crates/core/src/wiki/cql/{parse,answer,fields}.rs`, `crates/core/examples/compare_cql.rs`.
+**Files:** Create `crates/core/src/wiki/cql.rs`, `crates/core/src/wiki/cql/{parse,answer,fields,words,suggest}.rs`, `crates/core/src/wiki/cql/answers.json`, `crates/core/examples/compare_cql.rs`.
 
-**Public:** `parse(text) -> Result<Cql, CqlError { at, message }>`; `answer(&Cql, &dyn Pages, &Now) -> Answer::{Known(Vec<Hit>), Ask}`; `trait Pages` with what a query needs, so this block doesn't wait for the store; `words(text) -> Words`, the syntax of the search box; `suggest(text, at)`.
+**Public:** `parse(text) -> Result<Cql, CqlError { at, message }>`; `answer(&Cql, &dyn Pages, &Now) -> Answer::{Known(Vec<Hit>), Ask(Vec<Hit>)}`, where `Ask` has the hits that are certain; `trait Pages` with `pages`, `spaces`, `has(kind)`, `text(hit)` and `starting(letters)`; `words(text, Join::{All, Any}) -> Result<Words, CqlError>`, the syntax of the search box, with `Words::matches(text)`; `suggest(text, at) -> Suggested`.
 
 **Behaviour**
-- Reuse the shape of `jql/parse.rs`. Fields: `ancestor`, `parent`, `content`, `id`, `created`, `creator`, `contributor`, `favourite`, `label`, `lastmodified`, `mention`, `owner`, `space`, `space.key`, `space.title`, `space.type`, `space.category`, `text`, `title`, `siteSearch`, `type`, `watcher`, `status`. Operators `=`, `!=`, `~`, `!~`, `in`, `not in`, `<`, `>`, `<=`, `>=`, with `and`, `or`, `not`, `order by`. Functions `currentUser()`, `currentSpace()`, `now()`, `startOfDay()` and the other starts and ends, `favouriteSpaces()`, `recentlyViewedSpaces()`.
-- Dates in the time zone of the account. What the copy can't know (`type = custom`, a text that isn't stored, other fields) gives `Ask`. So does `contributor`: the copy knows who made a page and who changed it last, and not who came in between. The hits that it does know can show first.
-- The syntax of the search box: words together, `"a phrase"`, `AND`, `OR`, `NOT` in capitals, brackets, `?` and `*` but not at the start.
-- `compare_cql` asks the test site and the copy the same 60 queries and prints the differences. It waits 30 s after the last write, because CQL lags.
+- What Confluence does is measured, see "CQL" in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md). Its answers to more than 300 queries are in `answers.json`, and the tests compare with those.
+- The types of a query are those of `jql.rs`. The parser is its own, because CQL takes other words, dates and places for `not`.
+- Fields: `ancestor`, `parent`, `content`, `id`, `created`, `creator`, `contributor`, `favourite`, `label`, `lastmodified`, `mention`, `owner`, `space`, `space.key`, `space.title`, `space.type`, `space.category`, `subtype`, `text`, `title`, `siteSearch`, `type`, `watcher`. CQL has no `status`: it never finds drafts, archived content or what is in the trash, so `Pages::pages` leaves those out. Functions: `currentUser()`, `currentSpace()`, `now()`, the starts and ends of a day, week, month and year, `favouriteSpaces()`.
+- Each part of a query says yes, no or maybe about a page. One maybe that decides gives `Ask`. Maybe is: a field that isn't loaded, a text that isn't stored, a parent that isn't in the copy, a field or function that Jirst doesn't know, a kind of space other than global and personal, and `contributor` for anyone but who made the page or changed it last.
+- A kind that the copy doesn't have, such as comments, counts too: `space = C01` without a `type` asks Confluence until the copy has comments, files and spaces.
+- `siteSearch` always asks and gives no hits itself, because Confluence ranks and leaves out. So does `recentlyViewedSpaces()`, because the copy doesn't know what someone opened in the browser.
+- In `~`, a text with `AND` and `OR` next to each other without brackets, with `NOT` at the start, or with `~`, `^`, `+` or `-` asks. So does a page that only has another form of the word, also a plural, because that depends on Confluence's dictionary. "French" for "France" and "happiness" for "happy" count as another word: of the second kind 19 pairs were tried, and Confluence found none.
+- Dates are in the time zone of the account. A date without a time is the whole day, and other times compare in minutes. The first day of the week comes from who calls, and isn't Jira's.
+- In the search box, words together are joined by who calls: `Any` as Confluence does it, or `All`. It ignores accents and capitals, finds plurals, and `AND` goes before `OR`. An operator that nothing follows yet counts as nothing.
+- `starting` makes a search in texts fast. Whoever has the words of the copy (C03) fills it in. Without it every text is read. Queries without a text took 20 to 165 ms for 20,000 pages in a debug build (2026-12-27). Queries with a text aren't measured yet, because the store isn't there.
+- `compare_cql` asks the test site and a copy the same 60 queries and prints the differences. It waits 30 s after the last write, because CQL lags.
 
-**Help** (`confluence-search-syntax`): every sentence, including that a phrase ignores special characters.
+**Help** (`confluence-search-syntax`): every sentence is built, and `as_the_help_page_says` has its examples. `*` or `?` at the start of a word is refused, as the page says.
 
 | Test | Asserts |
 |---|---|
+| `answers_like_confluence` | each recorded query gives the recorded pages, or asks and gives none that Confluence doesn't |
+| `never_answers_what_confluence_refuses` | each recorded refusal is an error or asks |
 | `precedence` | `a or b and not c` as Confluence reads it |
-| `not_equal_and_empty` | what `label != x` does with a page without labels, as measured by this block on the test site |
+| `not_equal_and_empty` | `label != x` finds a page without labels, and asks when the labels aren't loaded |
 | `time_zone` | `lastmodified >= startOfDay()` for an account in Tokyo |
 | `unknown_field` | `Ask`, with the text unchanged |
-| `contributor_before_the_last` | Kim made the change before Bob's: `Ask`, with what is known |
+| `kinds_that_the_copy_does_not_have` | asks only when such a kind could be in the answer |
+| `contributor_before_the_last` | Kim may have made the change before Bob's: `Ask`, with what is known |
+| `a_text_that_is_not_stored` | asks, unless its title, its labels or another part of the query decides |
 | `error_place` | `label = ` points behind the `=` |
 | `phrase_with_a_slash` | `"Dev/Prod"` finds "Dev & Prod" |
+| `forms_of_a_word` | another form of a word is never certain |
+| `made_in_the_same_second` | the next field of `order by` decides |
+| `ids_of_files` | the order of files, pages and folders by `id`, and that `id = 123` isn't the file `att123` |
+| `the_same_number_twice` | a space with the number of a page doesn't change what is below that page |
+| `narrowing_never_loses_a_page` | what `starting` leaves out isn't in the answer |
 
 ### Task 8: A fake Confluence (C09)
 

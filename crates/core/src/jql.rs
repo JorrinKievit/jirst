@@ -4,7 +4,7 @@
 //! What Jira really does is measured, and written down in `jql/answers.json`.
 
 mod bind;
-mod dates;
+pub(crate) mod dates;
 mod eval;
 mod fill;
 pub(crate) mod parse;
@@ -31,7 +31,7 @@ pub struct JqlError {
 }
 
 /// How deep a query can be nested, with the saved filters in it.
-const DEEPEST: usize = 100;
+pub(crate) const DEEPEST: usize = 100;
 
 /// A query as written. Names aren't looked up yet.
 #[derive(Clone, PartialEq)]

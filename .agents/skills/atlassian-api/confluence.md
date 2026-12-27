@@ -93,6 +93,25 @@ Dropped without a word: unknown marks, unknown attributes, the `title` of a link
 
 - `PUT ~/space/{key}` also takes the home page. `DELETE ~/space/{key}` is a long task that doesn't use the trash, although the help speaks of 60 days (documentation). Theme: `PUT ~/space/{key}/theme`. Default classification: `PUT /spaces/{id}/classification-level/default`. Old permissions: `POST` and `DELETE ~/space/{key}/permission`, of which the documentation says that apps can't use it; untried with a token. Changing a template that Confluence brings along is refused, and changing one of your own has no version to send along (documentation).
 
+## CQL
+
+Measured on 2026-12-27 (block C08) with some 400 queries. `crates/core/src/wiki/cql/answers.json` has them. The help pages are wrong about several of these.
+
+- `and` goes before `or`. `not` only works right after `and`: at the start, after `or` or after a bracket it gives 400. `!=`, `!~` and `not in` work anywhere. `is`, `is empty`, `&&` and `||` give 400.
+- A word without quotes has only ASCII letters, digits, `_` and `.`, and starts with a letter. A number or `2026-12-27` is fine too. `a-b`, `~key`, `é`, `3a` and `2026/12/27` need quotes.
+- `label != x` also finds what has no labels, and comments, files and spaces. A `label` can have `global:` in front. An empty text (`label = ""`) finds everything.
+- There is no field `status`. Drafts, the trash and everything in an archived space are never found. The free plan can't archive a page, so that is untried.
+- Without `type` the answer has comments, files and spaces too. Comments and files have no `parent` or `ancestor` in CQL, and comments no `title`.
+- `ancestor` goes through folders. `space` takes a key in any capitals and no id. `id = 123` doesn't find the file `att123`. Values of `type` and `space.type` and the names of functions need the right capitals, names of fields don't.
+- A date without a time is a whole day: `created = 2026-12-27` finds everything of that day, and `> 2026-12-27` nothing of it. Anything with a time, also from a function, compares in minutes. `now("-4w")` works, `now("-4")` and `now("-4w 2d")` don't.
+- `startOfWeek()` is Monday here, while the same account's week in Jira starts on Sunday.
+- `title =` ignores capitals and accents, and nothing else. `text ~` and `title ~` ignore capitals and keep accents: `cafe` doesn't find "café". `siteSearch ~` finds both.
+- `~` has all words in any order. It finds other forms of a word by a dictionary, and no rule predicts which: `site` finds "sites" and `stop` finds "stopped", but `dish` doesn't find "dishes", nor `stop` "stopping". Of 19 pairs such as `happy` and "happiness" it found none. `the`, `of` and other small words count as nothing, also in a phrase. `a.b` and an email address are one word, `a-b` and `a/b` are two. `text` looks in the title and the labels too.
+- `AND` and `OR` in one text without brackets, or a `NOT` at the start, give answers that no rule explains. `NOT dev` finds pages with "dev".
+- `siteSearch ~` joins words by `OR`.
+- `order by` takes `created`, `lastmodified`, `title` and `id`. `id` sorts as text, a file by the digits behind `att`, and folders, databases and smart links come after everything else. `created` and `lastmodified` sort by whole seconds. `space` gives 501, `label`, `text` and `parent` 400. `creator`, `type`, `watcher`, `favourite` and `contributor` are taken without a visible order.
+- An unknown field, an unknown `type` or a wrong date gives 400. An error text never says where.
+
 ## Databases
 
 - 404 `DATABASE_NOT_FOUND` until someone opened it in a browser. `entries` comes within seconds after that, `fields` and `views` about a minute later.
