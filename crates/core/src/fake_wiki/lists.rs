@@ -245,7 +245,9 @@ impl State {
                 && (ids.is_empty() || ids.contains(id))
                 && space.is_none_or(|space| it.space == space)
                 && (spaces.is_empty() || spaces.contains(&it.space))
-                && ask.get("title").is_none_or(|title| it.title() == title)
+                && ask
+                    .get("title")
+                    .is_none_or(|title| it.title().to_lowercase() == title.to_lowercase())
                 && ask
                     .get("subtype")
                     .is_none_or(|sub| (sub == "live") == it.live)

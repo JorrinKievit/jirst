@@ -5,11 +5,13 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use super::{Store, from_json, from_time, layout::Feature, pack, time, to_json, unpack};
+use super::{
+    Store, from_json, from_time, layout::Feature, new::real_id, pack, time, to_json, unpack,
+};
 use crate::{
     edits::is_new,
     store::StoreError,
-    wiki::edits::{Remark, Why, WikiEdit, WikiState},
+    wiki::edits::{CREATE, Remark, Why, WikiEdit, WikiState},
 };
 
 /// `edit` itself is in `drafts.rs`.
@@ -54,14 +56,20 @@ impl Store {
 
     /// The edit that can go now, and otherwise when the next one can. Only the first edit of a
     /// content can go, so one that someone has to look at holds up the later ones: a text must
-    /// never go before the restriction that it waited for.
+    /// never go before the restriction that it waited for. A new page goes before all else about it,
+    /// and after the page above it is published.
     pub(crate) fn next_edit(
         &self,
         now: DateTime<Utc>,
         tried: &[i64],
     ) -> Result<(Option<WikiEdit>, Option<DateTime<Utc>>), StoreError> {
         let sql = "SELECT * FROM edit AS it WHERE state IN ('waiting', 'sending')
-                   AND NOT EXISTS (SELECT 1 FROM edit WHERE content = it.content AND id < it.id)
+                   AND NOT EXISTS (SELECT 1 FROM edit WHERE content = it.content
+                       AND iif(it.step = 'create', 0, step = 'create' OR id < it.id))
+                   AND NOT (step = 'create' AND EXISTS (SELECT 1 FROM content AS new
+                       JOIN content AS above ON above.id = new.parent AND above.status = 'draft'
+                       JOIN edit AS first ON first.content = above.id AND first.step = 'publish'
+                       WHERE new.id = it.content))
                    ORDER BY id";
         let mut query = self.db.prepare_cached(sql)?;
         let mut rows = query.query([])?;
@@ -70,7 +78,7 @@ impl Store {
             let edit = read(row)?;
             // Confluence has to have the page first.
             if edit.is_unreadable()
-                || is_new(edit.content)
+                || is_new(edit.content) && edit.step != CREATE
                 || crate::wiki::edits::step(&edit.step).is_none()
             {
                 continue;
@@ -129,8 +137,16 @@ impl Store {
         set_data(&self.db, id, data)
     }
 
+    /// Its page is back from the trash. Leaves alone what else this person just asked of it.
+    pub(crate) fn is_restored(&mut self, id: i64) -> Result<(), StoreError> {
+        let sql = "UPDATE edit SET data = json_set(data, '$.restore', json('false')) WHERE id = ?1";
+        self.db.execute(sql, [id])?;
+        Ok(())
+    }
+
     /// What the page has to say about what was published last.
     pub fn remarks(&self, content: u64) -> Result<Vec<Remark>, StoreError> {
+        let content = real_id(&self.db, content)?;
         let sql = "SELECT what FROM remark WHERE content = ?1";
         let mut query = self.db.prepare_cached(sql)?;
         let all = query.query_map([content as i64], |row| row.get::<_, String>(0))?;
@@ -146,6 +162,7 @@ impl Store {
 }
 
 pub(crate) fn clear_remarks(db: &Connection, content: u64) -> Result<(), StoreError> {
+    let content = real_id(db, content)?;
     db.prepare_cached("DELETE FROM remark WHERE content = ?1")?
         .execute([content as i64])?;
     Ok(())
@@ -181,6 +198,21 @@ pub(crate) fn set_state(db: &Connection, id: i64, state: &WikiState) -> Result<(
     Ok(())
 }
 
+/// New pages below this one were refused because nobody published it.
+pub(crate) fn wake_below(change: &Transaction, content: u64) -> Result<(), StoreError> {
+    let sql = "SELECT id FROM content WHERE parent = ?1 AND status = 'draft'";
+    let mut query = change.prepare_cached(sql)?;
+    let below = query.query_map([content as i64], |row| row.get::<_, i64>(0))?;
+    for id in below.collect::<rusqlite::Result<Vec<_>>>()? {
+        for edit in edits_of(change, id as u64)? {
+            if edit.step == CREATE && edit.state == WikiState::Refused(Why::AboveIsNew) {
+                set_state(change, edit.id, &WikiState::Waiting)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn insert(
     change: &Transaction,
     content: u64,
@@ -188,6 +220,7 @@ pub(crate) fn insert(
     data: &Value,
     now: DateTime<Utc>,
 ) -> Result<i64, StoreError> {
+    let content = real_id(change, content)?;
     let sql = "INSERT INTO edit (content, step, about, data, state, made)
                VALUES (?1, ?2, ?3, ?4, 'waiting', ?5)";
     let row = params![content as i64, step, about, to_json(data)?, time(now)];
@@ -213,9 +246,10 @@ pub(crate) fn edit(db: &Connection, id: i64) -> Result<Option<WikiEdit>, StoreEr
     rows.next()?.map(read).transpose()
 }
 
-/// In the order in which they go.
+/// In the order in which they go: a page has to be there before anything else about it.
 pub(crate) fn edits_of(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, StoreError> {
-    let sql = "SELECT * FROM edit WHERE content = ?1 ORDER BY id";
+    let content = real_id(db, content)?;
+    let sql = "SELECT * FROM edit WHERE content = ?1 ORDER BY step <> 'create', id";
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query([content as i64])?;
     let mut all = Vec::new();

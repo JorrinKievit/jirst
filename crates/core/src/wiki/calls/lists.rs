@@ -36,7 +36,7 @@ pub(crate) fn type_of(kind: Kind) -> &'static str {
 }
 
 /// With the archive. Confluence refuses that word for blog posts, which can't be archived.
-fn statuses(plural: &str) -> Vec<(&'static str, &'static str)> {
+pub(super) fn statuses(plural: &str) -> Vec<(&'static str, &'static str)> {
     let mut all = vec![("status", "current")];
     if plural == "pages" {
         all.push(("status", "archived"));

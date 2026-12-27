@@ -95,6 +95,9 @@ pub enum WikiEvent {
     Tasks,
     /// The queue of edits. What it does to a page comes as `Changed` too.
     Edits,
+    /// Confluence made a new page, so its temporary id `was` is gone. A screen that has that one
+    /// takes the other. The copy still understands the old one.
+    Made { was: u64, id: u64 },
     /// These comments of a page lost their place, by the id of their mark, because their words
     /// went.
     CommentsLost(u64, Vec<String>),
@@ -290,6 +293,10 @@ impl Way {
     pub(super) fn tell(&self, event: WikiEvent) {
         // Nobody listening is fine: the store is what counts.
         let _ = self.events.try_send(SyncEvent::Wiki(event));
+    }
+
+    pub(super) fn stop_sign(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
     }
 
     pub(super) fn check_stop(&self) -> Result<(), Halt> {
@@ -522,6 +529,8 @@ impl WikiSyncer {
         if syncer.edits_due().is_some() {
             syncer.wake(Part::Edits);
         }
+        // What stays is only in the way.
+        let _ = syncer.store.forget_new_files(chrono::Utc::now());
         syncer.wake(Part::Compare);
         if looks.open.is_some() {
             syncer.wake(Part::Open);

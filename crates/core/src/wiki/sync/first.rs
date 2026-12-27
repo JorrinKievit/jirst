@@ -91,6 +91,9 @@ impl WikiSyncer {
 
     /// Gets what someone looks at, with everything around it.
     pub(super) fn fetch_open(&mut self) -> Result<(), Halt> {
+        // A screen can still have the temporary id of a page that is there by now.
+        let open = self.open.map(|it| self.store.real_id(it)).transpose()?;
+        self.open = open;
         // One that Confluence doesn't have yet has nothing newer there.
         let Some(id) = on_site(self.open) else {
             return Ok(());

@@ -7,11 +7,19 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::V
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Store, from_json, from_time, layout::Feature, pack, time, to_json, unpack};
+use super::{
+    Store, edits::wake_below, from_json, from_time, layout::Feature, new::real_id, pack, time,
+    to_json, unpack,
+};
 use crate::{
     store::StoreError,
     wiki::{Content, Extras, Kind, Life, Limits, Text, Version, words},
 };
+
+/// The rows of pages that no list of Confluence has, and that only this copy knows the place of: new
+/// ones, and drafts in Confluence that this person writes on. The first temporary id is 2^62.
+const KEPT: &str = "id >= 4611686018427387904 OR status = 'draft'
+    AND id IN (SELECT content FROM edit UNION SELECT content FROM layer)";
 
 pub(super) const FEATURE: Feature = Feature {
     steps: &[
@@ -45,10 +53,13 @@ pub(super) const FEATURE: Feature = Feature {
         "DELETE FROM visit WHERE content IN (SELECT value FROM json_each(?1))",
     ],
     forget_spaces: &[],
-    // Where a page goes that Confluence doesn't have yet. The first temporary id is 2^62.
     mine: &[
-        ("content", "id >= 4611686018427387904"),
-        ("words", "rowid >= 4611686018427387904"),
+        ("content", KEPT),
+        (
+            "words",
+            "rowid >= 4611686018427387904 OR rowid IN (SELECT id FROM content WHERE status = 'draft'
+                AND id IN (SELECT content FROM edit UNION SELECT content FROM layer))",
+        ),
     ],
 };
 
@@ -327,6 +338,7 @@ impl Store {
 
     /// Remembers that this person opened it.
     pub fn visit(&mut self, id: u64, now: DateTime<Utc>) -> Result<(), StoreError> {
+        let id = real_id(&self.db, id)?;
         let sql = "INSERT INTO visit (content, at) SELECT id, ?2 FROM content WHERE id = ?1
                    ON CONFLICT (content) DO UPDATE SET at = max(at, excluded.at)";
         self.db.execute(sql, params![id as i64, time(now)])?;
@@ -352,17 +364,18 @@ pub(crate) fn is_here(db: &Connection, id: u64) -> Result<bool, StoreError> {
     Ok(query.exists([id as i64])?)
 }
 
-/// What Confluence has in these spaces. A page that it doesn't have yet isn't gone when its space is,
-/// and only its row knows where it goes.
+/// What Confluence has in these spaces, without those of [`KEPT`].
 pub(super) fn in_spaces(change: &Transaction, spaces: &[u64]) -> Result<Vec<u64>, StoreError> {
-    let sql = "SELECT id FROM content WHERE space IN (SELECT value FROM json_each(?1))
-                   AND id < 4611686018427387904";
-    let mut query = change.prepare_cached(sql)?;
+    let sql = format!(
+        "SELECT id FROM content WHERE space IN (SELECT value FROM json_each(?1)) AND NOT ({KEPT})"
+    );
+    let mut query = change.prepare_cached(&sql)?;
     let ids = query.query_map([to_json(&spaces)?], |row| Ok(row.get::<_, i64>(0)? as u64))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
 pub(crate) fn read_content(db: &Connection, id: u64) -> Result<Option<Content>, StoreError> {
+    let id = real_id(db, id)?;
     let mut query = db.prepare_cached("SELECT * FROM content WHERE id = ?1")?;
     let mut rows = query.query([id as i64])?;
     rows.next()?.map(read).transpose()
@@ -426,10 +439,14 @@ pub(crate) fn put_content(change: &Transaction, new: &Content) -> Result<bool, S
     if !same_words {
         words::save(change, new.id, None)?;
     }
+    if old.is_some_and(|it| it.status == Life::Draft) && new.status != Life::Draft {
+        wake_below(change, new.id)?;
+    }
     Ok(true)
 }
 
 pub(crate) fn read_text(db: &Connection, id: u64) -> Result<Option<Text>, StoreError> {
+    let id = real_id(db, id)?;
     let sql = "SELECT title, version, version_at, doc FROM text WHERE content = ?1";
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query([id as i64])?;

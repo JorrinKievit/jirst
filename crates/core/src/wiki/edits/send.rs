@@ -8,7 +8,7 @@ use ureq::http::Method;
 
 use super::{Arrived, Next, Why, WikiEdit, WikiState, step};
 use crate::{
-    api::{ApiError, Client},
+    api::{ApiError, Client, Failed},
     store::StoreError,
     wiki::{
         Asked, Content, Life, Text,
@@ -141,11 +141,22 @@ impl WikiSyncer {
         path: &str,
         body: &Value,
     ) -> Result<Option<Value>, Halt> {
+        self.write_with(edit, |client| {
+            client.change(method.clone(), path, Some(body))
+        })
+    }
+
+    /// The same for a request that isn't JSON. `send` can go more than once.
+    pub(in crate::wiki) fn write_with(
+        &mut self,
+        edit: &WikiEdit,
+        send: impl Fn(&Client) -> Result<Value, Failed>,
+    ) -> Result<Option<Value>, Halt> {
         self.way.check_stop()?;
         if !self.store.trying_edit(edit.id, self.now())? {
             return Ok(None);
         }
-        let answer = self.write_again(method, path, body);
+        let answer = self.write_as_often(send);
         match answer {
             Ok(answer) => Ok(Some(answer)),
             Err((halt, may_have_arrived)) => {
@@ -165,11 +176,17 @@ impl WikiSyncer {
         path: &str,
         body: &Value,
     ) -> Result<Value, (Halt, bool)> {
+        self.write_as_often(|client| client.change(method.clone(), path, Some(body)))
+    }
+
+    pub(in crate::wiki) fn write_as_often(
+        &mut self,
+        send: impl Fn(&Client) -> Result<Value, Failed>,
+    ) -> Result<Value, (Halt, bool)> {
         loop {
             let may_have_arrived = Cell::new(false);
             let call = |client: &Client| {
-                let answer = client.change(method.clone(), path, Some(body));
-                answer.map_err(|failed| {
+                send(client).map_err(|failed| {
                     may_have_arrived.set(failed.may_have_arrived);
                     match failed.error {
                         ApiError::Refused { status: 403, .. } => ApiError::NotAllowed,

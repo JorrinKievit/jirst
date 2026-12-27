@@ -44,7 +44,7 @@ const LARGEST_KEPT: u64 = 100 * 1024 * 1024;
 pub(crate) const UPLOAD_LIMIT: &str = "site.upload_limit";
 /// The work item that someone is making. The app keeps it here.
 const BEING_MADE: &str = "app.create";
-const FILE_CHANGED: &str = "The file isn't there any more, or it changed";
+pub(crate) const FILE_CHANGED: &str = "The file isn't there any more, or it changed";
 
 /// Where the bytes of a file are until Jira has them.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -147,15 +147,25 @@ pub fn name_in_jira(name: &str) -> String {
 
 /// What becomes of a picture in a text.
 #[derive(Clone)]
-enum Real {
+pub(crate) enum Real {
     /// It gets this id.
     Media(String),
+    /// The same in Confluence, where it also says which page has the file.
+    OnPage {
+        media: String,
+        page: u64,
+        /// For a picture that doesn't say its own.
+        size: Option<(usize, usize)>,
+    },
     /// This name takes its place.
     Name(String),
 }
 
 /// Goes over the files of this site in a text, in order. Tells whether that changed anything.
-fn change_pictures(value: &mut Value, f: &mut impl FnMut(&Value) -> Option<Real>) -> bool {
+pub(crate) fn change_pictures(
+    value: &mut Value,
+    f: &mut impl FnMut(&Value) -> Option<Real>,
+) -> bool {
     match value {
         Value::Object(fields) => {
             let mut changed = false;
@@ -250,16 +260,30 @@ fn change_picture(
             node["attrs"]["id"] = json!(id);
             Some(None)
         }
+        Real::OnPage { media, page, size } => {
+            let has_size = !node["attrs"]["width"].is_null() || !node["attrs"]["height"].is_null();
+            if let Some((width, height)) = size
+                && node["type"] == "media"
+                && !has_size
+            {
+                node["attrs"]["width"] = json!(width);
+                node["attrs"]["height"] = json!(height);
+            }
+            node["attrs"]["id"] = json!(media);
+            node["attrs"]["collection"] = json!(format!("contentId-{page}"));
+            Some(None)
+        }
         Real::Name(name) if name.is_empty() => Some(Some("file".into())),
         Real::Name(name) => Some(Some(name)),
     }
 }
 
-fn mark_of(attrs: &Value) -> Option<&str> {
+/// The mark of a picture whose file is only here.
+pub(crate) fn mark_of(attrs: &Value) -> Option<&str> {
     attrs["id"].as_str()?.strip_prefix(WAITING)
 }
 
-fn name_of(attrs: &Value) -> String {
+pub(crate) fn name_of(attrs: &Value) -> String {
     attrs["alt"].as_str().unwrap_or_default().into()
 }
 
@@ -328,7 +352,7 @@ pub fn bring_along(
 }
 
 /// The marks in a piece of JSON, wherever they are in it.
-fn marks_in(json: &str) -> HashSet<&str> {
+pub(crate) fn marks_in(json: &str) -> HashSet<&str> {
     let after = json.split(WAITING).skip(1);
     let marks = after.map(|rest| {
         let end = rest.find(|c: char| !c.is_ascii_alphanumeric());
@@ -922,20 +946,51 @@ enum Done {
 }
 
 /// The bytes of a file while they go out.
-struct Outgoing {
+pub(crate) struct Outgoing {
     bytes: Box<dyn Read + Send>,
     left: u64,
     /// The file that they come from, and how it was.
     disk: Option<(PathBuf, u64, DateTime<Utc>)>,
-    has_changed: bool,
+    pub has_changed: bool,
     stop: Arc<AtomicBool>,
-    size: u64,
+    pub size: u64,
     /// What was told last, in percent.
     told: u64,
     tell: Box<dyn Fn(u8) + Send>,
 }
 
 impl Outgoing {
+    /// Of bytes that are here.
+    pub fn of(bytes: Vec<u8>, stop: Arc<AtomicBool>) -> Outgoing {
+        Outgoing {
+            left: bytes.len() as u64,
+            size: bytes.len() as u64,
+            bytes: Box::new(io::Cursor::new(bytes)),
+            disk: None,
+            has_changed: false,
+            stop,
+            told: 0,
+            tell: Box::new(|_| {}),
+        }
+    }
+
+    /// Of a file that is still what it was. `None` when it isn't.
+    pub fn from_disk(
+        path: PathBuf,
+        size: u64,
+        modified: DateTime<Utc>,
+        stop: Arc<AtomicBool>,
+    ) -> Option<Outgoing> {
+        let out = Outgoing {
+            bytes: Box::new(File::open(&path).ok()?),
+            left: size,
+            size,
+            disk: Some((path, size, modified)),
+            ..Outgoing::of(Vec::new(), stop)
+        };
+        out.is_same().then_some(out)
+    }
+
     fn is_same(&self) -> bool {
         let same = |(path, size, modified): &(PathBuf, u64, DateTime<Utc>)| {
             look_at(path).is_ok_and(|now| now == (*size, *modified))
@@ -1092,7 +1147,8 @@ impl Syncer {
         let item = edit.item;
         Ok(self.start(edit, move |client, stop| {
             outgoing.stop = stop;
-            let answer = client.upload(item, &name, size, &mut outgoing);
+            let path = format!("/rest/api/3/issue/{item}/attachments");
+            let answer = client.upload(&path, &name, size, &mut outgoing);
             match outgoing.has_changed {
                 true => Done::Changed,
                 false => Done::Uploaded(answer),

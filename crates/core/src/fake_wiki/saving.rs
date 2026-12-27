@@ -196,6 +196,12 @@ fn media(state: &State, one: &mut Value) {
     attrs.insert("__fileMimeType".into(), json!(file.kind()));
     attrs.insert("__fileName".into(), json!(file.name));
     if file.kind().starts_with("image/") {
+        if let Ok(size) = imagesize::blob_size(&file.last().bytes)
+            && attrs.get("width").is_none()
+        {
+            attrs.insert("width".into(), json!(size.width));
+            attrs.insert("height".into(), json!(size.height));
+        }
         let width = media["attrs"]["width"].clone();
         default(one, "width", width);
         default(one, "widthType", json!("pixel"));

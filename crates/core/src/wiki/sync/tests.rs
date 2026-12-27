@@ -71,6 +71,11 @@ impl Setup {
         self.syncer.plans = Default::default();
     }
 
+    /// The copy as another part of the app has it open.
+    pub fn again(&self) -> Store {
+        Store::open(&self.path, &self.key).unwrap()
+    }
+
     /// Does everything that is due.
     pub fn settle(&mut self) {
         self.try_settle().unwrap();

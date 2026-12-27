@@ -591,7 +591,7 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 **Adding a kind of change:** a line in `STEPS` (`edits.rs`) with a name that never changes and a `Step`, one file each. `Store::add_edit(content, (step, about), data, now)` puts one in the queue. `Step::send` does it with `WikiSyncer::write`, which remembers that it may have arrived. `Step::arrived` says after a lost answer `Yes`, `No` (and it can't come any more, so it goes again at once), `NotYet` (it goes again after two minutes) or `Unknown` (the person has to say). `Step::after` gets the page again when Confluence has it. `Step::replace` lets a change take the place of an earlier one.
 
 **Behaviour**
-- One queue, in order per content. Content that Confluence doesn't have yet waits. Other content goes on. **With C58:** what waits for a parent that isn't made yet.
+- One queue, in order per content. Content that Confluence doesn't have yet waits. Other content goes on. A page below one that isn't made yet waits for it, see task 15.
 - An edit that someone has to look at, so also one that was refused, holds up the later ones of that content. A text must never go before the restriction that it waited for.
 - A 5xx on one page waits longer each time, from 5 seconds to 5 minutes, and the others go on. Without a connection nothing counts as an attempt.
 - Sync stores a text through `take_texts`, which has the layers follow in the same transaction. `change_layers` gives the text that a request was based on as `site` while that request is under way, so nobody has to think of it.
@@ -682,14 +682,36 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 
 ### Task 15: New pages and files (C58)
 
-**Files:** Create `crates/core/src/wiki/edits/{create,files}.rs`.
+**Files:** Create `crates/core/src/wiki/edits/{create,files}.rs`, `crates/core/src/wiki/store/new.rs` (the tables of new files and of real ids).
 
-**Public:** the steps `create` and `file`; `Store::{create(draft, place), add_file(content, path or bytes)}`.
+**Public:** the steps `create` and `file`. On `Store`:
+- `create(draft, Spot { make: MakeAs::{Page, LiveDoc, BlogPost}, space, parent }, message, now)`. `draft` is a temporary id from `edits::new_id`, whose layers have the text. It is also what publishes a new page again after it was refused, with another title or place.
+- `keep_file(name, FileBytes::{Here, Path}, now)`, which gives a mark. A picture with `edits::waiting_id(mark)` as its id is that file, and it goes along with the publish of its text. `new_file(mark)` and `file_bytes(mark)` show it until then.
+- `add_file(content, name, FileBytes, now)` for a file without a text.
+- `store_editor(content, on, text, now)`, which an open editor uses instead of `layers::store`, because it can still have marks of files that Confluence has by now.
+- `real_id(id)`, for a screen that still has a temporary one. `WikiEvent::Made { was, id }` tells it. Everything in `Store` that takes the id of a page that isn't sent yet also takes the old one.
 
 **Behaviour**
 - **New pictures and files, on a new page and on an existing one:** first every file, each `fileId` stored when its answer is there, then their ids go into the text, then the text goes. C32, C38 and pictures in comments use this. A new file gets a name that is free on the page ("image 2.png") before it goes, because the same name is refused and would hold up the whole text. The files that were there are stored first, so after a lost answer only a new one with that name and size is it.
 - **Create:** first look for the title in the space, because creating twice is refused by its title. With a page of that title by this account, with the same text, and made after the last answer that the site gave before the edit was sent (its time, never this computer's): arrived. Otherwise: "There is a page with this title already", with "Open it" and another title. When this person can't see that page, only another title. Creating with files is a draft in Confluence, then the files, then publishing. When the answer to making that draft gets lost, an empty draft stays on the site that no request can find. That is accepted. A crash in between goes on with the id that was stored before each next step.
 - A page or file that waits behind a parent or page that isn't made yet gets the real id when that is there.
+
+**Decided while building:**
+- A page whose text is all there is goes in one request. When something else has to be there before the text, such as a file or a restriction, or when its first version has a comment, there is a draft first. That follows from what is in the queue between `create` and the publish, so C26 and C34 have nothing to do for it but put their edit before the publish.
+- **A live doc can't be a draft in Confluence** (measured): it is there at once, with a made-up title. So with files it is made with its title and no text, and the text is its second version.
+- After a lost answer it isn't looked for by its title, because someone can have given it another one. It is what this person made in that space after the newest thing that was there before, also in the trash, with this text as its first version.
+- **Confluence compares names of files without capitals, and doesn't refuse one with other capitals: the new file takes the place of the old one, without a word** (measured). So a free name is one that differs in more than capitals. Between looking and sending, a second of a colleague is left in which that can still happen. Their file is a version then, and not lost.
+- Titles are compared without capitals too. A page and a blog post can share one (measured), unlike what the first version of the fake thought.
+- A picture that is cut from the text before it went takes its file out of the queue. The same mark on another page is a file of its own there, because Confluence shows a file only on its own page. Taking back the edit of a file puts its name in the place of the picture, and the text goes.
+- The bytes are in the copy of Confluence itself (up to 100 MB, larger ones stay on the disk), and not next to those of Jira: that file lets go of everything that no edit of Jira names.
+- Files that no text and no edit names go at a start, when they are a day old.
+- A picture without a size gets its own when its file is there. Confluence does the same, and that looked like a change: in a live doc the picture came twice (seen on the test site).
+- **Another place, when Confluence has a draft of it already** (`create` again, after a file or the publish was refused or taken back): the place goes along with the publish, and the draft moves there right before its text does, so the text is never public at the old place. It is compared once more in the transaction that marks the publish as sent, and a next publish takes it over, whatever stands in between. Confluence can't move a draft of a blog post (measured), give a live doc back that is there already, or turn one kind into another. Then `create` gives `NotNow::HasPlace`, and with a place below a page that isn't published `NotNow::AboveIsNew`. When someone deleted that draft in the browser, the publish is refused with `Gone`, and the text stays here.
+- Right before the request that makes a page, its place, text and what waits behind it are read again, in the transaction that marks it as sent. So a place that is corrected just before that counts.
+- A page below one that nobody published is refused with `AboveIsNew`, also when the one above is a draft in Confluence. It goes by itself once the one above is published, here or in the browser.
+- "Copy again", and a space that goes from the copy, keep the row of a draft in Confluence that this person writes on, because no list has it. While the copy doesn't know the home page of a space, `create` without a page above gives `NotNow::NoPlace` for such a draft.
+- `TitleTaken` also comes after another title for a page that exists.
+- **Left for others:** sending on a thread of its own with progress (C32): until then sync of Confluence stands still while a file goes out, and stops at once when Jirst does. A file that isn't a picture has to be in a `mediaGroup` (C38), because Confluence makes that of it, and a `mediaSingle` would count as changed by Confluence. Pictures in a comment (C30) can use `store::fill_in` for their text. Folders and smart links are for C35.
 
 | Test | Asserts |
 |---|---|
@@ -698,7 +720,24 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 | `power_cut_between_steps` | for each step of creating with two files: start again, one page, two files |
 | `same_name` | `image.png` on a page that has another `image.png`: published with both, also after a lost answer |
 | `two_pictures_on_an_old_page` | a crash after each step: two files, one version |
-| `child_of_a_new_page` | both made offline: both arrive, in order |
+| `child_of_a_new_page` | both made offline: both arrive, in order. Also when the one above has trouble or a file, and it says so when that one isn't published at all |
+| `arrives_late`, `lost_and_changed` | one page when the first request arrives after all, and when someone renamed, changed or trashed it before Jirst looked |
+| `typed_on_while_lost` | nothing twice, nothing lost |
+| `title_taken_meanwhile` | also by a page that this person can't see. Taken back, it is a draft again |
+| `restricted_before_its_text` | the secret isn't in a request before the restriction |
+| `name_taken_meanwhile` | another name, and one file after a late first request |
+| `unreadable_new_page_and_file` | an edit that is damaged in the copy never goes out, and taking it back leaves a text that can |
+| `another_place_for_a_draft`, `no_other_place` | published at the new place and nowhere before, also when the answer to the move gets lost; says so when Confluence can't |
+| `another_place_just_before_it_goes` | the last choice counts, with and without a picture |
+| `another_place_for_a_publish`, `same_place_while_lost` | the last choice counts, also at the first request of the publish and with an edit between two of them; the same place is no other place |
+| `copy_again_and_a_child`, `child_of_a_draft_that_is_published_after_all` | the child waits for the one above, and goes when that is published |
+| `draft_outlives_its_space` | its row stays |
+| `file_and_in_the_trash_again` | "Restore and publish" is about once |
+| `picture_that_was_cut`, `picture_that_is_refused`, `picture_from_another_page` | see above |
+| `picture_without_a_size` | nothing is left in the draft, and one picture, also in a live doc |
+| `editor_still_has_the_mark` | typing goes on in the open editor, with the old id and the mark: no question and no second file |
+| `file_on_the_disk`, `file_without_a_text`, `file_of_a_page_in_the_trash` | says that the file changed; goes without a new version; restores and goes |
+| `real_id_takes_over`, `new_content_is_everywhere` | no temporary id is left, and a new table that has one makes the test fail |
 
 ## Five cases that must not go wrong
 

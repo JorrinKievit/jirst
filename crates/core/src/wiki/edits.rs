@@ -1,6 +1,8 @@
 //! Changes that Confluence doesn't have yet. Each content has its own queue, in order. What a
 //! change does is a [`Step`], and [`STEPS`] has one line per kind.
 
+mod create;
+mod files;
 mod lost;
 mod rename;
 mod send;
@@ -14,7 +16,11 @@ use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(super) use self::{lost::is_made_of, send::Place};
+pub use self::{
+    create::{MakeAs, Spot},
+    files::{FileBytes, FileError},
+};
+pub(super) use self::{files::send_pictures, lost::is_made_of, send::Place};
 use super::{
     LayerKind, Store, Text,
     publish::{Publish, cancel},
@@ -27,6 +33,8 @@ use crate::store::StoreError;
 const STEPS: &[(&str, &dyn Step)] = &[
     (PUBLISH, &Publish),
     (RENAME, &rename::Rename),
+    (CREATE, &create::Create),
+    (FILE, &files::File),
     #[cfg(test)]
     ("restrict", &tests::Restrict),
     #[cfg(test)]
@@ -35,6 +43,9 @@ const STEPS: &[(&str, &dyn Step)] = &[
 
 pub(super) const PUBLISH: &str = "publish";
 const RENAME: &str = "rename";
+/// Of a page that Confluence doesn't have. It goes before everything else about that page.
+pub(super) const CREATE: &str = "create";
+const FILE: &str = "file";
 
 pub(super) fn step(name: &str) -> Option<&'static dyn Step> {
     STEPS.iter().find(|it| it.0 == name).map(|it| it.1)
@@ -143,6 +154,17 @@ pub enum Why {
     LeftOut,
     /// The copy has the change, and it is damaged.
     Unreadable,
+    /// Another page or blog post in the space has this title. `None` when this person can't see
+    /// that one.
+    TitleTaken(Option<u64>),
+    /// The space or the page above a new page.
+    NoPlace,
+    /// The page above a new page isn't in Confluence, and doesn't go there either.
+    AboveIsNew,
+    /// A new page isn't allowed there.
+    NotHere,
+    /// A new file on the disk of this computer.
+    FileChanged,
     /// In Confluence's words. Show them, but keep them out of logs.
     Said(String),
 }
@@ -155,6 +177,11 @@ impl fmt::Display for Why {
             Why::NotAllowed => "Confluence doesn't allow you to change this page",
             Why::LeftOut => "Confluence keeps leaving something out of this text",
             Why::Unreadable => "Jirst can't read this change any more",
+            Why::TitleTaken(_) => "There is a page with this title already",
+            Why::NoPlace => "The place for this page is gone, or you can't see it any more",
+            Why::AboveIsNew => "Publish the page above this one first",
+            Why::NotHere => "Confluence doesn't allow you to make a page here",
+            Why::FileChanged => crate::edits::FILE_CHANGED,
             Why::Said(words) if words.is_empty() => "Confluence refused this",
             Why::Said(words) => words,
         })
@@ -223,6 +250,16 @@ pub enum NotNow {
     SolveFirst,
     #[error("This is on its way to Confluence")]
     OnItsWay,
+    /// Of a page that Confluence doesn't have, see [`Store::create`].
+    #[error("Choose where this page goes first")]
+    NoPlace,
+    #[error("Give this page a title first")]
+    NoTitle,
+    /// Confluence has it already, and only an unpublished page can still move there.
+    #[error("This has a place in Confluence already, and can't get another one here")]
+    HasPlace,
+    #[error("Publish the page above this one first")]
+    AboveIsNew,
 }
 
 impl Store {
@@ -334,7 +371,8 @@ impl Store {
         Ok(change.commit()?)
     }
 
-    /// Takes an edit back. The text of a publish goes into the draft.
+    /// Takes an edit back. The text of a publish goes into the draft, and a page that isn't made
+    /// yet is only a draft again. A picture whose file doesn't go becomes the name of that file.
     pub fn drop_edit(&mut self, id: i64) -> Result<Result<(), NotNow>, StoreError> {
         let change = self.change()?;
         let Some(edit) = rows::edit(&change, id)? else {
@@ -371,11 +409,36 @@ fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, Sto
     if !edit.is_here() {
         return Ok(Err(NotNow::OnItsWay));
     }
-    if edit.step == PUBLISH
-        && let Err(why) = cancel(change, edit)?
+    let all = rows::edits_of(change, edit.content)?;
+    let create = all.iter().find(|it| it.step == CREATE);
+    let is_text = [CREATE, PUBLISH].contains(&&*edit.step);
+    let publishes = all.iter().filter(|it| it.step == PUBLISH);
+    // The text of the first one goes along with it.
+    let first = publishes.clone().next().map(|it| it.id);
+    let goes_along = edit.step == CREATE || first == Some(edit.id);
+    if goes_along && create.is_some_and(|it| !it.is_here()) {
+        return Ok(Err(NotNow::OnItsWay));
+    }
+    let is_gone = |it: &&WikiEdit| it.id == edit.id || edit.step == CREATE;
+    // The last one first, so that each text goes into the one above it.
+    for publish in publishes.clone().filter(is_gone).rev() {
+        if let Err(why) = cancel(change, publish)? {
+            return Ok(Err(why));
+        }
+        rows::remove(change, publish.id)?;
+    }
+    if let Some(create) = create
+        && is_text
+        && publishes.clone().all(|it| is_gone(&it))
     {
-        return Ok(Err(why));
+        rows::remove(change, create.id)?;
+    }
+    if edit.step == FILE {
+        files::take_back(change, edit)?;
     }
     rows::remove(change, edit.id)?;
+    if is_text {
+        send_pictures(change, edit.content, edit.made)?;
+    }
     Ok(Ok(()))
 }

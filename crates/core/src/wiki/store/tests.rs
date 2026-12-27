@@ -1058,3 +1058,79 @@ fn damaged_is_not_empty() {
     assert!(it.store.content(1).unwrap().is_some());
     assert!(it.store.text(1).unwrap().is_some());
 }
+
+/// A table of a later feature that has the id of a content also gets the real one of a new page,
+/// or it is here with the reason why it doesn't.
+#[test]
+fn new_content_is_everywhere() {
+    // Only of what Confluence has. The layers go together, because their places would clash.
+    let others = [
+        "comment",
+        "file",
+        "macro_result",
+        "task",
+        "text",
+        "text_again",
+        "layer",
+    ];
+    let it = copy();
+    let sql = "SELECT t.name, c.name FROM pragma_table_list t, pragma_table_info(t.name) c
+               WHERE t.schema = 'main' AND t.type = 'table'";
+    let mut columns = it.store.db.prepare(sql).unwrap();
+    let columns = columns.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+    let columns: Vec<(String, String)> = columns.unwrap().map(Result::unwrap).collect();
+    for (table, column) in &columns {
+        let points = ["content", "page"].contains(&&**column);
+        let is_known = new::TEMPORARY.contains(&(table, column)) || others.contains(&&**table);
+        assert!(!points || is_known, "{table} keeps a temporary id");
+    }
+}
+
+#[test]
+fn real_id_takes_over() {
+    let mut it = copy();
+    let was = new_id();
+    let new = Content {
+        status: Life::Draft,
+        version: None,
+        ..page(was, "New")
+    };
+    it.store
+        .put_content(&[new, below(was, 5, "Child")])
+        .unwrap();
+    add_edit(&it.store, was, "label", "waiting");
+    it.store
+        .set_half_comment(was, "new", Some(&doc("x")))
+        .unwrap();
+    it.store.visit(was, at(1)).unwrap();
+    let layers = [layer(was, LayerKind::Draft, "x", 1)];
+    it.store.put_layers(was, &layers).unwrap();
+    // The page came with the changes already, and someone opened it.
+    it.store.put_content(&[page(9, "New")]).unwrap();
+    it.store.visit(9, at(0)).unwrap();
+    it.store.put_files(&[file("att9", 9, "a")]).unwrap();
+    it.store.put_comments(&[comment(3, 9, "a")]).unwrap();
+    let change = it.store.change().unwrap();
+    new::take_real_id(&change, was, &page(9, "New")).unwrap();
+    change.commit().unwrap();
+
+    let left = everything(&it.store).into_iter();
+    let left: Vec<_> = left
+        .filter(|(table, row)| table != "made" && row.contains(&was.to_string()))
+        .collect();
+    assert_eq!(left, []);
+    // Whoever still has the old one finds and writes the same.
+    for id in [was, 9] {
+        assert_eq!(it.store.content(id).unwrap().unwrap().id, 9);
+        assert_eq!(it.store.layers(id).unwrap().len(), 1);
+        assert!(it.store.half_comment(id, "new").unwrap().is_some());
+        assert_eq!(it.store.files(id).unwrap().len(), 1);
+        assert_eq!(it.store.comments(id).unwrap().len(), 1);
+    }
+    it.store.put_layers(was, &[]).unwrap();
+    assert_eq!(it.store.layers(9).unwrap(), []);
+    assert_eq!(it.store.content(5).unwrap().unwrap().parent, Some(9));
+    assert_eq!(it.store.edits().unwrap()[0].content, 9);
+    it.store.copy_again().unwrap();
+    assert_eq!(it.store.real_id(was).unwrap(), 9);
+}

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{
     Answer, Ask, FakeWiki, Plan, State,
-    pages::{doc, id_in, included, version},
+    pages::{Content, doc, id_in, included, version},
     time,
 };
 
@@ -230,7 +230,12 @@ impl State {
             let it = self.contents.get(id);
             it.is_some_and(|it| it.status == "current")
         };
-        if !is_there(&target) || !is_there(&id) || !self.can_see(target, ask.who()) {
+        // A draft can move too, but not one of a blog post.
+        let is_draft = |it: &Content| it.status == "draft" && it.kind == "page";
+        if !is_there(&id) && !self.contents.get(&id).is_some_and(|it| is_draft(it)) {
+            return ask.missing("The source content provided does not exist.");
+        }
+        if !is_there(&target) || !self.can_see(target, ask.who()) {
             return ask.missing("The target content provided does not exist.");
         }
         let parent = match place {

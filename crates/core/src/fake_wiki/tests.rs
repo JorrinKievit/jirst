@@ -36,6 +36,12 @@ fn replay(recording: &str) {
     ]
     .map(|(name, it)| (name.into(), it))
     .into();
+    if recording.contains("{other}") {
+        let other = wiki.space("B37", "Other");
+        let home = wiki.state().spaces[&other].home;
+        names.insert("other".into(), other.to_string());
+        names.insert("other home".into(), home.to_string());
+    }
     let steps: Vec<Value> = serde_json::from_str(recording).unwrap();
     assert!(!steps.is_empty());
     for (n, step) in steps.iter().enumerate() {
@@ -190,7 +196,7 @@ macro_rules! recorded {
 // 409, 200 without a new version, 400 for a title: `versions`. An unknown node, what gets dropped,
 // tables: `saving`. A label and a move leave the order alone, a dead login: `lists`. Resolving
 // leaves the place, and the marks of new comments: `comments`. Macros worked out: `convert`.
-recorded!(versions saving edges parents trash drafts blogs comments files tree copies around lists sync convert);
+recorded!(versions creating saving edges parents trash drafts blogs comments files tree copies around lists sync convert);
 
 /// Someone's own site with a page. Gives both ids.
 fn site() -> (FakeWiki, u64, u64) {

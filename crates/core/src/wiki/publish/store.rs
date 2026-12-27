@@ -6,21 +6,22 @@ use serde_json::json;
 
 use super::{Made, Progress, Sent, is_same};
 use crate::{
+    edits::is_new,
     store::StoreError,
     wiki::{
-        Layer, LayerKind, Store, Text, Version,
-        edits::{NotNow, PUBLISH, Remark, WikiEdit, WikiState},
+        Content, Layer, LayerKind, Life, Store, Text, Version,
+        edits::{CREATE, NotNow, PUBLISH, Remark, WikiEdit, WikiState, send_pictures},
         layers::{
-            Answer, Followed, Refused, arrived, change_layers, editor, follow, kept, question,
-            take_out,
+            Answer, Followed, Refused, arrived, change_layers, editor, follow, kept, nothing,
+            question, take_out,
         },
         merge::{Merge, take_along},
         store::{
             edits::{
                 self as rows, clear_remarks, edits_of, never_arrived, progress, put_remark,
-                set_progress, set_state, trying,
+                set_progress, set_state, trying, wake_below,
             },
-            layers, put_layers, put_text, read_text,
+            layers, put_layers, put_text, read_content, read_text, real_id,
         },
     },
 };
@@ -91,6 +92,7 @@ pub(in crate::wiki) fn fetched_for(
     db: &Connection,
     content: u64,
 ) -> Result<Option<Text>, StoreError> {
+    let content = real_id(db, content)?;
     let sql = "SELECT id FROM edit WHERE content = ?1 AND step = 'publish'
                AND progress IS NOT NULL ORDER BY id LIMIT 1";
     let mut query = db.prepare_cached(sql)?;
@@ -160,60 +162,11 @@ impl Store {
         now: DateTime<Utc>,
     ) -> Result<Result<i64, NotNow>, StoreError> {
         let change = self.change()?;
-        if let Some((at, _)) = change_layers(&change, content, |all, site| question(all, site))?
-            && layers(&change, content)?[at].kind != LayerKind::Publish
-        {
-            return Ok(Err(NotNow::SolveFirst));
+        let done = publish(&change, content, message, now)?;
+        if done.is_ok() {
+            change.commit()?;
         }
-        let sql = "SELECT 1 FROM content WHERE id = ?1 AND status = 'draft'";
-        let is_new = change.prepare_cached(sql)?.exists([content as i64])?;
-        let place = change_layers(&change, content, |all, site| {
-            if is_new && all.iter().all(|it| it.kind == LayerKind::Editor) {
-                // Without a change of mine it still isn't published.
-                let text = site?.clone();
-                let mut own = editor(content, Some(text.clone()), text, now);
-                own.kind = LayerKind::Draft;
-                all.insert(0, own);
-            }
-            let at = all.iter().position(|it| it.kind == LayerKind::Draft)?;
-            all[at].kind = LayerKind::Publish;
-            all[at].changed = now;
-            Some(at)
-        })?;
-        let Some(at) = place else {
-            return Ok(Err(NotNow::Nothing));
-        };
-        clear_remarks(&change, content)?;
-        let mut data = json!({"message": message});
-        let mut old = None;
-        let last = edits_of(&change, content)?.pop();
-        if let Some(last) = last.filter(|it| it.step == PUBLISH && it.is_here())
-            && at > 0
-        {
-            let out = change_layers(&change, content, |all, _| take_out(all, at - 1))?;
-            if out.is_ok() {
-                if message.is_empty() {
-                    data["message"] = last.data["message"].clone();
-                }
-                if last.data["restore"] == true {
-                    data["restore"] = true.into();
-                }
-                old = progress::<Progress>(&change, last.id)?;
-                rows::remove(&change, last.id)?;
-            }
-        }
-        let id = rows::insert(&change, content, (PUBLISH, ""), &data, now)?;
-        if let Some(old) = old {
-            // What this person said about the changes in the browser still holds.
-            let browser = old.browser.filter(|it| it.answered.is_some());
-            let new = Progress {
-                browser,
-                ..Default::default()
-            };
-            set_progress(&change, id, &new)?;
-        }
-        change.commit()?;
-        Ok(Ok(id))
+        Ok(done)
     }
 
     /// "Restore and publish", for one that was refused because its page is in the trash.
@@ -365,10 +318,12 @@ impl Store {
     }
 
     /// From here on nothing moves below this publish. `false` when it isn't what goes out any
-    /// more, because the person took it back or something came in.
+    /// more, because the person took it back or chose another place, or something came in. `page` is
+    /// how the site has it.
     pub(super) fn start_sending(
         &mut self,
         id: i64,
+        page: &Content,
         sent: &Sent,
         now: DateTime<Utc>,
     ) -> Result<bool, StoreError> {
@@ -376,6 +331,10 @@ impl Store {
         let Some(edit) = rows::edit(&change, id)? else {
             return Ok(false);
         };
+        let below = edit.data["below"].as_u64();
+        if page.status == Life::Draft && below.is_some() && page.parent != below {
+            return Ok(false);
+        }
         let all = layers(&change, edit.content)?;
         let is_it = |it: &Layer| {
             it.kind == LayerKind::Publish
@@ -402,7 +361,7 @@ impl Store {
     }
 
     /// The request can't arrive any more, so what came in meanwhile goes under the layers.
-    pub(super) fn forget_sent(&mut self, id: i64) -> Result<(), StoreError> {
+    pub(in crate::wiki) fn forget_sent(&mut self, id: i64) -> Result<(), StoreError> {
         self.let_go(id, |_| {})
     }
 
@@ -483,4 +442,147 @@ fn browser_changes(db: &Connection, edit: &WikiEdit) -> Result<Option<BrowserCha
         text: browser.text,
         merge,
     }))
+}
+
+/// See [`Store::publish`]. With an error inside, nothing of it may be kept.
+pub(in crate::wiki) fn publish(
+    change: &Transaction,
+    content: u64,
+    message: &str,
+    now: DateTime<Utc>,
+) -> Result<Result<i64, NotNow>, StoreError> {
+    let content = real_id(change, content)?;
+    let is_made = !is_new(content);
+    if !is_made
+        && !edits_of(change, content)?
+            .iter()
+            .any(|it| it.step == CREATE)
+    {
+        return Ok(Err(NotNow::NoPlace));
+    }
+    if let Some((at, _)) = change_layers(change, content, |all, site| question(all, site))?
+        && layers(change, content)?[at].kind != LayerKind::Publish
+    {
+        return Ok(Err(NotNow::SolveFirst));
+    }
+    let is_unpublished = {
+        let sql = "SELECT 1 FROM content WHERE id = ?1 AND status = 'draft'";
+        change.prepare_cached(sql)?.exists([content as i64])?
+    };
+    let place = change_layers(change, content, |all, site| {
+        if is_unpublished && all.iter().all(|it| it.kind == LayerKind::Editor) {
+            // Without a change of mine it still isn't published.
+            let text = site?.clone();
+            let mut own = editor(content, Some(text.clone()), text, now);
+            own.kind = LayerKind::Draft;
+            all.insert(0, own);
+        }
+        let at = all.iter().position(|it| it.kind == LayerKind::Draft)?;
+        all[at].kind = LayerKind::Publish;
+        // Confluence leaves out what is around it.
+        all[at].text.title = all[at].text.title.trim().into();
+        all[at].changed = now;
+        Some(at)
+    })?;
+    let Some(at) = place else {
+        return Ok(Err(NotNow::Nothing));
+    };
+    clear_remarks(change, content)?;
+    let mut data = json!({"message": message});
+    let mut old = None;
+    let mut edits = edits_of(change, content)?;
+    // Where it goes was chosen for the page, whatever comes in between.
+    let before = edits.iter().rfind(|it| it.step == PUBLISH);
+    if let Some(below) = before.and_then(|it| it.data["below"].as_u64()) {
+        data["below"] = below.into();
+    }
+    let last = edits.pop();
+    if let Some(last) = last.filter(|it| it.step == PUBLISH && it.is_here())
+        && at > 0
+    {
+        let out = change_layers(change, content, |all, _| take_out(all, at - 1))?;
+        if out.is_ok() {
+            if message.is_empty() {
+                data["message"] = last.data["message"].clone();
+            }
+            if last.data["restore"] == true {
+                data["restore"] = true.into();
+            }
+            old = progress::<Progress>(change, last.id)?;
+            rows::remove(change, last.id)?;
+        }
+    }
+    send_pictures(change, content, now)?;
+    let id = rows::insert(change, content, (PUBLISH, ""), &data, now)?;
+    if let Some(old) = old {
+        // What this person said about the changes in the browser still holds.
+        let browser = old.browser.filter(|it| it.answered.is_some());
+        let new = Progress {
+            browser,
+            ..Default::default()
+        };
+        set_progress(change, id, &new)?;
+    }
+    wake_below(change, content)?;
+    Ok(Ok(id))
+}
+
+/// The text of a new page goes out with the request that makes it. `false` when the publish has
+/// another text.
+pub(in crate::wiki) fn start_first(
+    change: &Transaction,
+    id: i64,
+    text: &Text,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let Some(edit) = rows::edit(change, id)? else {
+        return Ok(false);
+    };
+    let live = read_content(change, edit.content)?.is_some_and(|it| it.live);
+    set_first(change, &edit, text, live, None, now)
+}
+
+/// A new page is there with this text as its version `version`. The publish of it goes on from
+/// there. `false` when that has another text by now.
+pub(in crate::wiki) fn sent_as_first(
+    change: &Transaction,
+    made: &Content,
+    sent: &Text,
+    version: Version,
+) -> Result<bool, StoreError> {
+    let edits = edits_of(change, made.id)?;
+    match edits.iter().find(|it| it.step == PUBLISH) {
+        Some(edit) => {
+            let at = edit.last_try.unwrap_or(edit.made);
+            set_first(change, edit, sent, made.live, Some(version), at)
+        }
+        None => Ok(false),
+    }
+}
+
+fn set_first(
+    change: &Transaction,
+    edit: &WikiEdit,
+    text: &Text,
+    is_live: bool,
+    answer: Option<Version>,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let mut all = layers(change, edit.content)?;
+    let first = all.first_mut();
+    let Some(first) = first.filter(|it| it.kind == LayerKind::Publish && it.text == *text) else {
+        return Ok(false);
+    };
+    first.on = Some(nothing());
+    put_layers(change, edit.content, &all)?;
+    let mut progress = progress::<Progress>(change, edit.id)?.unwrap_or_default();
+    progress.sent = Some(Sent {
+        fetched: nothing(),
+        text: text.clone(),
+        is_first: true,
+        is_live,
+        answer,
+    });
+    set_progress(change, edit.id, &progress)?;
+    trying(change, edit.id, now)
 }

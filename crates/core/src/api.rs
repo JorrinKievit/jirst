@@ -698,11 +698,11 @@ impl Client {
         avatars::is_on_site(address, &self.base).then_some(&*self.authorization)
     }
 
-    /// Adds a file to a work item, and gives the list with it as Jira has it. `bytes` has to give
-    /// exactly `size` of them. Takes as long as it needs, while bytes go out.
+    /// Adds a file at the address of a list of files, and gives what the site says of it. `bytes`
+    /// has to give exactly `size` of them. Takes as long as it needs, while bytes go out.
     pub(crate) fn upload(
         &self,
-        item: u64,
+        path: &str,
         name: &str,
         size: u64,
         bytes: &mut dyn Read,
@@ -719,7 +719,7 @@ impl Client {
         let mut body = head.as_bytes().chain(bytes).chain(tail.as_bytes());
         let request = self
             .agent
-            .post(format!("{}/rest/api/3/issue/{item}/attachments", self.base))
+            .post(format!("{}{path}", self.base))
             .header("Authorization", &self.authorization)
             .header("Accept", "application/json")
             .header("X-Atlassian-Token", "no-check")

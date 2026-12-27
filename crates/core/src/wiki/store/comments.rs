@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::{Store, content::is_here, from_json, from_time, layout::Feature, time, to_json};
+use super::{
+    Store, content::is_here, from_json, from_time, layout::Feature, new::real_id, time, to_json,
+};
 use crate::{
     store::StoreError,
     wiki::{Comment, Version},
@@ -42,6 +44,7 @@ impl Store {
     pub fn comments(&self, page: u64) -> Result<Vec<Comment>, StoreError> {
         let sql = "SELECT * FROM comment WHERE page = ?1 ORDER BY at, id";
         let mut query = self.db.prepare_cached(sql)?;
+        let page = real_id(&self.db, page)?;
         let mut rows = query.query([page as i64])?;
         let mut all = Vec::new();
         while let Some(row) = rows.next()? {

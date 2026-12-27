@@ -1,6 +1,6 @@
 //! The spaces.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Store, from_json, layout::Feature, to_json};
 use crate::{store::StoreError, wiki::Space};
@@ -15,13 +15,15 @@ pub(super) const FEATURE: Feature = Feature {
     mine: &[],
 };
 
+pub(crate) fn read_space(db: &Connection, id: u64) -> Result<Option<Space>, StoreError> {
+    let mut query = db.prepare_cached("SELECT data FROM space WHERE id = ?1")?;
+    let data = query.query_row([id as i64], |row| row.get::<_, String>(0));
+    data.optional()?.map(|data| from_json(&data)).transpose()
+}
+
 impl Store {
     pub fn space(&self, id: u64) -> Result<Option<Space>, StoreError> {
-        let mut query = self
-            .db
-            .prepare_cached("SELECT data FROM space WHERE id = ?1")?;
-        let data = query.query_row([id as i64], |row| row.get::<_, String>(0));
-        data.optional()?.map(|data| from_json(&data)).transpose()
+        read_space(&self.db, id)
     }
 
     /// Without an order that means something.

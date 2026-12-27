@@ -21,7 +21,7 @@ pub use self::{
     calls::{Asked, WikiAsk, tasks::Of},
     model::*,
     publish::{BrowserAnswer, BrowserChanges},
-    store::{Lock, Node, Store, Tree, Unpublished, Unsent},
+    store::{Lock, NewFile, Node, Store, Tree, Unpublished, Unsent},
     sync::{WikiCommand, WikiEvent, WikiSync},
     words::Fit,
 };

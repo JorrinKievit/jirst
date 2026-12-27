@@ -3,7 +3,11 @@
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use super::{V2, address, doc_in, id_in, lists::plural, part, text_in, version_in};
+use super::{
+    V2, address, doc_in, id_in,
+    lists::{plural, read, statuses},
+    part, text_in, version_in,
+};
 use crate::{
     api::{ApiError, Client},
     wiki::{Content, Kind, Text, Version},
@@ -50,6 +54,71 @@ fn body(id: u64, status: &str, title: &str, doc: &Value, number: u64, message: &
         "body": {"representation": "atlas_doc_format", "value": doc.to_string()},
         "version": {"number": number, "message": message},
     })
+}
+
+/// Where and what to send to make a page. Without a text it is an empty draft.
+pub(crate) fn make(page: &Content, text: Option<&Text>) -> Result<(String, Value), ApiError> {
+    let plural = plural(page.kind).ok_or_else(|| ApiError::Unexpected("an unknown kind".into()))?;
+    let mut body = json!({"spaceId": page.space.to_string(), "status": "draft"});
+    if let Some(parent) = page.parent {
+        body["parentId"] = parent.to_string().into();
+    }
+    if page.live {
+        body["subtype"] = "live".into();
+    }
+    if let Some(Text { title, doc, .. }) = text {
+        body["status"] = "current".into();
+        body["title"] = json!(title);
+        body["body"] = json!({"representation": "atlas_doc_format", "value": doc.to_string()});
+    }
+    Ok((format!("{V2}/{plural}"), body))
+}
+
+pub(crate) fn read_made(kind: Kind, answer: &Value) -> Option<Content> {
+    read(kind, answer)
+}
+
+/// The pages or blog posts with this title in a space, whatever its capitals are. That is how
+/// Confluence compares them too.
+pub(crate) fn with_title(
+    client: &Client,
+    kind: Kind,
+    space: u64,
+    title: &str,
+) -> Result<Vec<u64>, ApiError> {
+    let space = space.to_string();
+    let mut query = vec![("space-id", &*space), ("title", title)];
+    query.extend(statuses(plural(kind).unwrap_or_default()));
+    let all = part(client, &list(kind, &query)?)?;
+    Ok(all.items.iter().filter_map(|it| id_in(&it["id"])).collect())
+}
+
+/// Contents of one part of a list, and where it goes on.
+pub(crate) struct Contents {
+    pub items: Vec<Content>,
+    pub next: Option<String>,
+}
+
+/// What was made last in a space, also when it is in the trash by now.
+pub(crate) fn newest_made(client: &Client, kind: Kind, space: u64) -> Result<Contents, ApiError> {
+    let space = space.to_string();
+    let mut query = vec![("space-id", &*space), ("sort", "-created-date")];
+    query.extend(statuses(plural(kind).unwrap_or_default()));
+    query.extend([("status", "trashed"), ("limit", "50")]);
+    more_made(client, kind, &list(kind, &query)?)
+}
+
+pub(crate) fn more_made(client: &Client, kind: Kind, at: &str) -> Result<Contents, ApiError> {
+    let all = part(client, at)?;
+    Ok(Contents {
+        items: all.items.iter().filter_map(|it| read(kind, it)).collect(),
+        next: all.next,
+    })
+}
+
+fn list(kind: Kind, query: &[(&str, &str)]) -> Result<String, ApiError> {
+    let plural = plural(kind).ok_or_else(|| ApiError::Unexpected("an unknown kind".into()))?;
+    Ok(address(&format!("{V2}/{plural}"), query))
 }
 
 /// The unpublished changes that someone made in the browser, and who that was. `None` when there

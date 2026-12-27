@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::{Store, content::is_here, from_time, layout::Feature, time, to_json};
+use super::{Store, content::is_here, from_time, layout::Feature, new::real_id, time, to_json};
 use crate::{
     search::fold,
     store::StoreError,
@@ -36,6 +36,7 @@ impl Store {
         let sql = "SELECT id, page, name, kind, media, version, version_at FROM file
                    WHERE page = ?1 ORDER BY name, id";
         let mut query = self.db.prepare_cached(sql)?;
+        let page = real_id(&self.db, page)?;
         let mut rows = query.query([page as i64])?;
         let mut all = Vec::new();
         while let Some(row) = rows.next()? {

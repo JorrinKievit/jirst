@@ -110,7 +110,9 @@ impl State {
 
     fn file_named(&self, page: u64, name: &str) -> Option<u64> {
         let mut all = self.files.iter();
-        let same = |it: &File| it.page == page && it.name == name && !it.is_trashed;
+        let same = |it: &File| {
+            it.page == page && it.name.to_lowercase() == name.to_lowercase() && !it.is_trashed
+        };
         Some(*all.find(|(_, it)| same(it))?.0)
     }
 
@@ -204,6 +206,14 @@ impl State {
                         "No content found with id : ContentId{{id={page}}} and status [current], \
                          there is a content object with status : trashed"
                     ),
+                    // One of a draft has to say so, and one of a published page may not.
+                    Some(now) if now != ask.get("status").unwrap_or("current") => {
+                        let asked = ask.get("status").unwrap_or("current");
+                        format!(
+                            "No content found with id : ContentId{{id={page}}} and status \
+                             [{asked}], there is a content object with status : {now}"
+                        )
+                    }
                     Some(_) => String::new(),
                 };
                 if !why.is_empty() {
@@ -212,7 +222,9 @@ impl State {
                 let Some((name, bytes)) = &ask.file else {
                     return Some(ask.bad("At least one file is required"));
                 };
-                if method == "POST" && self.file_named(page, name).is_some() {
+                let there = self.file_named(page, name);
+                // With other capitals it takes the place of the one that is there.
+                if method == "POST" && there.is_some_and(|it| self.files[&it].name == *name) {
                     let why = "Cannot add a new attachment with same file name as an existing \
                                attachment: ";
                     return Some(ask.bad(&format!("{why}{name}")));

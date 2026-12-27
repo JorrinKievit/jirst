@@ -16,7 +16,7 @@ use super::{
     Layer, LayerKind, Store, Text,
     merge::{Merge, merge},
     publish::fetched_for,
-    store::{layers, put_layers, read_text},
+    store::{fill_in, layers, put_layers, read_text, real_id},
 };
 use crate::{adf::same, store::StoreError};
 
@@ -62,7 +62,7 @@ fn is_same(a: &Text, b: &Text) -> bool {
 }
 
 /// Below the first text of a new page.
-fn nothing() -> Text {
+pub(super) fn nothing() -> Text {
     Text {
         title: String::new(),
         doc: json!({"type": "doc", "version": 1, "content": []}),
@@ -331,6 +331,26 @@ pub fn arrived(all: &mut Vec<Layer>, made: &Text, answer: Answer) -> Result<Foll
 }
 
 impl Store {
+    /// Stores the letters of the open editor, see [`store`]. `on` is the text that it stored or
+    /// took last. Both can still have the marks of files that Confluence has by now.
+    pub fn store_editor(
+        &mut self,
+        content: u64,
+        mut on: Option<Text>,
+        mut text: Text,
+        now: DateTime<Utc>,
+    ) -> Result<Followed, StoreError> {
+        let change = self.change()?;
+        let id = real_id(&change, content)?;
+        for it in on.iter_mut().chain([&mut text]) {
+            fill_in(&change, id, &mut it.doc)?;
+        }
+        let editor = editor(id, on, text, now);
+        let out = change_layers(&change, id, |all, site| store(all, site, editor))?;
+        change.commit()?;
+        Ok(out)
+    }
+
     /// Changes the layers of a page in one transaction, with the text that the copy has then.
     pub fn change_layers<T>(
         &mut self,

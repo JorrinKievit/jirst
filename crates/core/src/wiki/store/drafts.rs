@@ -7,7 +7,9 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::Value;
 
-use super::{Store, from_json, from_time, layout::Feature, pack, time, to_json, unpack};
+use super::{
+    Store, from_json, from_time, layout::Feature, new::real_id, pack, time, to_json, unpack,
+};
 use crate::{
     store::StoreError,
     wiki::{Layer, LayerKind, Text},
@@ -105,6 +107,7 @@ impl Store {
     /// A comment that someone is still writing. `place` tells which one on the page, such as a new
     /// one or the answer to another.
     pub fn half_comment(&self, page: u64, place: &str) -> Result<Option<Value>, StoreError> {
+        let page = real_id(&self.db, page)?;
         let sql = "SELECT doc FROM half_comment WHERE page = ?1 AND place = ?2";
         let mut query = self.db.prepare_cached(sql)?;
         let doc = query.query_row(params![page as i64, place], |row| row.get::<_, String>(0));
@@ -118,6 +121,7 @@ impl Store {
         place: &str,
         doc: Option<&Value>,
     ) -> Result<(), StoreError> {
+        let page = real_id(&self.db, page)?;
         match doc {
             Some(doc) => {
                 let sql =
@@ -134,13 +138,13 @@ impl Store {
     }
 
     /// Everything that signing out loses: each layer, half-written comment and pending edit. A
-    /// publish that waits is a layer and an edit, and counts once.
+    /// publish that waits is a layer and an edit, and counts once, also for a new page.
     pub fn unsent(&self) -> Result<Vec<Unsent>, StoreError> {
         let sql = "WITH unsent (content, kind, place, words) AS (
                 SELECT content, 'text', '', title || hex(text) FROM layer
                 UNION ALL SELECT page, 'comment', place, doc FROM half_comment
                 UNION ALL SELECT content, 'edit', id, '' FROM edit
-                    WHERE state <> 'sent' AND NOT (step = 'publish' AND EXISTS (SELECT 1 FROM layer
+                    WHERE state <> 'sent' AND NOT (step IN ('create', 'publish') AND EXISTS (SELECT 1 FROM layer
                         WHERE layer.content = edit.content AND kind = 'publish')))
             SELECT content, ifnull(
                 (SELECT title FROM layer WHERE layer.content = unsent.content
@@ -163,6 +167,7 @@ impl Store {
 }
 
 pub(crate) fn layers(db: &Connection, content: u64) -> Result<Vec<Layer>, StoreError> {
+    let content = real_id(db, content)?;
     let sql = "SELECT * FROM layer WHERE content = ?1 ORDER BY place";
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query([content as i64])?;
@@ -178,6 +183,7 @@ pub(crate) fn put_layers(
     content: u64,
     all: &[Layer],
 ) -> Result<(), StoreError> {
+    let content = real_id(change, content)?;
     change
         .prepare_cached("DELETE FROM layer WHERE content = ?1")?
         .execute([content as i64])?;

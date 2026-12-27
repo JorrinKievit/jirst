@@ -258,18 +258,12 @@ impl State {
     }
 
     pub(super) fn has_title(&self, space: u64, kind: &str, title: &str, except: u64) -> bool {
-        let is_page = matches!(kind, "page" | "blogpost");
         self.contents.iter().any(|(id, it)| {
-            let same_kind = if is_page {
-                it.is_page()
-            } else {
-                it.kind == kind
-            };
             *id != except
                 && it.space == space
-                && same_kind
+                && it.kind == kind
                 && matches!(it.status, "current" | "archived")
-                && it.title() == title
+                && it.title().to_lowercase() == title.to_lowercase()
         })
     }
 
@@ -426,8 +420,19 @@ impl State {
         if ask.is("private") && self.plan == super::Plan::Free {
             return ask.not_found();
         }
-        let is_draft = ask.body["status"] == "draft";
-        let title = ask.body["title"].as_str().unwrap_or_default();
+        let is_live = ask.body["subtype"] == "live";
+        // A live doc is never a draft.
+        let is_draft = ask.body["status"] == "draft" && !is_live;
+        let title = ask.body["title"].as_str().unwrap_or_default().trim();
+        let untitled = format!("Untitled live doc {}", self.now.format("%Y-%m-%d"));
+        let title = match is_live && title.is_empty() {
+            true => &untitled,
+            false => title,
+        };
+        if !is_draft && title.is_empty() {
+            let why = format!("Could not create content with type {kind}");
+            return ask.refusal(400, &why);
+        }
         if !is_draft && self.has_title(space, kind, title, 0) {
             return title_exists(ask);
         }
@@ -439,13 +444,14 @@ impl State {
                 parent => return no_parent(ask, parent.unwrap_or_default()),
             },
         };
-        let doc = doc_in(&ask.body).unwrap_or_else(|| doc(&[]));
+        let empty = json!({"type": "doc", "version": 1, "content": [{"type": "paragraph"}]});
+        let doc = doc_in(&ask.body).unwrap_or(empty);
         let Some(doc) = self.save(doc) else {
             return unknown_node(ask);
         };
         let parent = parent.filter(|_| kind == "page");
         let mut content = self.content(kind, space, parent, ask.who(), title, doc);
-        content.live = ask.body["subtype"] == "live";
+        content.live = is_live;
         if is_draft {
             content.status = "draft";
         }
@@ -561,12 +567,17 @@ impl State {
             }
             parent => parent,
         };
-        let mut message = Value::String(String::new());
+        let message;
         if it.status == "draft" {
             let now = self.now;
             let content = self.content_mut(id);
             let one = content.versions.last_mut().unwrap();
-            (one.title, one.doc, one.at) = (title.into(), doc, now);
+            (one.title, one.doc, one.at) = (title.trim().into(), doc, now);
+            one.message = ask.body["version"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .into();
+            message = json!(one.message);
             content.status = if is_draft { "draft" } else { "current" };
             self.find_tasks(id);
         } else {

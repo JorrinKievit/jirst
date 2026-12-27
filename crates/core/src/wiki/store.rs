@@ -8,6 +8,7 @@ pub(crate) mod edits;
 mod files;
 mod layout;
 mod macros;
+mod new;
 mod people;
 mod progress;
 mod settings;
@@ -27,12 +28,18 @@ use serde::{Serialize, de::DeserializeOwned};
 pub use self::{
     content::{Lock, Node, Tree},
     drafts::{Unpublished, Unsent},
+    new::NewFile,
 };
 pub(crate) use self::{
-    content::{put_text, read_doc, read_text},
+    content::{put_content, put_text, read_content, read_doc, read_text},
     drafts::{layers, put_layers},
     macros::MacroResult,
+    new::{
+        change_texts, copy_file, drop_file, file_is_there, fill_in, goes_to, new_file, real_id,
+        take_real_id,
+    },
     progress::Known,
+    spaces::read_space,
 };
 use crate::store::{DbKey, StoreError, begin, wait_for_others};
 

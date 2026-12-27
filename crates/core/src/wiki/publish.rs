@@ -20,11 +20,11 @@ use serde::{Deserialize, Serialize};
 use ureq::http::Method;
 
 pub use self::store::{BrowserAnswer, BrowserChanges};
-pub(super) use self::store::{cancel, fetched_for};
+pub(super) use self::store::{cancel, fetched_for, publish, sent_as_first, start_first};
 use super::{
     Asked, Content, Text, Version,
     calls::{
-        comments, pages,
+        V1, comments, pages,
         pages::{draft_body, save_body},
     },
     compare::has_changes,
@@ -99,7 +99,7 @@ fn is_same(a: &Text, b: &Text) -> bool {
 }
 
 /// Whether nothing of it can have been done.
-fn is_refusal(halt: &Halt) -> bool {
+pub(super) fn is_refusal(halt: &Halt) -> bool {
     matches!(
         halt,
         Halt::Asked(Asked::Gone | Asked::NotAllowed | Asked::Refused { .. })
@@ -177,9 +177,13 @@ impl WikiSyncer {
         };
         if edit.data["restore"] == true {
             // It is back, and that was asked for once.
-            let mut data = edit.data.clone();
-            data["restore"] = false.into();
-            self.store.set_edit_data(edit.id, &data)?;
+            self.store.is_restored(edit.id)?;
+        }
+        if page.status == super::Life::Draft
+            && let Some(below) = edit.data["below"].as_u64()
+            && page.parent != Some(below)
+        {
+            return self.move_draft(&page, below);
         }
         let unreadable = || Asked::Unexpected("a page without a text that Jirst can read".into());
         let text = text.ok_or_else(unreadable)?;
@@ -215,15 +219,14 @@ impl WikiSyncer {
                 answer: fetched.version,
                 fetched: fetched.clone(),
             };
-            return Ok(Some(
-                match self.store.start_sending(edit.id, &sent, self.now())? {
-                    true => {
-                        self.made(edit, &sent, &fetched, Answer::Came)?;
-                        Next::Done
-                    }
-                    false => Next::Dropped,
-                },
-            ));
+            if !self
+                .store
+                .start_sending(edit.id, &page, &sent, self.now())?
+            {
+                return Ok(None);
+            }
+            self.made(edit, &sent, &fetched, Answer::Came)?;
+            return Ok(Some(Next::Done));
         }
         let sent = Sent {
             fetched,
@@ -232,10 +235,27 @@ impl WikiSyncer {
             is_live: page.live,
             answer: None,
         };
-        if !self.store.start_sending(edit.id, &sent, self.now())? {
-            return Ok(Some(Next::Dropped));
+        if !self
+            .store
+            .start_sending(edit.id, &page, &sent, self.now())?
+        {
+            return Ok(None);
         }
         self.send_text(edit, &page, sent)
+    }
+
+    /// Its text may only be public at the place that this person chose.
+    fn move_draft(&mut self, page: &Content, below: u64) -> Result<Option<Next>, Halt> {
+        let path = format!("{V1}/content/{}/move/append/{below}", page.id);
+        match self.write_as_often(|client| client.change(Method::PUT, &path, None)) {
+            Ok(_) => Ok(None),
+            Err((Halt::Asked(Asked::Gone), _)) => {
+                self.check_sign_in()?;
+                Ok(Some(refuse(Why::NoPlace)))
+            }
+            Err((Halt::Asked(Asked::NotAllowed), _)) => Ok(Some(refuse(Why::NotHere))),
+            Err((halt, _)) => Err(halt),
+        }
     }
 
     fn send_text(
@@ -269,7 +289,7 @@ impl WikiSyncer {
                 }
                 return match is_conflict(&halt) {
                     true => Ok(None),
-                    false => Err(halt),
+                    false => self.maybe_title(page, &sent.text.title, halt).map(Some),
                 };
             }
         };
@@ -421,15 +441,23 @@ impl WikiSyncer {
 
     /// Brings a page back from the trash, with the text that it had.
     fn restore(&mut self, edit: &WikiEdit, page: &Content) -> Result<Option<Next>, Halt> {
-        let Some(text) = self.look_anywhere(page.id)?.and_then(|it| it.1) else {
-            return Ok(Some(refuse(Why::Trashed)));
-        };
         self.store.forget_sent(edit.id)?;
+        Ok(match self.bring_back(page.id)? {
+            true => None,
+            false => Some(refuse(Why::Trashed)),
+        })
+    }
+
+    /// `false` when it has no text that Jirst can send along.
+    pub(super) fn bring_back(&mut self, id: u64) -> Result<bool, Halt> {
+        let Some((page, Some(text))) = self.look_anywhere(id)? else {
+            return Ok(false);
+        };
         let number = text.version.map_or(1, |it| it.number + 1);
-        let body = save_body(page, &text.title, &text.doc, number, "");
-        self.write_again(Method::PUT, &place(page)?, &body)
+        let body = save_body(&page, &text.title, &text.doc, number, "");
+        self.write_again(Method::PUT, &place(&page)?, &body)
             .map_err(|(halt, _)| halt)?;
-        Ok(None)
+        Ok(true)
     }
 
     /// After the text arrived: comments that came in between get their place back, and old changes

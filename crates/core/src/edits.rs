@@ -29,11 +29,14 @@ pub(crate) use create::differences;
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
 pub(crate) use fields::{moved_sprint, subtasks};
+pub(crate) use files::{
+    FILE_CHANGED, Outgoing, Real, UPLOAD_LIMIT, Upload, change_pictures, mark_of, marks_in,
+    name_of, new_ids,
+};
 pub use files::{
     FileFrom, NewFile, bring_along, mark_in, name_in_jira, new_mark, picture_names, waiting_id,
     without_waiting,
 };
-pub(crate) use files::{UPLOAD_LIMIT, Upload, new_ids};
 pub use lifecycle::MoveTo;
 pub(crate) use lifecycle::{is_deleted, is_hidden};
 pub use many::{MOST_AT_ONCE, Move, shared_fields, shared_moves};

@@ -50,9 +50,10 @@ impl Step for Rename {
                 (format!("{V2}/blogposts/{}", page.id), body)
             }
         };
-        match to.write(edit, Method::PUT, &path, &body)? {
-            Some(_) => Ok(Next::Done),
-            None => Ok(Next::Dropped),
+        match to.write(edit, Method::PUT, &path, &body) {
+            Ok(Some(_)) => Ok(Next::Done),
+            Ok(None) => Ok(Next::Dropped),
+            Err(halt) => to.maybe_title(&page, title, halt),
         }
     }
 
