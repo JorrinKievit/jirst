@@ -21,6 +21,7 @@ use crate::{
         dates::{Clock, increment},
     },
     search::fold,
+    wiki::{Content, Kind, Space},
 };
 
 /// Everything that CQL finds, except people.
@@ -53,6 +54,18 @@ impl What {
         What::File,
         What::Space,
     ];
+
+    pub(in crate::wiki) fn of(kind: Kind) -> What {
+        match kind {
+            Kind::Page => What::Page,
+            Kind::Blog => What::Blog,
+            Kind::Folder => What::Folder,
+            Kind::Whiteboard => What::Whiteboard,
+            Kind::Database => What::Database,
+            Kind::Link => What::Link,
+            Kind::Slides => What::Slides,
+        }
+    }
 
     /// How CQL calls it.
     pub fn name(self) -> &'static str {
@@ -97,7 +110,29 @@ pub struct Page<'a> {
     pub has_text: bool,
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
+    /// From the copy. `has_text` is about a page or blog post, because the others have none.
+    pub(in crate::wiki) fn of(it: &'a Content, has_text: bool) -> Page<'a> {
+        Page {
+            id: it.id,
+            what: What::of(it.kind),
+            space: it.space,
+            parent: Some(it.parent),
+            title: &it.title,
+            live: it.live,
+            made: it.made,
+            made_by: it.made_by.as_deref(),
+            changed: it.changed(),
+            changed_by: it.changed_by.as_deref(),
+            owner: it.owner.as_deref(),
+            labels: it.extras.as_ref().map(|it| &*it.labels),
+            starred: it.extras.as_ref().map(|it| it.starred),
+            watched: None,
+            mentions: None,
+            has_text: has_text || !matches!(it.kind, Kind::Page | Kind::Blog),
+        }
+    }
+
     fn hit(&self) -> Hit {
         Hit {
             what: self.what,
@@ -116,6 +151,21 @@ pub struct Area<'a> {
     pub kind: &'a str,
     pub categories: Option<&'a [String]>,
     pub starred: Option<bool>,
+}
+
+impl<'a> Area<'a> {
+    /// From the copy.
+    pub(in crate::wiki) fn of(it: &'a Space) -> Area<'a> {
+        Area {
+            id: it.id,
+            key: &it.key,
+            title: &it.name,
+            // The copy doesn't have the others, and an unknown one makes the query ask Confluence.
+            kind: if it.personal { "personal" } else { "" },
+            categories: it.categories.as_deref(),
+            starred: it.starred,
+        }
+    }
 }
 
 /// What a query needs from the local copy.

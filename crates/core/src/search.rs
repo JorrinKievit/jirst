@@ -383,14 +383,18 @@ fn fit_key(typed: &str, key: &str) -> Option<i64> {
     fits.then_some(if key.len() == typed.len() { 0 } else { 1 })
 }
 
-fn fit_summary(typed: &str, words: &[Term], summary: &str) -> Option<i64> {
+pub(crate) fn fit_summary(typed: &str, words: &[Term], summary: &str) -> Option<i64> {
     let starts_word = |text: &str| {
         summary.match_indices(text).any(|(at, _)| {
             let before = summary[..at].chars().next_back();
             before.is_none_or(|c| !c.is_alphanumeric())
         })
     };
-    // Only when there is one, because this runs for every work item.
+    // This runs for every work item, and few have even the words of a phrase.
+    let is_there = |word: &Term| word.text.split(' ').all(|it| summary.contains(it));
+    if !words.iter().all(is_there) {
+        return None;
+    }
     let has_phrase = words.iter().any(|it| it.is_phrase);
     let spaced = has_phrase.then(|| {
         let words: Vec<&str> = words_of(summary).collect();
@@ -398,7 +402,7 @@ fn fit_summary(typed: &str, words: &[Term], summary: &str) -> Option<i64> {
     });
     let has = |word: &Term| match &spaced {
         Some(spaced) if word.is_phrase => spaced.contains(&format!(" {} ", word.text)),
-        _ => summary.contains(&word.text),
+        _ => true,
     };
     if !words.iter().all(has) {
         None
@@ -406,6 +410,8 @@ fn fit_summary(typed: &str, words: &[Term], summary: &str) -> Option<i64> {
         Some(0)
     } else if starts_word(typed) {
         Some(1)
+    } else if words.len() == 1 && !has_phrase && words[0].text == typed {
+        Some(3)
     } else if words
         .iter()
         .all(|word| word.is_phrase || starts_word(&word.text))

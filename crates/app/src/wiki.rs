@@ -9,14 +9,19 @@ pub mod commands;
 pub mod copy;
 pub mod edit;
 mod edit_bar;
+pub mod finder;
 mod header;
 pub mod hover;
 pub mod keys;
+pub mod labels;
 pub mod links;
 mod macros;
 mod outline;
 pub mod page;
+pub mod results;
 pub mod screens;
+pub mod search;
+mod search_filters;
 pub mod side;
 pub mod side_panel;
 pub mod tree;
@@ -26,6 +31,8 @@ pub mod tree_view;
 mod edit_tests;
 #[cfg(test)]
 mod page_tests;
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -38,17 +45,19 @@ use gpui_kit::{
 };
 use jirst_core::{
     session::Session,
-    wiki::{WikiCommand, WikiEvent},
+    wiki::{WikiCommand, WikiEvent, WikiSync},
 };
 
-use self::{copy::WikiCopy, page::PageView, side::Side, tree_view::TreeView};
-use crate::shell::{Reader, Shell};
+use self::{copy::WikiCopy, finder::Finder, page::PageView, side::Side, tree_view::TreeView};
+use crate::shell::{LocalCopy, Shell};
 
 /// What the main window keeps for the side of Confluence.
 pub(crate) struct Wiki {
     pub copy: WikiCopy,
     /// From the first time that someone is on that side.
     pub tree: Option<Entity<TreeView>>,
+    /// For everything that searches.
+    pub finder: Entity<Finder>,
     pub side: side_panel::SidePanel,
     /// How far someone was in pages whose view is gone, for "Back".
     pub places: Places,
@@ -63,10 +72,13 @@ pub(crate) struct Wiki {
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
 
 impl Wiki {
-    pub fn new(session: &Session, reader: Reader) -> Wiki {
+    pub fn new(session: &Session, jira: &LocalCopy, sync: Option<&WikiSync>, cx: &mut App) -> Wiki {
+        let copy = WikiCopy::new(session, jira.reader());
+        let finder = Finder::new(session, copy.clone(), jira.clone(), sync);
         Wiki {
-            copy: WikiCopy::new(session, reader),
+            copy,
             tree: None,
+            finder: cx.new(|_| finder),
             side: side_panel::SidePanel::default(),
             places: Places::default(),
             is_signed_out: false,

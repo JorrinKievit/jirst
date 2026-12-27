@@ -136,31 +136,66 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 ### Task 3: Search (C18)
 
-**Files:** Create `crates/app/src/wiki/{search,search_filters,labels}.rs`, `crates/core/src/wiki/find.rs`. Modify `crates/app/src/palette.rs` by one source.
+**Files:** `crates/core/src/wiki/{find,calls/search}.rs`, `crates/app/src/wiki/{finder,results,search,search_filters,labels}.rs`, `crates/app/src/palette/confluence.rs`.
 
-**Public:** `find::quick(store, words, now) -> Vec<Found>`, `find::advanced(store, &Filters, now) -> Found`; `Filters { words, spaces, kinds, people, changed, labels, under, titles_only, archived }`.
+**Public:** `find::Known::read(store)` is everything that search needs in memory. `find::quick(store, &known, typed, max) -> Quick` is for the palette, `find::advanced(store, &known, &Search, &now) -> Found` for the page, with `find::rows(…)` for what a result shows. `Search::{Filters(Filters), Cql(String)}`, where `Filters { words, titles_only, archived, fields, sort }` has the same `FieldFilter`s as Jira. `find::labels(&known, space)` and `find::related(&known, space, &labels)`. `calls::search::look(ask, site, &search, next)` asks Confluence. In the app, `Shell::wiki.finder` keeps one `Known` for everyone, `Results` is the list for any `Search`, and `Shell::search_confluence(words, …)` opens the page.
 
 **Behaviour**
 - **Quick search** in the palette: content, spaces, people and files. Title before text, starting before containing, recent and starred higher. With an empty box: what you opened last. Capitals and accents don't matter.
-- **Advanced search:** Enter on "Search for …". Filters as in Confluence, results with the words marked, the parents, who and when, and a preview at the side. "Sort by": best, last changed, created. The filters are also shown as CQL, which can be changed.
-- What the copy can't answer (texts that aren't stored, the content of files, unknown fields) goes to Confluence, below the first results with "Also in Confluence", so nothing jumps.
+- **Advanced search:** Enter on "Search Confluence for …". Filters as in Confluence, results with the words marked, the parents, who and when. "Sort by": best, last changed, created. The filters are also shown as CQL, which can be changed.
+- What the copy can't answer (texts that aren't stored, the content of files, comments, unknown fields) goes to Confluence, below the first results with "Also in Confluence", so nothing jumps.
 - The filter on people goes to Confluence as well, because the copy only knows who made a page and who changed it last. The list of labels and its counts say so while the labels are still coming in.
 - A search can be saved under a name, on this computer.
-- **With C17:** the preview at the side and Alt+Enter.
-- Comments are a kind too. The words of the copy don't have them, so those hits come from Confluence.
+- Alt+Enter, Alt with a click and the menu of a result open it in the side panel, which is the preview.
 - **Labels:** all labels of a space or of the site with how often they are used, as a list or by size, and content with one or several of them.
+- **With C22:** the overview of a space, which quick search opens, gets something to show. **With C23:** a file opens in the viewer. **With C54:** a person has a profile. Until then: the page that has the file, and the screen that says Jirst can't show it yet.
 
-**Help** (`search-for-pages-and-posts`, `confluence-search-syntax`, `use-labels-to-organize-your-content`): each filter and sentence. Whiteboards and slides are found by title. Left out: an answer from Rovo.
+**Decided**
+- The palette answers in the thread of the screen, from memory and the index of words, so an older answer can't come after a newer one. The page asks on another thread, and a new question ends the one before it.
+- `Known` is read again at most once a second while sync brings news. Something that is gone leaves it at once, and leaves the results, also what Confluence gave.
+- Words are joined by "or", as Confluence does, and the last one can be half typed. Results with all of the words in the title come first.
+- New results that sync brings while someone looks come at the end. The next search orders them.
+- Confluence is asked half a second after the last change, and not at all when the copy is sure.
+- CQL that someone wrote stays when they look at the filters, until they change a filter. The filters don't follow it, because most queries don't fit in them.
+- A search is kept in the copy of Jira, because "Copy again" throws away the settings of the Confluence copy. The title of a page in "Pages under" isn't stored with it: someone can lose the right to see that page.
+- "Include archived spaces" is about spaces, as on the help page. Archived pages aren't found, in Confluence neither.
+- Several labels stand in one screen as words with a space between them, because a label can't have one in it. All of them have to be there, as in Confluence.
+- On the side of Jira a page opens on the main screen, also with Alt, because the side panel belongs to the side of Confluence.
+
+**Help**, read sentence by sentence on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| `search-for-pages-and-posts`: `/` or a click opens search, with what you saw last, and Enter opens "Advanced search" | `/` and Ctrl+K open the palette, which has both |
+| Quick results are pages, posts, whiteboards, slides, people, files and spaces | Built. Whiteboards, databases and slides are found by title |
+| Results have the words marked, when they changed and where they are | Built, also who changed them |
+| Filters: space with "include archived spaces", contributor, type, last modified, label, pages under, titles only | Built. Several choices in one filter are joined by "or" |
+| Filter on what a comment or file says | Built through Confluence |
+| An answer from Rovo, and results from other products | Left out: no API |
+| `confluence-search-syntax`: quotes, `AND`, `OR` and `NOT` in capitals, brackets, `?` and `*` inside or at the end of a word, signs that are ignored | Built, in the palette only quotes. For fuzzy, near and range searches the copy has only the words, and Confluence answers the rest below them |
+| `use-labels-to-organize-your-content`: a click on a label shows what has it, all labels of a space or the site, popular labels by size, several labels together | Built. Adding and removing labels is C34 |
+| `find-content-in-confluence-cloud`: recent, starred, the tree, search | Search is this block, the others are C21 and C16 |
+| `insert-the-labels-list-macro`, `insert-the-popular-labels-macro`, `insert-the-related-labels-macro` | The page has all three: by name, by size, and "Related labels". The macros themselves are C50 |
+| `insert-the-recently-used-labels-macro`: the labels that were added last, by whom and where | Left out here: the copy doesn't know when a label was added. The macro is C50 |
+
+Measured with `make_wiki_site` in a release build on Windows, while other builds were running: a letter in the palette takes 6 to 47 ms, and a phrase that every text has the words of 79 ms. The page "Search" takes 120 to 270 ms for words that are in 20,000 pages, outside the thread of the screen. Reading `Known` takes 93 ms, also outside it.
+
+Open: suggestions while someone writes CQL. C08 has `cql::suggest` for it, and this page has a plain field.
 
 | Test | Asserts |
 |---|---|
-| `per_letter` | 20,000 pages, 50 ms, and an older answer never replaces a newer one |
+| `per_letter` | each letter its own answer, and an older one never replaces a newer one. The time for 20,000 pages is above |
 | `accents` | "cafe" finds "Café", and Dutch "ij" isn't special |
 | `strange_input` | `"`, `*`, `NOT`, `(`: no error on screen while typing |
 | `restricted_page` | gone from the copy: gone from the results, also from what was open |
 | `offline` | everything but "Also in Confluence", which says so |
 | `labels_before_the_first_round` | the list says that it isn't complete |
 | `keyboard` | arrows, Enter, Alt+Enter for the side panel |
+| `asks_again_with_the_keyboard`, `back_to_the_result` | "Try again" below 40 results, and the arrows after "Back" |
+| `nothing_here_and_more_there` | Confluence has more to give, which isn't "nothing" |
+| `sorts_in_a_narrow_window` | the number gives way, and the order stays in view |
+| `nothing_jumps`, `only_asks_when_someone_rests` | what sync brings comes at the end, and Confluence gets one question |
+| `as_cql_and_back`, `saved_under_a_name` | the two ways to write a search, and what is stored of it |
 
 ### Task 4: Working out macros (C19)
 
@@ -237,7 +272,7 @@ Left out, because the text of the page has another way to show it: first line an
 - An error waits for "Try again". Without a connection it also goes on by itself once there is one.
 - What is in a macro that Jirst doesn't know stays text of the page until there is a result, and stays when the app is gone. For `excerpt` and `details` that is all until C50, and a hidden one shows nothing.
 - Confluence saves some macros in a line, also a content tree and a search box. One that is alone in its paragraph shows as any other. Between words it shows when its result is one line, and else its name, which opens the browser. An anchor draws nothing.
-- **With C18:** "Find more results" of the content report opens the browser, and will open "Advanced search".
+- "Find more results" of the content report opens the page "Search" (C18) with the same labels, kinds and spaces.
 
 **Help** (all pages of F233, F234 and F241 in [plan 44](2026-12-27-44-confluence-help-pages.md)), read on 2026-12-27.
 
@@ -368,7 +403,7 @@ Tests: `links_to_this_page` (by id, by address, by include), `related_without_la
 - A page that this person can't see is left out of lists, and an include of it says "You can't see this page".
 - A report collects the first header column or row of each table, with the rules of the help page, and sorts numbers and dates as such. A click on a column sorts, 30 rows to a page.
 - An excerpt, an include and a report show where they come from, and update when that page changes.
-- Labels as a list or by size. **With C18:** a click opens the content with that label. **With C54:** people show their card.
+- Labels as a list or by size. A click goes to `WikiScreen::Labels`, which C18 built. **With C54:** people show their card.
 - The names of parameters come from pages that this block makes on the test site.
 - `include` and `excerpt-include` can name a blog post by its date, as `/2026/12/27/Title`, and a page with `ri:page`. `params::page()` of C19 reads neither, so add both here.
 - `contributors` over a tree, or with those who comment, label or watch, goes through `Ask`: the copy only has the last change of each page.

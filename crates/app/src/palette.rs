@@ -1,6 +1,7 @@
 //! The command palette: finds work items, boards, spaces and filters, and does things with the
 //! work item someone is at. What asks for more happens on a page of its own in here.
 
+mod confluence;
 #[cfg(test)]
 mod tests;
 
@@ -13,8 +14,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Pixels,
-    Render, RenderOnce, Role, SharedString, Subscription, Task, WeakEntity, Window,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyDownEvent, Modifiers, Pixels, Render, RenderOnce, Role, SharedString, Subscription, Task,
+    WeakEntity, Window,
     assets::IconName,
     base::{TestSupportExt, actions::Cancel},
     component::{
@@ -41,6 +43,7 @@ use jirst_core::{
     search::{self, FoundIn, Part, Typed, around, fit},
     site::SiteUrl,
     store::{Store, Viewed},
+    wiki::find::{Of, Quick},
 };
 
 use crate::{
@@ -82,16 +85,27 @@ enum Kind {
     Boards,
     Spaces,
     Filters,
+    // Those of Confluence.
+    Content,
+    WikiSpaces,
+    People,
+    Files,
 }
 
 impl Kind {
-    const ALL: [Kind; 5] = [
-        Kind::Items,
-        Kind::Actions,
-        Kind::Boards,
-        Kind::Spaces,
-        Kind::Filters,
-    ];
+    const JIRA: [Kind; 4] = [Kind::Items, Kind::Boards, Kind::Spaces, Kind::Filters];
+    const CONFLUENCE: [Kind; 4] = [Kind::Content, Kind::WikiSpaces, Kind::People, Kind::Files];
+
+    /// In the order on screen. What fits the side that is open comes first.
+    fn all(side: Side) -> Vec<Kind> {
+        let (here, there) = match side {
+            Side::Jira => (Kind::JIRA, Kind::CONFLUENCE),
+            Side::Confluence => (Kind::CONFLUENCE, Kind::JIRA),
+        };
+        let mut all = [here, there].concat();
+        all.insert(1, Kind::Actions);
+        all
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -100,6 +114,18 @@ impl Kind {
             Kind::Boards => "Boards",
             Kind::Spaces => "Spaces",
             Kind::Filters => "Filters",
+            Kind::Content => "Content",
+            Kind::WikiSpaces => "Confluence spaces",
+            Kind::People => "People",
+            Kind::Files => "Files",
+        }
+    }
+
+    /// In a sentence.
+    fn in_words(self) -> String {
+        match self {
+            Kind::WikiSpaces => self.name().into(),
+            _ => self.name().to_lowercase(),
         }
     }
 }
@@ -248,6 +274,10 @@ enum Row {
     Browser(String),
     /// An address in Confluence.
     Link(String),
+    /// Something in Confluence, with its address when that is needed to open it.
+    Found(Of, Option<String>),
+    /// The page "Search" of Confluence, with these words.
+    Search(String),
 }
 
 /// A row on the screen.
@@ -270,6 +300,8 @@ enum Look {
         keys: Option<&'static str>,
         /// Whether it asks something more, and the palette stays open.
         has_more: bool,
+        /// The text around what someone typed.
+        piece: Option<Rc<Piece>>,
     },
     Item {
         kind: WorkType,
@@ -281,27 +313,26 @@ enum Look {
 }
 
 struct Piece {
-    copy: LocalCopy,
-    key: String,
-    typed: String,
-    found_in: FoundIn,
+    read: Box<dyn Fn() -> Option<[String; 3]>>,
     text: OnceCell<Option<[String; 3]>>,
 }
 
 impl Piece {
     fn text(&self) -> Option<&[String; 3]> {
-        let read = || {
-            let copy = self.copy.store.borrow();
-            let item = copy.as_ref()?.work_item(&self.key).ok()??;
-            if self.found_in == FoundIn::Description {
-                return around(&self.typed, &adf::plain(&item.fields["description"]));
-            }
-            let comments = item.fields["comment"]["comments"].as_array()?;
-            let mut texts = comments.iter().map(|it| adf::plain(&it["body"]));
-            texts.find_map(|text| around(&self.typed, &text))
-        };
-        self.text.get_or_init(read).as_ref()
+        self.text.get_or_init(|| (self.read)()).as_ref()
     }
+}
+
+/// The text around `typed` in a work item.
+fn in_item(copy: &LocalCopy, key: &str, typed: &str, found_in: FoundIn) -> Option<[String; 3]> {
+    let copy = copy.store.borrow();
+    let item = copy.as_ref()?.work_item(key).ok()??;
+    if found_in == FoundIn::Description {
+        return around(typed, &adf::plain(&item.fields["description"]));
+    }
+    let comments = item.fields["comment"]["comments"].as_array()?;
+    let mut texts = comments.iter().map(|it| adf::plain(&it["body"]));
+    texts.find_map(|text| around(typed, &text))
 }
 
 struct Group {
@@ -367,6 +398,8 @@ pub struct Palette {
     asked: Option<Asked>,
     /// With `JIRST_TIMING=1`, when the last key came in.
     typed: Option<Instant>,
+    /// `None` without a Confluence.
+    wiki: Option<confluence::Wiki>,
     _following: Subscription,
 }
 
@@ -402,11 +435,16 @@ impl Palette {
             ..places
         };
         let questions = shell.editing.questions.clone();
+        let finder = shell.has_confluence().then(|| shell.wiki.finder.clone());
+        let open_page = shell.open_page().map(|it| it.read(cx).id);
         let shell = cx.weak_entity();
         cx.new(|cx| {
             let following = cx.observe(&board_area, |this: &mut Palette, _, cx| {
                 this.refresh(cx);
             });
+            if let Some(finder) = &finder {
+                Palette::follow_finder(finder, cx);
+            }
             let mut palette = Palette {
                 shell,
                 copy,
@@ -428,6 +466,11 @@ impl Palette {
                 select_nothing: false,
                 asked: None,
                 typed: None,
+                wiki: finder.map(|finder| confluence::Wiki {
+                    finder,
+                    open: open_page,
+                    found: Quick::default(),
+                }),
                 _following: following,
             };
             palette.build(None, cx);
@@ -494,6 +537,13 @@ impl Palette {
     // What is in the list.
 
     fn build(&mut self, selected: Option<Row>, cx: &mut Context<Self>) {
+        let most = if matches!(self.page, Page::Everything) {
+            FEW
+        } else {
+            MANY
+        };
+        let typed = self.text().0.to_string();
+        self.look_in_confluence(&typed, most + 1, cx);
         let (text, without_actions) = self.text();
         let has_text = !text.is_empty();
         let mut is_cut = false;
@@ -505,7 +555,7 @@ impl Palette {
         self.groups = match &self.page {
             Page::Everything => {
                 let mut groups = Vec::new();
-                for kind in Kind::ALL {
+                for kind in Kind::all(self.places.side) {
                     if kind == Kind::Actions && without_actions {
                         continue;
                     }
@@ -519,18 +569,25 @@ impl Palette {
                         continue;
                     }
                     let mut lines = self.lines(kind, text, few + 1, cx);
-                    if lines.len() > few {
+                    if kind == Kind::Content {
+                        // The page "Search" has the others.
                         lines.truncate(few);
-                        let label = format!("Show all {}", kind.name().to_lowercase());
+                    } else if lines.len() > few {
+                        lines.truncate(few);
+                        let label = format!("Show all {}", kind.in_words());
                         let icon = Some(IconName::Ellipsis);
                         let mut line = plain(Row::All(kind), label, icon, i64::MAX);
                         line.asks_more();
                         lines.push(line);
                     }
+                    if kind == Kind::Content {
+                        lines.extend(self.search_line(text));
+                    }
                     let title = match kind {
                         Kind::Items if text.is_empty() => "Recently viewed",
                         Kind::Spaces if text.is_empty() => "Recent spaces",
                         Kind::Filters if text.is_empty() => "Recent filters",
+                        Kind::Content if text.is_empty() => "Recently opened in Confluence",
                         kind => kind.name(),
                     };
                     groups.push(Group {
@@ -624,6 +681,9 @@ impl Palette {
                     Some(plain(row, &filter.name, Some(IconName::Funnel), fit))
                 });
                 sorted(all.collect(), max)
+            }
+            Kind::Content | Kind::WikiSpaces | Kind::People | Kind::Files => {
+                self.in_confluence(kind, text, cx)
             }
         }
     }
@@ -1003,11 +1063,9 @@ impl Palette {
             label += &format!(", {name}");
         }
         let piece = piece.map(|(typed, found_in)| {
+            let (copy, key, typed) = (self.copy.clone(), key.to_string(), typed.to_string());
             Rc::new(Piece {
-                copy: self.copy.clone(),
-                key: key.to_string(),
-                typed: typed.into(),
-                found_in,
+                read: Box::new(move || in_item(&copy, &key, &typed, found_in)),
                 text: OnceCell::new(),
             })
         });
@@ -1122,6 +1180,7 @@ impl Palette {
         if has_nothing && self.query.trim().is_empty() {
             parts.insert(0, "Nothing found".into());
         }
+        parts.extend(self.about_confluence(cx).map(String::from));
         if self.is_cut {
             parts.push(format!("The first {MANY}, type to find others"));
         }
@@ -1243,7 +1302,8 @@ impl Palette {
         self.close_and(window, cx, |_, _, _| {});
     }
 
-    fn choose(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+    /// Does what the row says. `how` is for what can open at the side.
+    fn choose(&mut self, row: Row, how: How, window: &mut Window, cx: &mut Context<Self>) {
         // Escape comes back to it, also after a click.
         self.select = Some(row.clone());
         match row {
@@ -1284,7 +1344,17 @@ impl Palette {
             Row::Link(url) => {
                 let link = Link::new(url.into(), false);
                 self.close_and(window, cx, |shell, window, cx| {
-                    shell.follow_link(&link, How::Here, window, cx);
+                    shell.follow_link(&link, how, window, cx);
+                });
+            }
+            Row::Found(of, address) => {
+                self.close_and(window, cx, |shell, window, cx| {
+                    shell.open_found(&of, address.as_deref(), how, window, cx);
+                });
+            }
+            Row::Search(words) => {
+                self.close_and(window, cx, |shell, window, cx| {
+                    shell.search_confluence(Some(words), window, cx);
                 });
             }
             Row::Space(id) => self.go(Page::Space(id), window, cx),
@@ -1306,6 +1376,27 @@ impl Palette {
                 }
             }
             Row::Entry(name) => self.enter(name, window, cx),
+        }
+    }
+
+    /// Alt or Ctrl with Enter opens content at the side. The list itself only knows Enter alone.
+    fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let how = self.how(key.modifiers, cx);
+        if key.key != "enter" || how == How::Here {
+            return;
+        }
+        if let Some(row) = self.selected(cx).filter(Row::opens_beside) {
+            cx.stop_propagation();
+            self.choose(row, how, window, cx);
+        }
+    }
+
+    /// On the side of Jira there is no side panel for content.
+    fn how(&self, keys: Modifiers, cx: &App) -> How {
+        match self.places.side {
+            Side::Jira => How::Here,
+            Side::Confluence => How::of(keys, cx),
         }
     }
 
@@ -1388,7 +1479,7 @@ impl Palette {
 
     fn command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let placeholder = match &self.page {
-            Page::Only(kind) => format!("Search {}", kind.name().to_lowercase()),
+            Page::Only(kind) => format!("Search {}", kind.in_words()),
             Page::Space(_) => "Search boards".into(),
             Page::Sprints(None) => "Search sprints".into(),
             Page::Sprints(Some(_)) => "Search actions".into(),
@@ -1445,7 +1536,10 @@ impl Palette {
             .on_confirm(move |at, window, cx| {
                 let row = rows.get(at.section).and_then(|rows| rows.get(at.row));
                 if let Some(row) = row.cloned() {
-                    let _ = that.update(cx, |this, cx| this.choose(row, window, cx));
+                    let _ = that.update(cx, |this, cx| {
+                        let how = this.how(window.modifiers(), cx);
+                        this.choose(row, how, window, cx);
+                    });
                 }
             });
         for group in groups {
@@ -1575,11 +1669,17 @@ impl Line {
                 about,
                 keys,
                 has_more,
+                piece,
             } => {
                 let keys = keys.map(|keys| Kbd::label(shortcuts::spoken(keys)));
                 let more = Icon::new(IconName::ChevronRight).xsmall().text_color(muted);
                 line.children(icon.map(|icon| Icon::new(icon).size_3p5().text_color(muted)))
-                    .child(div().min_w_0().child(name("title", self.title.clone())))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(name("title", self.title.clone()))
+                            .children(piece.as_ref().and_then(|it| draw_piece(it, cx))),
+                    )
                     .children(about.clone().map(|about_text| {
                         // A long title doesn't leave it with only "…".
                         let about = div().flex_shrink_0().max_w(px(160.));
@@ -1608,22 +1708,7 @@ impl Line {
                 status,
                 piece,
             } => {
-                let piece = piece.as_ref().and_then(|piece| piece.text());
-                let piece = piece.map(|[before, word, after]| {
-                    let emphasis = div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD);
-                    let emphasis = emphasis.text_color(cx.roles().text);
-                    h_flex()
-                        .min_w_0()
-                        .gap(px(3.))
-                        .overflow_hidden()
-                        .text_xs()
-                        .text_color(muted)
-                        .when(!before.is_empty(), |piece| {
-                            piece.child(div().flex_shrink_0().child(before.clone()))
-                        })
-                        .child(emphasis.child(word.clone()))
-                        .child(div().min_w_0().truncate().child(after.clone()))
-                });
+                let piece = piece.as_ref().and_then(|it| draw_piece(it, cx));
                 line.child(kind.icon(cx))
                     .child(
                         v_flex()
@@ -1647,6 +1732,25 @@ impl Line {
             }
         }
     }
+}
+
+/// `None` when the text isn't there any more.
+fn draw_piece(piece: &Piece, cx: &App) -> Option<Div> {
+    let [before, word, after] = piece.text()?;
+    let emphasis = div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD);
+    let emphasis = emphasis.text_color(cx.roles().text);
+    let line = h_flex()
+        .min_w_0()
+        .gap(px(3.))
+        .overflow_hidden()
+        .text_xs()
+        .text_color(cx.roles().text_muted)
+        .when(!before.is_empty(), |piece| {
+            piece.child(div().flex_shrink_0().child(before.clone()))
+        })
+        .child(emphasis.child(word.clone()))
+        .child(div().min_w_0().truncate().child(after.clone()));
+    Some(line)
 }
 
 /// Takes back what was typed in the field of a list. `false` when that is nothing.
@@ -1680,6 +1784,7 @@ fn plain(row: Row, label: impl Into<SharedString>, icon: Option<IconName>, fit: 
             about: None,
             keys: None,
             has_more: false,
+            piece: None,
         },
     }
 }
@@ -1751,6 +1856,7 @@ impl Render for Palette {
             .overflow_hidden()
             .w(WIDTH.min(size.width - px(32.)))
             .capture_action(cx.listener(Self::escape))
+            .capture_key_down(cx.listener(Self::press))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.close_and(window, cx, |_, _, _| {});
             }))

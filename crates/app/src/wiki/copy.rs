@@ -240,6 +240,9 @@ impl Shell {
         }
         self.tell_pages(&event, cx);
         self.tell_tree(&event, cx);
+        self.wiki
+            .finder
+            .update(cx, |finder, cx| finder.hear(&event, cx));
         match event {
             WikiEvent::Unreadable { loses_drafts } => self.offer_copy_again(loses_drafts, cx),
             WikiEvent::NeedsUpdate => {

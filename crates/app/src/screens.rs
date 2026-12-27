@@ -827,6 +827,7 @@ impl Shell {
         // What had the keyboard is gone, and Tab would start above the screen.
         if was_in_view && window.focused(cx) == before {
             let page = self.open_page().map(|it| it.read(cx).focus(cx));
+            let page = page.or_else(|| self.back_in_results(cx));
             let to = page.or_else(|| self.screens.view().map(|_| self.view_focus.clone()));
             to.unwrap_or_else(|| self.board_area.read(cx).focus.clone())
                 .focus(window, cx);

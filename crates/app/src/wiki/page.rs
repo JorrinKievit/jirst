@@ -291,7 +291,8 @@ impl PageView {
         let is_signed_out = shell.wiki.is_signed_out;
         let sync = shell.sync.as_ref().and_then(|it| it.wiki());
         let questions = sync.map(|it| it.ask());
-        let common = shell.wiki.macros.clone();
+        let mut common = shell.wiki.macros.clone();
+        common.shell = Some(weak.clone());
         if let Some(questions) = &questions {
             common.asks(questions.clone());
         }

@@ -622,6 +622,37 @@ fn report(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn more_of_a_report(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let all: Vec<Content> = (100..130)
+        .map(|id| Content {
+            extras: Some(Extras {
+                labels: vec!["vat".into()],
+                ..Extras::default()
+            }),
+            ..content(id, &format!("Report {id}"))
+        })
+        .collect();
+    let mut rest: Vec<Content> = [1, 2, 3, 4].map(|id| content(id, "Other")).into();
+    rest[0].parent = None;
+    rest.push(content(PAGE, "With macros"));
+    rest.iter_mut()
+        .for_each(|it| it.extras = Some(Extras::default()));
+    put(&mut app, &all);
+    let params = [("labels", "vat,tax"), ("maxResults", "5")];
+    show(&mut app, vec![makro("content-report-table", &params)]);
+    put(&mut app, &rest);
+    tells(&mut app, WikiEvent::ExtrasComplete);
+    app.click("report-more");
+    app.wait(Duration::from_secs(2));
+    settle(&mut app);
+    // All of them, with the filters that find them.
+    let count = app.window(|window, _| window.find("result-count").label().unwrap().to_string());
+    assert!(count.starts_with("30 results"), "{count}");
+    assert!(is_on_screen(&mut app, "clear-filters"));
+}
+
+#[gpui_kit::test]
 fn updates_get_longer(cx: &mut TestAppContext) {
     let mut app = open(cx);
     let all: Vec<Content> = (100..140)

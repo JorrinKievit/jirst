@@ -47,6 +47,10 @@ pub trait Offers {
     fn field(&self, id: &str, cx: &App) -> FilterOn;
     /// What there is to choose from in a field.
     fn options(&self, field: &str, test: Option<&Test>, cx: &App) -> Vec<Found>;
+    /// Whether it is known how often this choice is used.
+    fn has_count(&self, _field: &str, _id: &str) -> bool {
+        true
+    }
     /// What is in front of a choice, by its first id.
     fn look(&self, field: &str, id: &str, cx: &App) -> Look;
     /// What a list that folds says while nothing is chosen.

@@ -87,56 +87,18 @@ pub(super) struct Asked<'a> {
     pub only_others: bool,
 }
 
-fn what(kind: Kind) -> What {
-    match kind {
-        Kind::Page => What::Page,
-        Kind::Blog => What::Blog,
-        Kind::Folder => What::Folder,
-        Kind::Whiteboard => What::Whiteboard,
-        Kind::Database => What::Database,
-        Kind::Link => What::Link,
-        Kind::Slides => What::Slides,
-    }
-}
-
 impl Pages for Asked<'_> {
     fn pages(&self) -> Vec<Page<'_>> {
         if self.only_others {
             return Vec::new();
         }
-        let all = self.site.all.iter().map(|it| Page {
-            id: it.id,
-            what: what(it.kind),
-            space: it.space,
-            parent: Some(it.parent),
-            title: &it.title,
-            live: it.live,
-            made: it.made,
-            made_by: it.made_by.as_deref(),
-            changed: it.changed(),
-            changed_by: it.changed_by.as_deref(),
-            owner: it.owner.as_deref(),
-            labels: it.extras.as_ref().map(|it| &*it.labels),
-            starred: it.extras.as_ref().map(|it| it.starred),
-            watched: None,
-            mentions: None,
-            // Only pages and blog posts have one.
-            has_text: !matches!(it.kind, Kind::Page | Kind::Blog) || self.texts.contains(&it.id),
-        });
+        let all = self.site.all.iter();
+        let all = all.map(|it| Page::of(it, self.texts.contains(&it.id)));
         all.collect()
     }
 
     fn spaces(&self) -> Vec<Area<'_>> {
-        let all = self.site.spaces.iter().map(|it| Area {
-            id: it.id,
-            key: &it.key,
-            title: &it.name,
-            // The copy doesn't have the others, and an unknown one makes the query ask Confluence.
-            kind: if it.personal { "personal" } else { "" },
-            categories: it.categories.as_deref(),
-            starred: it.starred,
-        });
-        all.collect()
+        self.site.spaces.iter().map(Area::of).collect()
     }
 
     fn has(&self, what: What) -> bool {
@@ -158,7 +120,7 @@ impl Pages for Asked<'_> {
         let ids = self.store.starting(letters).ok()?;
         let hit = |id: u64| {
             let it = self.site.get(id)?;
-            let what = what(it.kind);
+            let what = What::of(it.kind);
             Some(Hit { what, id })
         };
         Some(ids.into_iter().filter_map(hit).collect())

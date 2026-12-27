@@ -736,6 +736,11 @@ fn worked_out(ask: &Ask) -> Vec<&'static str> {
         ]
         .concat(),
         (_, [.., "restriction-state"]) => vec!["allow-self-lockout"],
+        ("GET", ["v1", "search"]) => [
+            &list[..],
+            &["cql", "expand", "excerpt", "includeArchivedSpaces"],
+        ]
+        .concat(),
         ("GET", ["v1", .., "search"]) => [&list[..], &["cql", "expand"]].concat(),
         ("POST", ["v1", .., "copy"]) => vec!["expand"],
         (_, ["v1", "content", _, "label"]) => vec!["name"],

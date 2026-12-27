@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use super::{Contents, SearchBox, preview::text};
 use crate::{
     adf::{Block, Cell as BlockCell, Inline, Look, Marks},
-    wiki::Kind,
+    wiki::{Kind, find::Filters},
 };
 
 /// What a macro shows.
@@ -164,13 +164,14 @@ pub struct Label {
 }
 
 #[derive(Clone)]
-#[cfg_attr(test, derive(Debug))]
 pub struct Table {
     /// Such as "Content with the label vat".
     pub name: String,
     pub columns: Vec<String>,
     pub rows: Vec<TableRow>,
     pub more: bool,
+    /// What finds all of it on the page "Search".
+    pub search: Filters,
     pub gaps: Option<&'static str>,
     pub empty: &'static str,
 }
@@ -395,6 +396,13 @@ impl Row {
         let mut item = vec![Block::paragraph(line)];
         item.extend(self.preview.clone().unwrap_or_default());
         item
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Table {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Table({}, {:?})", self.name, self.rows)
     }
 }
 

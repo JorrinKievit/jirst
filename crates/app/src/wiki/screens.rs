@@ -15,7 +15,11 @@ use crate::{
     screens::{Screen, TopEntry},
     shell::Shell,
     ui::web_link,
-    wiki::page::{PageView, Where},
+    wiki::{
+        labels::Labels,
+        page::{PageView, Where},
+        search::SearchPage,
+    },
 };
 
 /// Spaces, people and content go by their id.
@@ -142,9 +146,16 @@ pub const ENTRIES: &[TopEntry] = &[
 pub fn make(
     screen: &WikiScreen,
     shell: &Shell,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyView {
+    match screen {
+        WikiScreen::Search => return SearchPage::new(shell, window, cx).into(),
+        WikiScreen::Labels { space, label } => {
+            return Labels::new(space.as_deref(), label.as_deref(), shell, window, cx).into();
+        }
+        _ => {}
+    }
     // An older version is for the block that compares them.
     if let WikiScreen::Content {
         id, version: None, ..

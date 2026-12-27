@@ -449,7 +449,7 @@ impl FilterField {
             };
             Pick {
                 look,
-                count: Some(count),
+                count: self.offers.has_count(field, id).then_some(count),
                 ..Pick::new(id, name.to_string(), json!(choice))
             }
         });

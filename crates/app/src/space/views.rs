@@ -39,6 +39,23 @@ pub struct SavedView<T> {
 /// Someone wants to see this.
 pub struct Chosen<T>(pub T);
 
+/// What the button and its list call them.
+pub struct Called {
+    pub button: &'static str,
+    pub all: &'static str,
+    pub name: &'static str,
+    pub new: &'static str,
+    pub mine: &'static str,
+}
+
+const VIEWS: Called = Called {
+    button: "Views",
+    all: "Saved views",
+    name: "Name of this view",
+    new: "Save as new view",
+    mine: "Only you see these. Jira doesn't share its own views.",
+};
+
 /// A name that someone is typing.
 struct Naming {
     /// The place of the view that gets it. `None` for a new one.
@@ -49,6 +66,7 @@ struct Naming {
 
 /// The button with the saved views of one screen.
 pub struct Views<T> {
+    called: Called,
     copy: LocalCopy,
     /// Where they are kept.
     setting: String,
@@ -87,6 +105,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
     pub fn new(kind: &'static str, id: &str, copy: LocalCopy) -> Views<T> {
         let setting = format!("app.views.{kind}.{id}");
         let mut views = Views {
+            called: VIEWS,
             copy,
             setting,
             all: Vec::new(),
@@ -102,6 +121,10 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
         };
         views.read();
         views
+    }
+
+    pub fn called(self, called: Called) -> Views<T> {
+        Views { called, ..self }
     }
 
     /// Another screen of the same space can have changed them.
@@ -228,8 +251,9 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
 
     fn start_name(&mut self, of: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let was = of.and_then(|at| Some(self.all.get(at)?.name.clone()));
+        let hint = self.called.name;
         let input = cx.new(|cx| {
-            let input = InputState::new(window, cx).placeholder("Name of this view");
+            let input = InputState::new(window, cx).placeholder(hint);
             input.default_value(was.unwrap_or_default())
         });
         let typing = cx.subscribe(&input, |this, _, event, cx| {
@@ -313,7 +337,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
         let input = Input::new(&naming.input)
             .id("view-name")
             .small()
-            .aria_label("Name of this view");
+            .aria_label(self.called.name);
         let save = Button::new("save-name").small().label("Save");
         h_flex()
             .gap_1()
@@ -419,7 +443,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
-                    .label("Save as new view")
+                    .label(self.called.new)
                     .on_click(cx.listener(|this, _, window, cx| this.start_name(None, window, cx)));
                 let has_changes = self.open.is_some() && self.is_changed();
                 let changes = has_changes.then(|| {
@@ -464,7 +488,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
         let mine = match (self.can_save, self.unread.is_empty()) {
             (false, _) => "Your saved views can't be read, so what you save here won't be kept.",
             (_, false) => "This Jirst can't read some of your views. They are kept.",
-            _ => "Only you see these. Jira doesn't share its own views.",
+            _ => self.called.mine,
         };
         let mine = div()
             .id("only-mine")
@@ -498,7 +522,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Render for V
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self
             .open_view()
-            .map_or("Views".into(), |it| it.0.to_string());
+            .map_or(self.called.button.into(), |it| it.0.to_string());
         let changed = self.is_changed().then_some(", changed");
         let label = format!("{title}{}", changed.unwrap_or_default());
         let button = Button::new("views")
@@ -507,7 +531,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Render for V
             .max_w(px(240.))
             .icon(IconName::Bookmark)
             .dropdown_caret(true)
-            .accessibility_label(format!("Saved views: {label}"))
+            .accessibility_label(format!("{}: {label}", self.called.all))
             .child(
                 h_flex()
                     .min_w_0()

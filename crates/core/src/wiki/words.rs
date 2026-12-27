@@ -5,7 +5,11 @@ use std::collections::HashSet;
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
-use super::{Store, store::read_doc};
+use super::{
+    Store,
+    cql::{Leaf, Words, is_like},
+    store::read_doc,
+};
 use crate::{
     adf,
     search::{fold, terms},
@@ -15,6 +19,11 @@ use crate::{
 pub(super) const TABLE: &str = "
     CREATE VIRTUAL TABLE words USING fts5(title, body, labels, content='',
         contentless_delete=1, tokenize='unicode61 remove_diacritics 2', prefix='2 3 4');";
+
+/// Every word of the index, for a search with `?` or `*`. It has nothing of its own, and only this
+/// connection sees it.
+pub(super) const VOCABULARY: &str = "
+    CREATE VIRTUAL TABLE temp.vocabulary USING fts5vocab('main', 'words', 'row');";
 
 /// Stores the words of a content from its title, labels and text. `doc` is the text when it's at
 /// hand, which saves unpacking it.
@@ -101,6 +110,90 @@ impl Store {
             Ok(row.get::<_, i64>(0)? as u64)
         })?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The ones of `all` that have what someone looks for in their title, labels or text, or only in
+    /// their title.
+    pub(in crate::wiki) fn having(
+        &self,
+        words: &Words,
+        all: &HashSet<u64>,
+        in_titles: bool,
+    ) -> Result<HashSet<u64>, StoreError> {
+        words.among(all, &mut |leaf| {
+            let Some(query) = self.query_of(leaf)? else {
+                return Ok(HashSet::new());
+            };
+            let columns = if in_titles { "{title} : " } else { "" };
+            let sql = "SELECT rowid FROM words WHERE words MATCH ?1";
+            let mut found = self.db.prepare_cached(sql)?;
+            let ids = found.query_map([format!("{columns}({query})")], |row| {
+                Ok(row.get::<_, i64>(0)? as u64)
+            })?;
+            Ok(ids.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Everything that has at least one of these, best first.
+    pub(in crate::wiki) fn best_first(&self, leaves: &[Leaf]) -> Result<Vec<u64>, StoreError> {
+        let mut parts = Vec::new();
+        for leaf in leaves {
+            parts.extend(self.query_of(leaf)?);
+        }
+        if parts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found = self.fits(&format!("({})", parts.join(" OR ")))?;
+        Ok(found.into_iter().map(|it| it.id).collect())
+    }
+
+    /// In the words of the index, quoted so that nothing in it is an operator. `None` when no word in
+    /// the copy is like it.
+    fn query_of(&self, leaf: &Leaf) -> Result<Option<String>, StoreError> {
+        let any = |all: Vec<String>| format!("({})", all.join(" OR "));
+        Ok(Some(match leaf {
+            Leaf::Near(first, last) => {
+                let one = |last: &String| {
+                    let words = first.iter().chain([last]).map(String::as_str);
+                    format!("\"{}\"", words.collect::<Vec<_>>().join(" "))
+                };
+                any(last.iter().map(one).collect())
+            }
+            // The signs between the parts of `http*.atlassian.*` don't count, nor does their order.
+            Leaf::Like(patterns) => {
+                let mut parts = Vec::new();
+                for pattern in patterns {
+                    let start = pattern.split(['*', '?']).next().unwrap_or_default();
+                    if pattern.strip_suffix('*') == Some(start) {
+                        parts.push(format!("(\"{start}\" *)"));
+                        continue;
+                    }
+                    let like = self.words_like(start, pattern)?;
+                    if like.is_empty() {
+                        return Ok(None);
+                    }
+                    let like = like.iter().map(|it| format!("\"{it}\""));
+                    parts.push(any(like.collect()));
+                }
+                format!("({})", parts.join(" AND "))
+            }
+        }))
+    }
+
+    /// The words of the whole copy that fit a pattern, which starts with these letters.
+    fn words_like(&self, start: &str, pattern: &str) -> Result<Vec<String>, StoreError> {
+        let sql =
+            "SELECT term FROM temp.vocabulary WHERE term >= ?1 AND term < ?1 || char(1114111)";
+        let mut query = self.db.prepare_cached(sql)?;
+        let all = query.query_map([start], |row| row.get::<_, String>(0))?;
+        let mut like = Vec::new();
+        for word in all {
+            let word = word?;
+            if is_like(pattern, &word) {
+                like.push(word);
+            }
+        }
+        Ok(like)
     }
 
     /// What a query of the index finds, best first.

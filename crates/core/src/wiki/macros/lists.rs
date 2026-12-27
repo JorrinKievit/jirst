@@ -16,9 +16,14 @@ use super::{
 };
 use crate::{
     adf::Macro,
+    query::{Choice, FieldFilter, Test},
     search::fold,
     store::StoreError,
-    wiki::{Content, Kind, cql, links::link_to},
+    wiki::{
+        Content, Kind, Space, cql,
+        find::{self, Filters, Sort},
+        links::link_to,
+    },
 };
 
 const PREVIEW: Param = param(
@@ -1024,9 +1029,45 @@ impl On<'_> {
             columns: columns.into_iter().map(String::from).collect(),
             rows,
             more,
+            search: self.search_of(&filter, order),
             gaps: (!is_whole).then_some(COPYING),
             empty: none_in(&filter.spaces, NO_LABEL),
         }))
+    }
+
+    /// The same list on the page "Search", which can't sort by title.
+    fn search_of(&self, filter: &Filter, order: Order) -> Filters {
+        let field = |field: &str, all: Vec<Choice>| FieldFilter {
+            field: field.into(),
+            test: Test::Any(all.into_iter().map(Some).collect()),
+        };
+        let choice = |name: &str, id: &str| Choice {
+            name: name.into(),
+            ids: vec![id.into()],
+        };
+        let labels = filter.labels.names().iter().map(|it| choice(it, it));
+        let kinds = ["page", find::LIVE, "blogpost"];
+        let kinds = find::KINDS.iter().filter(|it| kinds.contains(&it.0));
+        let kinds = kinds.map(|(id, name)| choice(name, id));
+        let mut fields = vec![
+            field(find::LABEL, labels.collect()),
+            field(find::KIND, kinds.collect()),
+        ];
+        let is_in = |it: &&Space| filter.spaces.contains(&it.id);
+        let spaces: Vec<&Space> = self.site.spaces.iter().filter(is_in).collect();
+        if spaces.len() < self.site.spaces.len() {
+            let spaces = spaces.iter().map(|it| choice(&it.name, &it.key));
+            fields.push(field(find::SPACE, spaces.collect()));
+        }
+        Filters {
+            archived: spaces.iter().any(|it| it.archived),
+            fields,
+            sort: match order {
+                Order::Created => Sort::Created,
+                _ => Sort::Changed,
+            },
+            ..Filters::default()
+        }
     }
 
     fn posts(&self) -> Result<Out, StoreError> {

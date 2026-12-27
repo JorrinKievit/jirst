@@ -848,7 +848,7 @@ fn pasted_in_the_palette(cx: &mut TestAppContext) {
 }
 
 /// Presses the element with this label, with these keys down.
-fn click_with(app: &mut TestApp, label: &str, keys: gpui_kit::Modifiers) {
+pub(super) fn click_with(app: &mut TestApp, label: &str, keys: gpui_kit::Modifiers) {
     use gpui_kit::test::TestEventExt;
     app.window(|window, cx| {
         let at = window.find_by_label(label).bounds().center();
@@ -867,7 +867,7 @@ fn focus_page(app: &mut TestApp) {
     });
 }
 
-fn choose_command(app: &mut TestApp, name: &str) {
+pub(super) fn choose_command(app: &mut TestApp, name: &str) {
     press(app, "secondary-k");
     crate::board::tests::type_text(app, name);
     press(app, "enter");

@@ -23,6 +23,13 @@ impl Store {
         Ok(query.query_row([id], |row| row.get(0)).optional()?)
     }
 
+    /// Everyone that Jirst saw, as account ids with their names.
+    pub fn people(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let mut query = self.db.prepare_cached("SELECT id, name FROM person")?;
+        let all = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(all.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Account ids with their names.
     pub fn put_people(&mut self, people: &[(String, String)]) -> Result<(), StoreError> {
         let change = self.change()?;

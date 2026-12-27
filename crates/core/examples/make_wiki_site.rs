@@ -28,6 +28,8 @@ use jirst_core::{
     wiki::{
         About, Comment, Content, Extras, FileOf, Kind, Layer, LayerKind, Life, Limits, PageStatus,
         Space, Store, Text, Version, Who,
+        cql::Now,
+        find::{self, Filters, Known, Search},
     },
 };
 use serde_json::{Value, json};
@@ -461,6 +463,42 @@ fn measure(store: &Store) -> Result<(), Box<dyn Error>> {
     for typed in ["roro", "\"roron kakan\"", "sch", "roron kakan", "2077"] {
         let found = time_of(|| Ok(store.words(typed)?.len()))?;
         println!("words {typed:?}: {found}");
+    }
+    let mut known = None;
+    let read = time_of(|| {
+        let it = known.insert(Known::read(store)?);
+        Ok(it.content.len())
+    })?;
+    println!("everything for search: {read}");
+    let known = known.expect("it was read");
+    for typed in [
+        "r",
+        "ro",
+        "sch",
+        "roron kakan",
+        "\"roron kakan\"",
+        "nothinglikeit",
+    ] {
+        let found = time_of(|| Ok(find::quick(store, &known, typed, 6)?.content.len()))?;
+        println!("palette {typed:?}: {found}");
+    }
+    let now = Now {
+        at: Utc::now(),
+        zone: chrono_tz::Tz::UTC,
+        me: ME.into(),
+        week_start: None,
+        space: None,
+    };
+    for words in ["ro", "roron kakan", "roron AND kakan"] {
+        let search = Search::Filters(Filters {
+            words: words.into(),
+            ..Filters::default()
+        });
+        let found = time_of(|| {
+            let found = find::advanced(store, &known, &search, &now)?;
+            Ok(found.map_or(0, |it| it.hits.len()))
+        })?;
+        println!("page \"Search\" {words:?}: {found}");
     }
     let page = time_of(|| Ok(store.text(first_page(1) + 1)?.map_or(0, |_| 1)))?;
     println!("one text: {page}");

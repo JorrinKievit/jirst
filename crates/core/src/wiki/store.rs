@@ -44,6 +44,7 @@ pub(crate) use self::{
     spaces::read_space,
     tree_edits::{Places, WasAt, drop_new, forget_was_at, put_new, sorted},
 };
+use super::words;
 use crate::store::{DbKey, StoreError, begin, wait_for_others};
 
 /// 32 MB of decrypted pages per connection. With the usual 2 MB, one search or tree pushes out what
@@ -61,6 +62,7 @@ impl Store {
         db.set_prepared_statement_cache_capacity(128);
         db.execute_batch(CACHE)?;
         layout::update(&mut db, layout::FEATURES)?;
+        db.execute_batch(words::VOCABULARY)?;
         Ok(Store { db })
     }
 
@@ -72,6 +74,7 @@ impl Store {
         db.set_prepared_statement_cache_capacity(128);
         db.execute_batch(CACHE)?;
         layout::update(&mut db, layout::FEATURES)?;
+        db.execute_batch(words::VOCABULARY)?;
         db.execute_batch("PRAGMA query_only = ON")?;
         Ok(Store { db })
     }

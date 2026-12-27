@@ -118,6 +118,11 @@ impl Labels {
         Some(any && self.all.iter().all(has) && !self.not.iter().any(has))
     }
 
+    /// Those of [`Labels::any_of`].
+    pub fn names(&self) -> &[String] {
+        &self.any
+    }
+
     pub fn words(&self) -> String {
         let not = self.not.iter().map(|it| format!("not {it}"));
         let all: Vec<_> = self.any.iter().chain(&self.all).cloned().collect();

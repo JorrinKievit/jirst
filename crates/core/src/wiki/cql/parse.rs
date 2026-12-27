@@ -29,6 +29,48 @@ pub struct Cql {
 }
 
 impl Cql {
+    /// Everything there is.
+    pub(in crate::wiki) fn everything() -> Cql {
+        Cql {
+            text: String::new(),
+            clause: Clause::And(Vec::new()),
+            order: Vec::new(),
+        }
+    }
+
+    /// Takes out the words that `siteSearch ~` looks for, when everything else has to be true too.
+    /// Jirst finds those in its own way.
+    pub(in crate::wiki) fn take_words(&mut self) -> Option<String> {
+        let is_search = |clause: &Clause| {
+            let is_text = |value: &Value| matches!(value, Value::Word(_) | Value::Quoted(_));
+            matches!(clause, Clause::Term { field, op: Op::Like, value }
+                if is_text(value) && field.eq_ignore_ascii_case("siteSearch"))
+        };
+        let taken = match &mut self.clause {
+            Clause::And(parts) => {
+                let at = parts.iter().position(is_search)?;
+                // Two of them are two searches.
+                if parts[at + 1..].iter().any(is_search) {
+                    return None;
+                }
+                parts.remove(at)
+            }
+            one if is_search(one) => std::mem::replace(one, Clause::And(Vec::new())),
+            _ => return None,
+        };
+        match taken {
+            Clause::Term {
+                value: Value::Word(text) | Value::Quoted(text),
+                ..
+            } => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(in crate::wiki) fn has_order(&self) -> bool {
+        !self.order.is_empty()
+    }
+
     /// The labels that it looks for, to say what a list is about.
     pub(in crate::wiki) fn labels(&self) -> Vec<&str> {
         fn add<'a>(clause: &'a Clause, out: &mut Vec<&'a str>) {

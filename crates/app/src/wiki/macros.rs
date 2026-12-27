@@ -24,7 +24,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, IntoElement, Pixels, Render, Role,
-    SharedString, Subscription, Task, Window,
+    SharedString, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{ElementExt, Icon, h_flex, skeleton::Skeleton, v_flex},
@@ -48,7 +48,7 @@ use url::Url;
 use super::copy::{Away, WikiCopy};
 use crate::{
     panel::rich_text::{Around, Macros, RichText, Seat, Shown},
-    shell::LocalCopy,
+    shell::{LocalCopy, Shell},
     theme::ActiveRoles,
 };
 
@@ -64,6 +64,8 @@ type Convert =
 /// What the macros of all pages share.
 #[derive(Clone, Default)]
 pub struct Common {
+    /// For what opens another screen. A page fills it in.
+    pub shell: Option<WeakEntity<Shell>>,
     /// `None` until there is a way to Confluence.
     converter: Rc<RefCell<Option<Arc<Convert>>>>,
     /// How high each macro was, by its page and place, so that the text below it stays where it is

@@ -275,7 +275,9 @@ impl State {
         };
         let mut found = Vec::new();
         for (id, it) in contents {
-            let mut fits = it.status == "current" && !self.spaces[&it.space].archived;
+            let with_archived = ask.get("includeArchivedSpaces") == Some("true");
+            let mut fits =
+                it.status == "current" && (with_archived || !self.spaces[&it.space].archived);
             for one in split_and(cql) {
                 fits &= self
                     .matches(one, *id, it, contents, ask.who())
@@ -304,6 +306,12 @@ impl State {
         contents: &Contents,
         who: &str,
     ) -> Option<bool> {
+        if let Some(words) = one.trim().strip_prefix("siteSearch ~ ") {
+            // Any of them, which is what Confluence does without `AND`.
+            let text = format!("{} {}", it.title(), plain(&it.last().doc)).to_lowercase();
+            let words = bare(words).to_lowercase();
+            return Some(words.split_whitespace().any(|it| text.contains(it)));
+        }
         let (name, values) = match one.split_once(" in ") {
             Some((name, values)) => {
                 let values = values.trim().strip_prefix('(')?.strip_suffix(')')?;
@@ -344,8 +352,13 @@ impl State {
         let mut answer = json!({"id": id.to_string(), "type": it.kind, "status": it.status,
             "title": it.title(), "_links": {"webui": it.address(id, space)}});
         for part in ask.get("expand").unwrap_or_default().split(',') {
-            match part {
+            // Search asks for what is in the content that it found.
+            match part.strip_prefix("content.").unwrap_or(part) {
                 "" => {}
+                "container" => {
+                    answer["container"] = json!({"id": it.space, "key": space.key,
+                        "name": space.name, "type": "global", "status": "current", "_links": {}});
+                }
                 "version" => {
                     answer["version"] = json!({"number": it.versions.len(), "minorEdit": false,
                         "message": it.last().message, "when": time(it.last().at),

@@ -3,7 +3,7 @@
 use std::{cmp::Ordering, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, Context, FontWeight, Role, ScrollHandle, SharedString,
+    AnyElement, Context, FontWeight, Role, ScrollHandle, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -29,9 +29,10 @@ use crate::{
         rich_text::{AtBottom, cell},
         time_text,
     },
-    shell::thousands,
+    shell::{Shell, thousands},
     theme::ActiveRoles,
     ui::{name, person},
+    wiki::links::with_shell,
 };
 
 /// How many rows a page has.
@@ -260,9 +261,28 @@ impl MacroView {
                     .child(AtBottom(across.into_any_element())),
             )
             .children(pager)
-            .children(table.more.then(|| self.more(count, cx)))
+            .children(table.more.then(|| self.find_more(table, cx)))
             .children(table.gaps.map(|it| self.note("gaps", it, cx)))
             .into_any_element()
+    }
+
+    /// The whole list, on the page "Search".
+    fn find_more(&self, table: &Table, cx: &Context<Self>) -> AnyElement {
+        let shell = self.works.read(cx).common.shell.clone();
+        let search = table.search.clone();
+        let button = Button::new("report-more")
+            .ghost()
+            .small()
+            .label("Find more results")
+            .on_click(move |_, window, cx| {
+                let Some(shell) = &shell else { return };
+                let search = search.clone();
+                let act = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    shell.open_search(Some(search), window, cx);
+                };
+                with_shell(shell, act, window, cx);
+            });
+        h_flex().ml(px(-8.)).child(button).into_any_element()
     }
 
     fn cell(&self, id: usize, it: &Cell, row: &TableRow, cx: &Context<Self>) -> AnyElement {

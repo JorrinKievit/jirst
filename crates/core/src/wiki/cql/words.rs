@@ -4,7 +4,7 @@
 //! The two don't find the same. The search box follows its help page and is generous, as someone
 //! who looks for something wants. `~` has to give what Confluence gives, or say that it can't.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -319,8 +319,9 @@ impl Part {
             Part::Not(part) => !part.matches(text),
             Part::Word(word) if word.contains(['*', '?']) => {
                 let word = fold(word);
+                let start = word.split(['*', '?']).next().unwrap_or_default();
                 let mut all = text.words.iter().chain(&text.whole);
-                all.any(|it| fits(&word, it))
+                all.any(|it| it.starts_with(start) && fits(&word, it))
             }
             Part::Word(word) => {
                 let word = fold(word);
@@ -364,6 +365,170 @@ fn fits(pattern: &str, word: &str) -> bool {
         }
     }
     pattern[p..].iter().all(|c| *c == '*')
+}
+
+// The search box, asked of an index of words instead of one text at a time.
+
+/// Something to look up in an index.
+#[derive(Clone, PartialEq)]
+pub(in crate::wiki) enum Leaf {
+    /// These next to each other. Each of the forms can be the last one.
+    Near(Vec<String>, Vec<String>),
+    /// A word for each of these patterns, with `?` and `*`.
+    Like(Vec<String>),
+}
+
+impl Leaf {
+    /// `None` for signs only.
+    fn of(part: &Part) -> Option<Leaf> {
+        let (text, is_phrase) = match part {
+            Part::Word(word) if word.contains(['*', '?']) => {
+                let word = fold(word);
+                let sign = |c: char| !c.is_alphanumeric() && !matches!(c, '*' | '?');
+                let all = word.split(sign).filter(|it| has_letters(it));
+                return Some(Leaf::Like(all.map(String::from).collect()));
+            }
+            Part::Word(text) => (text, false),
+            Part::Phrase(text) => (text, true),
+            _ => return None,
+        };
+        let text = fold(text);
+        let mut words: Vec<String> = pieces(&text).into_iter().map(String::from).collect();
+        let last = words.pop()?;
+        let forms = match is_phrase {
+            true => vec![last],
+            false => forms(&last),
+        };
+        Some(Leaf::Near(words, forms))
+    }
+
+    /// Where it is in a text that is cut in words.
+    fn places(&self, words: &[(Range<usize>, String)], out: &mut Vec<Range<usize>>) {
+        match self {
+            Leaf::Near(first, last) => {
+                for place in words.windows(first.len() + 1) {
+                    let same = place.iter().zip(first).all(|((_, it), word)| it == word);
+                    let end = &place[first.len()];
+                    if same && last.contains(&end.1) {
+                        out.push(place[0].0.start..end.0.end);
+                    }
+                }
+            }
+            Leaf::Like(all) => {
+                let is_one =
+                    |it: &&(Range<usize>, String)| all.iter().any(|like| fits(like, &it.1));
+                out.extend(words.iter().filter(is_one).map(|it| it.0.clone()));
+            }
+        }
+    }
+}
+
+/// The word with its plural, or the one that it is the plural of.
+fn forms(word: &str) -> Vec<String> {
+    let mut all = vec![format!("{word}s"), format!("{word}es")];
+    all.extend(word.strip_suffix('y').map(|it| format!("{it}ies")));
+    all.extend(word.strip_suffix("ies").map(|it| format!("{it}y")));
+    all.extend(
+        ["s", "es"]
+            .iter()
+            .filter_map(|end| word.strip_suffix(end).map(String::from)),
+    );
+    all.retain(|it| is_plural(it, word) || is_plural(word, it));
+    all.insert(0, word.into());
+    all
+}
+
+/// Whether a pattern of [`Leaf::Like`] fits a word of the index.
+pub(in crate::wiki) fn is_like(pattern: &str, word: &str) -> bool {
+    fits(pattern, word)
+}
+
+impl Words {
+    /// The ones of `all` that have this. `find` gives everything that has a leaf.
+    pub(in crate::wiki) fn among<E>(
+        &self,
+        all: &HashSet<u64>,
+        find: &mut impl FnMut(&Leaf) -> Result<HashSet<u64>, E>,
+    ) -> Result<HashSet<u64>, E> {
+        match &self.part {
+            Some(part) => part.among(all, find),
+            None => Ok(all.clone()),
+        }
+    }
+
+    /// Everything that a hit can have, without what it may not have.
+    pub(in crate::wiki) fn wanted(&self) -> Vec<Leaf> {
+        fn add(part: &Part, out: &mut Vec<Leaf>) {
+            match part {
+                Part::All(parts) | Part::Any(parts) => parts.iter().for_each(|it| add(it, out)),
+                Part::Not(_) => {}
+                leaf => out.extend(Leaf::of(leaf)),
+            }
+        }
+        let mut out = Vec::new();
+        self.part.iter().for_each(|part| add(part, &mut out));
+        out
+    }
+}
+
+/// Where these are in a text, from left to right and without overlap.
+pub(in crate::wiki) fn places(leaves: &[Leaf], text: &str) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
+    let mut start = None;
+    for (at, letter) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (letter.is_alphanumeric(), start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                words.push((from..at, fold(&text[from..at])));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    leaves.iter().for_each(|leaf| leaf.places(&words, &mut all));
+    all.sort_by_key(|it| (it.start, it.end));
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for place in all {
+        match out.last_mut() {
+            Some(last) if place.start < last.end => last.end = last.end.max(place.end),
+            _ => out.push(place),
+        }
+    }
+    out
+}
+
+impl Part {
+    fn among<E>(
+        &self,
+        all: &HashSet<u64>,
+        find: &mut impl FnMut(&Leaf) -> Result<HashSet<u64>, E>,
+    ) -> Result<HashSet<u64>, E> {
+        Ok(match self {
+            Part::All(parts) => {
+                let mut left = all.clone();
+                for part in parts {
+                    left = part.among(&left, find)?;
+                }
+                left
+            }
+            Part::Any(parts) => {
+                let mut found = HashSet::new();
+                for part in parts {
+                    found.extend(part.among(all, find)?);
+                }
+                found
+            }
+            Part::Not(part) => {
+                let found = part.among(all, find)?;
+                all.difference(&found).copied().collect()
+            }
+            leaf => match Leaf::of(leaf) {
+                Some(leaf) => find(&leaf)?.intersection(all).copied().collect(),
+                None => all.clone(),
+            },
+        })
+    }
 }
 
 // `~`, as Confluence answers it.

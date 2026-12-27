@@ -1360,7 +1360,7 @@ impl TreeView {
             path.extend(["wiki", "spaces", &space.key]);
         }
         let url = url.map(String::from);
-        let this = cx.weak_entity();
+        let (this, id) = (cx.weak_entity(), space.id);
         let more = Button::new("space-menu")
             .ghost()
             .small()
@@ -1372,6 +1372,17 @@ impl TreeView {
                     return menu;
                 };
                 let copied = url.clone();
+                let in_labels = this.clone();
+                let labels = PopupMenuItem::new("Labels").icon(IconName::Tag);
+                let menu = menu.item(labels.on_click(move |_, window, cx| {
+                    let _ = in_labels.update(cx, |this, cx| {
+                        this.in_shell(window, cx, move |shell, window, cx| {
+                            let space = Some(id.to_string());
+                            let screen = WikiScreen::Labels { space, label: None };
+                            shell.go(Screen::Wiki(screen), window, cx);
+                        });
+                    });
+                }));
                 let copy = PopupMenuItem::new("Copy link").icon(IconName::Link);
                 let browse = PopupMenuItem::new("Open in browser").icon(IconName::ExternalLink);
                 menu.item(copy.on_click(move |_, window, cx| {

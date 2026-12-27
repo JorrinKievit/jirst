@@ -69,6 +69,18 @@ impl Store {
         Ok(found)
     }
 
+    /// The files of every page.
+    pub(crate) fn all_files(&self) -> Result<Vec<FileOf>, StoreError> {
+        let sql = "SELECT id, page, name, kind, media, version, version_at FROM file";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            all.push(read(row)?);
+        }
+        Ok(all)
+    }
+
     /// The last changed files of current content in these spaces, newest first.
     pub(crate) fn last_files(
         &self,

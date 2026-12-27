@@ -671,7 +671,8 @@ impl Shell {
             );
         // Closing the window drops everything in it, with what someone was still typing.
         let quitting = cx.on_release(|shell, cx| shell.save_typed(cx));
-        let wiki = wiki::Wiki::new(&session, copy.reader());
+        let wiki_sync = sync.as_ref().and_then(|it| it.wiki());
+        let wiki = wiki::Wiki::new(&session, &copy, wiki_sync, cx);
         let mut shell = Shell {
             session,
             wiki,

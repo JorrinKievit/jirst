@@ -13,6 +13,7 @@ pub use answer::{Answer, Area, Hit, Now, Page, Pages, What, answer};
 pub use parse::{Cql, parse};
 pub use suggest::{Suggested, suggest};
 pub use words::{Join, Words, words};
+pub(in crate::wiki) use words::{Leaf, is_like, places};
 
 /// Confluence refuses this query. The same as for JQL: where, and why, without a part of it.
 pub use crate::jql::JqlError as CqlError;
