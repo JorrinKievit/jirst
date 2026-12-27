@@ -29,6 +29,8 @@ mod inline;
 pub mod keys;
 pub mod labels;
 pub mod links;
+pub(crate) mod macro_browser;
+pub mod macro_form;
 mod macros;
 mod media;
 mod move_dialog;
@@ -71,6 +73,8 @@ mod create_tests;
 mod edit_tests;
 #[cfg(test)]
 mod home_tests;
+#[cfg(test)]
+mod macro_form_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]

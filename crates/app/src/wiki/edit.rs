@@ -5,6 +5,7 @@
 //! newer one.
 
 use std::{
+    cell::Cell,
     rc::Rc,
     sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
@@ -16,21 +17,22 @@ use gpui_kit::{
     Render, Role, SharedString, Subscription, Task, WeakEntity, Window, actions,
     assets::IconName,
     base::TestSupportExt,
-    component::{WindowExt, v_flex},
+    component::{ElementExt, WindowExt, h_flex, v_flex},
     div,
     prelude::*,
-    px,
+    px, relative,
 };
 use jirst_core::{
     adf,
     api::ApiError,
-    editor::Snapshot,
+    editor::{Snapshot, Spot as TextSpot},
     edits::Person,
     store::StoreError,
     wiki::{
         Kind, Layer, Store, Text, WikiCommand, WikiEvent,
         editing::{CantEdit, Opened, Stored, Writing},
         edits::{DraftPlace, Left, MakeAs, NotNow, Spot, Thrown, title_taken_text},
+        macros::forms::Settings,
         merge::Merge,
     },
 };
@@ -43,19 +45,23 @@ use super::{
     edit_bar, first_publish,
     keys::Keys,
     links,
+    macro_form::{self, Applied, Closed, MacroForm, OnPage},
     page::{PageView, Where},
+    search_filters::FromCopy,
     side::Side,
 };
 use crate::{
     edit::comment::confirm,
     editor::{
         self, Command, Do, Mentionable, RichText as TextEditor, RichTextEvent,
+        macros::{Came, name_of},
         place::{Bring, first_in_view},
     },
     palette,
     panel::rich_text::{Reader, RichText},
     shell::Shell,
     shortcuts::{self, Group, Place, Shortcut},
+    theme::ActiveRoles,
 };
 
 /// At most this much of what someone typed is gone when Jirst stops.
@@ -151,6 +157,9 @@ pub enum Shows {
     /// What this person changed, or what someone else did.
     Changes(Entity<Comparison>),
 }
+
+/// With less than this, the form of a macro comes below the text instead of beside it.
+const BESIDE: Pixels = px(720.);
 
 /// Someone else published the page.
 pub struct News {
@@ -250,6 +259,9 @@ pub struct EditPage {
     pub shows: Shows,
     /// Of the lines of the page.
     width: adf::Width,
+    /// The settings of a macro in the text.
+    pub form: Option<(Entity<MacroForm>, [Subscription; 2])>,
+    room: Rc<Cell<Pixels>>,
     /// There is little room for the buttons.
     pub is_tight: bool,
     /// Something that this person published is on its way.
@@ -303,10 +315,13 @@ impl EditPage {
                 RichTextEvent::Save => this.text.focus_handle(cx).focus(window, cx),
                 _ => {}
             }),
-            cx.subscribe(&text, |this, _, event, cx| {
-                if let RichTextEvent::Changed = event {
+            cx.subscribe_in(&text, window, |this, _, event, window, cx| match event {
+                RichTextEvent::Changed => {
                     this.changed(cx);
+                    this.check_form(window, cx);
                 }
+                RichTextEvent::SetUp(at, came) => this.set_up(*at, *came, window, cx),
+                _ => {}
             }),
             cx.on_blur(&focus[0], window, |this, _, cx| this.store_changes(cx)),
             cx.on_blur(&focus[1], window, |this, _, cx| this.store_changes(cx)),
@@ -356,6 +371,8 @@ impl EditPage {
             is_gone: false,
             shows: Shows::Editor,
             width: page.text_width(),
+            form: None,
+            room: Rc::default(),
             is_tight: false,
             is_going: false,
             worked: None,
@@ -565,6 +582,11 @@ impl EditPage {
     fn stored(&mut self, (number, stored): (u64, Stored), cx: &mut Context<Self>) {
         self.is_conflict = stored.is_conflict;
         self.has_draft = stored.has_draft;
+        if !self.is_done && matches!(self.shows, Shows::Editor) {
+            // The page can be what asked for this.
+            let this = cx.weak_entity();
+            cx.defer(move |cx| _ = this.update(cx, |this, cx| this.show_macros(cx)));
+        }
         self.say_lost(stored.lost, None, cx);
         let title = self.known.title.trim();
         if let (Some(first), true) = (self.first, self.title_told != title) {
@@ -837,6 +859,9 @@ impl EditPage {
     }
 
     pub fn publish(&mut self, how: How, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            return self.after_form(window, cx, |this, window, cx| this.publish(how, window, cx));
+        }
         if !self.can_publish(window, cx) {
             return;
         }
@@ -1067,6 +1092,9 @@ impl EditPage {
 
     /// "Publish with a comment".
     pub fn ask_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            return self.after_form(window, cx, Self::ask_comment);
+        }
         if !self.can_publish(window, cx) {
             return;
         }
@@ -1081,6 +1109,9 @@ impl EditPage {
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy || self.is_done {
             return;
+        }
+        if self.form.is_some() {
+            return self.after_form(window, cx, Self::close);
         }
         let now = Utc::now();
         let storing = self.write(false, move |it, store, text| it.store(store, text, now), cx);
@@ -1255,6 +1286,118 @@ impl EditPage {
         })
     }
 
+    // The settings of a macro.
+
+    fn set_up(&mut self, at: TextSpot, came: Came, window: &mut Window, cx: &mut Context<Self>) {
+        // The text and the page can be what asked for this.
+        cx.defer_in(window, move |this, window, cx| {
+            this.end_form(window, cx);
+            let Some(found) = this.text.read(cx).macro_at(at) else {
+                return;
+            };
+            let Some(settings) = Settings::of(&found) else {
+                let name = name_of(&found);
+                return this.say(format!("{name} can only be set up in the browser"), cx);
+            };
+            let Some(place) = this.place_of_form(cx) else {
+                return;
+            };
+            let text = this.text.clone();
+            let form = cx.new(|cx| MacroForm::new(text, (at, came), settings, place, window, cx));
+            let listening = [
+                cx.subscribe_in(&form, window, |this, _, _: &Closed, _, cx| {
+                    this.form = None;
+                    this.text.update(cx, |it, _| it.is_set_up = false);
+                    cx.notify();
+                }),
+                cx.subscribe(&form, |this, _, _: &Applied, cx| this.show_macros(cx)),
+            ];
+            this.text.update(cx, |it, _| it.is_set_up = true);
+            form.update(cx, |it, cx| it.focus_first(window, cx));
+            this.form = Some((form, listening));
+            this.show_macros(cx);
+            cx.notify();
+        });
+    }
+
+    fn place_of_form(&self, cx: &App) -> Option<OnPage> {
+        let (page, shell) = (self.page.upgrade()?, self.shell.upgrade()?);
+        let (page, shell) = (page.read(cx), shell.read(cx));
+        let finder = shell.wiki.finder.clone();
+        let space = page.about.as_ref().and_then(|it| it.space.as_ref());
+        Some(OnPage {
+            space: space.map(|it| it.key.clone()).unwrap_or_default(),
+            title: self.title.read(cx).line().trim().into(),
+            offers: FromCopy {
+                finder: finder.clone(),
+                jira: page.jira.clone(),
+                archived: Rc::default(),
+            },
+            finder,
+            questions: shell.editing.questions.clone(),
+            me: shell.me(),
+        })
+    }
+
+    /// The macros in the text are about the text as it is now.
+    pub fn show_macros(&self, cx: &mut Context<Self>) {
+        let doc = self.letters(cx).text().doc;
+        if let Some(page) = self.page.upgrade() {
+            let macros = page.read(cx).macros.clone();
+            macros.set_text(Some(&doc), cx);
+        }
+    }
+
+    /// Closes the form of a macro, and keeps what it says.
+    pub fn end_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((form, _)) = self.form.take() {
+            // The keyboard doesn't stay on something that isn't there.
+            if form.focus_handle(cx).contains_focused(window, cx) {
+                self.text.focus_handle(cx).focus(window, cx);
+            }
+            if let Some(why) = form.update(cx, |it, cx| it.end(window, cx)) {
+                self.say(why, cx);
+            }
+            self.text.update(cx, |it, _| it.is_set_up = false);
+            cx.notify();
+        }
+    }
+
+    /// Closes the form, and does this once its last letters are in the text.
+    fn after_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.end_form(window, cx);
+        cx.defer_in(window, then);
+    }
+
+    /// Something changed in the text. Someone who goes on there is done with the form.
+    fn check_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((form, _)) = &self.form else { return };
+        let form = form.clone();
+        cx.defer_in(window, move |this, window, cx| {
+            let is_open = this.form.as_ref().is_some_and(|it| it.0 == form);
+            let in_text = this.text.focus_handle(cx).is_focused(window);
+            if is_open && (in_text || !form.read(cx).is_same_as_text(cx)) {
+                this.end_form(window, cx);
+            }
+        });
+    }
+
+    /// Sets up the macro that the caret is in or on.
+    pub fn set_up_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.text.read(cx).macro_here();
+        match at {
+            Some(at) => self
+                .text
+                .update(cx, |it, cx| it.set_up(at, Came::Before, window, cx)),
+            None => self.say("Go to a macro in the text first", cx),
+        }
+    }
+
     // Looking at it in another way.
 
     pub fn show_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1262,14 +1405,16 @@ impl EditPage {
             self.shows = Shows::Editor;
             self.focus(cx).focus(window, cx);
             // The page can be what asked for this.
-            let page = self.page.clone();
-            cx.defer(move |cx| _ = page.update(cx, |page, cx| page.macros_of_page(cx)));
+            cx.defer_in(window, |this, _, cx| this.show_macros(cx));
             cx.notify();
         }
     }
 
     /// The page as readers will see it.
     pub fn show_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            return self.after_form(window, cx, Self::show_preview);
+        }
         let doc = self.letters(cx).text().doc;
         if let Some(reader) = self.reader_of(&doc, cx) {
             self.shows = Shows::Preview(reader);
@@ -1279,6 +1424,9 @@ impl EditPage {
 
     /// What this person wrote, in what is published.
     pub fn show_my_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            return self.after_form(window, cx, Self::show_my_changes);
+        }
         let Some(from) = published(&self.copy, self.id) else {
             return self.say("Nothing of this page is published yet", cx);
         };
@@ -1293,6 +1441,7 @@ impl EditPage {
 
     /// What someone else changed since this person last knew what was published.
     pub fn show_their_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_form(window, cx);
         let now = published(&self.copy, self.id);
         let (Some(from), Some(to)) = (self.base.clone(), now) else {
             return self.say("Jirst can't read its copy of this page", cx);
@@ -1575,6 +1724,8 @@ impl PageView {
             }
         });
         editor.read(cx).focus(cx).focus(window, cx);
+        let doc = editor.read(cx).known.doc.clone();
+        self.macros.set_text(Some(&doc), cx);
         self.editor = Some(editor);
         cx.notify();
     }
@@ -1908,6 +2059,29 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<palette::Command> {
             },
         ));
         all.push((
+            "Insert a macro",
+            IconName::Puzzle,
+            None,
+            |shell, window, cx| {
+                shell.in_editor(
+                    |it, window, cx| {
+                        it.show_editor(window, cx);
+                        it.text.update(cx, |it, cx| it.open_macros(window, cx));
+                    },
+                    window,
+                    cx,
+                );
+            },
+        ));
+        all.push((
+            "Set up this macro",
+            IconName::Settings2,
+            None,
+            |shell, window, cx| {
+                shell.in_editor(EditPage::set_up_here, window, cx);
+            },
+        ));
+        all.push((
             "Preview this page",
             IconName::Eye,
             None,
@@ -1968,6 +2142,17 @@ impl Render for EditPage {
                 text.into_any_element()
             }
         };
+        let (room, beside) = (self.room.clone(), self.room.get() >= BESIDE);
+        let line = cx.roles().line;
+        let form = self.form.as_ref().map(|(form, _)| {
+            let form = div().flex_none().border_color(line).child(form.clone());
+            match beside {
+                true => form.w(macro_form::WIDTH).h_full().border_l_1(),
+                // The macro still shows above it.
+                false => form.w_full().h(relative(0.5)).border_t_1(),
+            }
+        });
+        let body = div().flex_1().min_w_0().min_h_0().child(body);
         v_flex()
             .id("edit-page")
             .role(Role::Group)
@@ -1993,7 +2178,20 @@ impl Render for EditPage {
                     },
                 ))
             })
-            .child(div().flex_1().min_h_0().w_full().child(body))
+            .on_prepaint(move |bounds, window, _| {
+                let is_beside = |it: Pixels| it >= BESIDE;
+                if is_beside(room.replace(bounds.size.width)) != is_beside(bounds.size.width) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            })
+            .child(match beside {
+                true => h_flex()
+                    .size_full()
+                    .items_stretch()
+                    .child(body)
+                    .children(form),
+                false => v_flex().size_full().child(body).children(form),
+            })
             .children(lines)
     }
 }

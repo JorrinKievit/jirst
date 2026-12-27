@@ -238,7 +238,7 @@ impl Node {
         }
     }
 
-    pub(super) fn kind(&self) -> Option<&Holder> {
+    pub fn kind(&self) -> Option<&Holder> {
         match self {
             Node::Holder(it) => Some(&it.kind),
             _ => None,
@@ -338,7 +338,7 @@ impl Node {
         filled.then(|| Node::Holder(Arc::new(node)))
     }
 
-    pub(super) fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         match self {
             Node::Text(it) => it.json(),
             Node::Holder(it) => {

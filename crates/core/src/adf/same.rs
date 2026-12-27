@@ -71,6 +71,11 @@ pub(crate) fn normal(node: &Value) -> Value {
         out.insert(name.clone(), value);
     }
     match kind(node) {
+        "paragraph" => {
+            if let Some(alone) = macro_alone(&out) {
+                return alone;
+            }
+        }
         "table" => widths_of_first_row(&mut out),
         "mediaSingle" => size_in_pixels(&mut out),
         _ => {}
@@ -130,12 +135,15 @@ fn normal_attrs(kind: &str, attrs: &Map<String, Value>) -> Map<String, Value> {
             }
         }
         "extension" | "inlineExtension" | "bodiedExtension" | "multiBodiedExtension" => {
+            leave_out(&mut attrs, "layout", json!("default"));
+            let is_widget = attrs.get("extensionKey") == Some(&json!("widget"));
             if let Some(all) = attrs.get_mut("parameters").and_then(Value::as_object_mut) {
                 // Its id, its title in someone's language and its version.
                 all.remove("macroMetadata");
                 if let Some(all) = all.get_mut("macroParams").and_then(Value::as_object_mut) {
                     all.remove("_parentId");
                     all.remove("legacyAnchorId");
+                    normal_params(is_widget, all);
                 }
                 all.retain(|_, value| !is_empty(value));
             }
@@ -158,6 +166,48 @@ fn normal_attrs(kind: &str, attrs: &Map<String, Value>) -> Map<String, Value> {
     }
     attrs.retain(|_, value| !is_empty(value));
     attrs
+}
+
+/// An anchor, a content tree and a live search come back in a paragraph of their own.
+fn macro_alone(paragraph: &Map<String, Value>) -> Option<Value> {
+    let [one] = paragraph.get("content")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let has_look = paragraph.get("attrs").is_some_and(|it| !is_empty(it))
+        || paragraph.get("marks").is_some_and(|it| !is_empty(it));
+    if kind(one) != "inlineExtension" || has_look {
+        return None;
+    }
+    let mut one = one.clone();
+    one["type"] = json!("extension");
+    Some(one)
+}
+
+/// What Confluence writes in the parameters by itself.
+fn normal_params(is_widget: bool, all: &mut Map<String, Value>) {
+    if let Some(Value::String(cql)) = all.get_mut("cql").and_then(|it| it.get_mut("value")) {
+        // It puts spaces between everything that isn't in quotes.
+        let parts = cql.split('"').enumerate();
+        let parts = parts.map(|(at, part)| match at % 2 {
+            0 => part.split_whitespace().collect(),
+            _ => part.to_string(),
+        });
+        *cql = parts.collect::<Vec<String>>().join("\"");
+    }
+    if is_widget {
+        // How it shows the address, and the size.
+        all.remove("overlay");
+        all.remove("_template");
+        for (name, usual) in [("width", "400"), ("height", "300")] {
+            let size = all.get(name).and_then(|it| it["value"].as_str());
+            let size = size.map(|it| it.trim_end_matches("px").to_string());
+            match size {
+                Some(size) if size == usual => _ = all.remove(name),
+                Some(size) => all[name]["value"] = size.into(),
+                None => {}
+            }
+        }
+    }
 }
 
 /// Whole numbers come back as fractions.

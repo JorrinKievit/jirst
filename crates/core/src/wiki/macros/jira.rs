@@ -24,6 +24,24 @@ const FROM_JIRA: &str = "d8b75300-dfda-4519-b6cd-e49abbd50401";
 /// The columns that Confluence shows when nobody chose any.
 const COLUMNS: &str =
     "type,key,summary,assignee,reporter,priority,status,resolution,created,updated,due";
+/// What its form has to choose from.
+const COLUMN_NAMES: &[(&str, &str)] = &[
+    ("type", "Work type"),
+    ("key", "Key"),
+    ("summary", "Summary"),
+    ("assignee", "Assignee"),
+    ("reporter", "Reporter"),
+    ("priority", "Priority"),
+    ("status", "Status"),
+    ("resolution", "Resolution"),
+    ("created", "Created"),
+    ("updated", "Updated"),
+    ("due", "Due date"),
+    ("labels", "Labels"),
+    ("component", "Components"),
+    ("fixversions", "Fix versions"),
+    ("affectsversions", "Affects versions"),
+];
 /// How many rows Confluence shows, and how many Jirst has on one page of a list.
 const ROWS: u16 = 20;
 const MOST_ROWS: u16 = 50;
@@ -46,7 +64,7 @@ pub(super) const FILE: File = File {
             params: &[
                 param("jqlQuery", "Query", Is::Text).old(&["jql"]),
                 param("key", "Work item", Is::Text),
-                param("columns", "Columns", Is::Text).or(COLUMNS),
+                param("columns", "Columns", Is::Several(COLUMN_NAMES)).or(COLUMNS),
                 param("columnIds", "Columns by id", Is::Text),
                 param("maximumIssues", "Rows", Is::Number { most: Some(1000) }).or("20"),
                 param("count", "Only how many", Is::Switch).or("false"),

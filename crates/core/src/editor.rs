@@ -349,6 +349,15 @@ impl Editor {
         &mut self,
         change: impl FnOnce(&mut Editor) -> Result<T, Refused>,
     ) -> Result<T, Refused> {
+        self.once_with(false, change)
+    }
+
+    /// The same. `merge`: as part of the last step.
+    fn once_with<T>(
+        &mut self,
+        merge: bool,
+        change: impl FnOnce(&mut Editor) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
         if self.plain {
             return Err(Refused::NotAllowed);
         }
@@ -361,7 +370,7 @@ impl Editor {
             return done;
         }
         self.settle(&before.0);
-        self.record(before, false);
+        self.record(before, merge);
         done
     }
 

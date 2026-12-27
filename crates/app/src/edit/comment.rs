@@ -446,7 +446,7 @@ impl CommentEditor {
             RichTextEvent::Changed => this.changed(cx),
             RichTextEvent::Save => this.save(window, cx),
             RichTextEvent::Leave => this.leave(window, cx),
-            RichTextEvent::Files(_) | RichTextEvent::Picture(_) => {}
+            RichTextEvent::Files(_) | RichTextEvent::Picture(_) | RichTextEvent::SetUp(..) => {}
         });
         let focus = text.focus_handle(cx);
         let coming = cx.on_focus(&focus, window, |this, _, cx| this.set_open(true, cx));

@@ -885,8 +885,8 @@ impl PageView {
     }
 
     fn show_text(&mut self, text: Text, cx: &mut Context<Self>) {
-        // While an old version shows, a table of contents is about that one.
-        if self.history.is_none() {
+        // While an old version or the editor shows, a table of contents is about that one.
+        if self.history.is_none() && self.editor.is_none() {
             self.macros.set_text(Some(&text.doc), cx);
         }
         self.newer = None;
@@ -1507,7 +1507,11 @@ impl Render for PageView {
             true if self.editor.is_some() => {
                 // The text keeps its place. Two next to each other need the room.
                 let compares = self.comparison(cx).is_some();
-                let room = !compares && !self.slots(SIDE, window, cx).is_empty();
+                let sets_up = self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|it| it.read(cx).form.is_some());
+                let room = !compares && !sets_up && !self.slots(SIDE, window, cx).is_empty();
                 // The line below the buttons for the text goes on over it.
                 let has_tools = self
                     .editor

@@ -67,6 +67,10 @@ impl Cql {
         }
     }
 
+    pub(in crate::wiki) fn clause(&self) -> &Clause {
+        &self.clause
+    }
+
     pub(in crate::wiki) fn has_order(&self) -> bool {
         !self.order.is_empty()
     }

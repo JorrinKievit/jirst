@@ -26,6 +26,7 @@ use jirst_core::{
     editor::{Act, By, Holder, NewBlock, Spot, TableAct, TextKind},
     edits::Person,
     templates::Template,
+    wiki::macros::forms::Offer,
 };
 
 use super::{Command, RichText, Step, is_table, templates};
@@ -49,6 +50,8 @@ pub enum Adds {
     Mention,
     Emoji,
     Templates,
+    /// All macros, with a search.
+    Macros,
     /// Only Jira can make one.
     Synced,
 }
@@ -80,7 +83,7 @@ const fn insert(
 }
 
 /// In Jira's order.
-pub static INSERTS: [Insert; 28] = {
+pub static INSERTS: [Insert; 29] = {
     use Adds::Act as Do;
     [
         insert(
@@ -272,6 +275,13 @@ pub static INSERTS: [Insert; 28] = {
             Adds::Templates,
         ),
         insert(
+            "Macro",
+            IconName::Puzzle,
+            "app extension toc list report excerpt video",
+            "",
+            Adds::Macros,
+        ),
+        insert(
             "Create synced block in browser",
             IconName::RefreshCw,
             "sync share reuse",
@@ -332,6 +342,13 @@ pub const SOURCES: &[Source] = &[
     },
     Source {
         at_once: false,
+        choices: |text, _| {
+            let all = text.macro_offers().into_iter();
+            all.map(Choice::Macro).collect()
+        },
+    },
+    Source {
+        at_once: false,
         choices: |_, cx| {
             let own = templates::own(cx).unwrap_or_default();
             let all = own.iter().chain(templates::from_jirst()).cloned();
@@ -369,6 +386,7 @@ pub enum Choice {
     Emoji(&'static Emoji),
     Person(Person),
     Template(Template),
+    Macro(Offer),
 }
 
 /// The list under the caret.
@@ -414,6 +432,7 @@ fn inserts(typed: &str, text: &RichText, cx: &App) -> Vec<Choice> {
             let rank = match &it {
                 Choice::Insert(it) => rank(it.name, it.words),
                 Choice::Template(it) => rank(&it.name, ""),
+                Choice::Macro(it) => rank(it.about.name, &it.does.to_lowercase()),
                 Choice::Emoji(_) | Choice::Person(_) => None,
             };
             Some((rank?, it))
@@ -472,6 +491,7 @@ impl RichText {
     pub fn can_add(&self, insert: &Insert) -> bool {
         match insert.adds {
             Adds::Mention => self.about.people.is_some(),
+            Adds::Macros => !self.macro_offers().is_empty(),
             Adds::Synced => self.about.pictures.has_page.get(),
             // No expand in a macro, and no table in a cell.
             Adds::Act(act) => match act() {
@@ -480,6 +500,11 @@ impl RichText {
             },
             _ => true,
         }
+    }
+
+    fn has_selection(&self) -> bool {
+        let selection = self.editor.selection();
+        selection.anchor != selection.head
     }
 
     /// An answer that is still on its way doesn't open them again.
@@ -721,6 +746,7 @@ impl RichText {
         };
         match suggest.choices.get(index) {
             Some(Choice::Insert(insert)) => self.add(&insert.adds, Some(suggest.from), window, cx),
+            Some(Choice::Macro(offer)) => self.add_macro(offer, Some(suggest.from), window, cx),
             Some(Choice::Person(Person { id, name, .. })) => {
                 let act = Act::Insert(Inline::Mention {
                     id: id.clone(),
@@ -753,7 +779,14 @@ impl RichText {
         cx: &mut Context<Self>,
     ) {
         let act = match adds {
-            Adds::Act(act) => act(),
+            Adds::Act(act) => match act() {
+                // On a page it goes around what is selected.
+                Act::InsertBlock(NewBlock::Expand) if self.about.page && self.has_selection() => {
+                    let title = String::new();
+                    Act::Wrap(Some(Holder::Expand { title }))
+                }
+                act => act,
+            },
             Adds::Table(act) => Act::Table(*act),
             Adds::Date => Act::Insert(Inline::Date(chrono::Local::now().date_naive())),
             Adds::Status => Act::Insert(Inline::Status {
@@ -767,7 +800,12 @@ impl RichText {
             Some(from) => self.change(window, cx, |editor| editor.act_over(from, act)),
             None if matches!(
                 adds,
-                Adds::Link | Adds::Mention | Adds::Emoji | Adds::Templates | Adds::Synced
+                Adds::Link
+                    | Adds::Mention
+                    | Adds::Emoji
+                    | Adds::Templates
+                    | Adds::Macros
+                    | Adds::Synced
             ) => {}
             None => self.act(act, window, cx),
         }
@@ -775,6 +813,7 @@ impl RichText {
             Adds::Act(_) | Adds::Table(_) => {}
             Adds::Link => self.open_link(window, cx),
             Adds::Templates => self.open_templates(window, cx),
+            Adds::Macros => self.open_macros(window, cx),
             Adds::Synced => {
                 let open = self.about.pictures.open.clone();
                 window.defer(cx, move |window, cx| open(&Open::Browser(None), window, cx));
@@ -842,6 +881,11 @@ impl RichText {
                     let icon = icon.text_color(roles.text_muted).into_any_element();
                     (icon, it.name.clone().into(), "Template".into())
                 }
+                Choice::Macro(it) => {
+                    let icon = Icon::new(IconName::Puzzle).size_4();
+                    let icon = icon.text_color(roles.text_muted).into_any_element();
+                    (icon, it.about.name.into(), it.does.into())
+                }
                 Choice::Emoji(it) => {
                     let name = it.shortcode().unwrap_or(it.name());
                     let sign = div().child(it.as_str()).into_any_element();
@@ -862,12 +906,12 @@ impl RichText {
                 }
             };
             let label: SharedString = match choice {
-                Choice::Person(_) | Choice::Template(_) if !hint.is_empty() => {
+                Choice::Person(_) | Choice::Template(_) | Choice::Macro(_) if !hint.is_empty() => {
                     format!("{name}, {hint}").into()
                 }
                 _ => name.clone(),
             };
-            let is_person = matches!(choice, Choice::Person(_));
+            let has_two_lines = matches!(choice, Choice::Person(_) | Choice::Macro(_));
             let full = label.clone();
             h_flex()
                 .id(("suggestion", index))
@@ -899,7 +943,7 @@ impl RichText {
                 .map(|row| {
                     let small = div().truncate().text_xs().text_color(roles.text_muted);
                     let name = div().truncate().child(name);
-                    if !is_person {
+                    if !has_two_lines {
                         return row
                             .child(name.flex_1().min_w_0())
                             .child(small.max_w(px(130.)).child(hint));

@@ -5,9 +5,11 @@
 //! pages are wrong about several of these.
 
 mod chart;
+pub mod conditions;
 mod contents;
 mod convert;
 mod formatting;
+pub mod forms;
 mod jira;
 mod lists;
 mod out;

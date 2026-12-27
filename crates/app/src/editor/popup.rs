@@ -87,6 +87,19 @@ pub enum Popup {
         is_copy: bool,
         at: Spot,
     },
+    /// What can be done with a macro.
+    Macro { at: Spot },
+    /// Every macro that can be put here.
+    Macros {
+        list: crate::reports::source::Choosing,
+        at: Spot,
+    },
+    /// Asks whether the page shows what is behind an address.
+    Shows {
+        url: String,
+        site: &'static str,
+        link: LinkTo,
+    },
     Templates {
         list: Entity<TemplateList>,
         at: Spot,
@@ -108,10 +121,14 @@ pub enum Popup {
 impl Popup {
     fn at(&self) -> Spot {
         match self {
-            Popup::Link { link, .. } | Popup::Address { link, .. } => link.on.anchor,
+            Popup::Link { link, .. } | Popup::Address { link, .. } | Popup::Shows { link, .. } => {
+                link.on.anchor
+            }
             Popup::Date { at, .. }
             | Popup::Status { at, .. }
             | Popup::Synced { at, .. }
+            | Popup::Macro { at }
+            | Popup::Macros { at, .. }
             | Popup::Templates { at, .. }
             | Popup::NewTemplate { at, .. } => *at,
         }
@@ -135,6 +152,7 @@ impl RichText {
             atom,
             Inline::Date(_) | Inline::Status { .. } | Inline::Link { .. }
         );
+        let opens = opens || self.about.page && matches!(atom, Inline::Macro(_));
         opens.then_some(first)
     }
 
@@ -203,7 +221,8 @@ impl RichText {
             _ => {
                 // The other ones are selected as one.
                 self.select(at, after, false, window, cx);
-                None
+                let is_macro = self.selected_macro().is_some();
+                is_macro.then_some(Popup::Macro { at })
             }
         };
         cx.notify();
@@ -416,6 +435,7 @@ impl RichText {
                     .tooltip(move |window, cx| Tooltip::new(shown.clone()).build(window, cx))
                     .aria_label(address)
                     .test_support();
+                let show = self.show_button(url, link, cx);
                 let row = h_flex()
                     .gap_1()
                     .p_1()
@@ -446,7 +466,8 @@ impl RichText {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.remove_link(link, window, cx)
                             })),
-                    );
+                    )
+                    .children(show);
                 ("Link", row.into_any_element())
             }
             Popup::Address {
@@ -560,6 +581,15 @@ impl RichText {
                 });
                 let row = h_flex().gap_1().p_1().children(edit).children(unsync);
                 ("Synced block", row.into_any_element())
+            }
+            Popup::Macro { at } => {
+                let row = h_flex().gap_1().p_1();
+                let row = row.children(self.macro_buttons(*at, true, cx));
+                ("Macro", row.into_any_element())
+            }
+            Popup::Macros { list, .. } => ("Macros", self.draw_macros(list, cx)),
+            Popup::Shows { url, site, link } => {
+                ("Show it in the page", self.draw_shows(url, site, *link, cx))
             }
             Popup::Templates { list, .. } => ("Templates", list.clone().into_any_element()),
             Popup::NewTemplate {

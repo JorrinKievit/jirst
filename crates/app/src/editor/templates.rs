@@ -54,6 +54,11 @@ pub fn init(copy: LocalCopy, cx: &mut App) {
     });
 }
 
+/// The copy that a choice of this person can be kept in.
+pub fn copy(cx: &App) -> Option<LocalCopy> {
+    Some(cx.try_global::<Kept>()?.copy.clone())
+}
+
 /// Someone's own templates. `None` when they can't be read.
 pub fn own(cx: &App) -> Option<Rc<[Template]>> {
     let Some(kept) = cx.try_global::<Kept>() else {

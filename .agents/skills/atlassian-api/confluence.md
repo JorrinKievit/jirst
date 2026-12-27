@@ -212,6 +212,8 @@ Measured by C19 on 2026-12-27 in the space C19 of the test site, by converting a
 - **The old `chart`** (C24) takes rows as series unless `dataOrientation` is `vertical`. A pie takes the last row, or the first column with numbers. "2.900" is 2.9 and "50%" is 0.5.
 - **`jira`** (C24) shows 20 of all work items without `maximumIssues`. A key that this person can't see gives only the key, and an unknown space or filter "no issues found". **`jirachart`** needs `server` with `System Jira`, also on a site with one Jira, or it can't find it. `gadget` and `roadmap` give an error.
 - **The list of today** (C24) is a `blockCard` with `attrs.datasource`: `id` `d8b75300-dfda-4519-b6cd-e49abbd50401` for Jira, `parameters` with `cloudId` and `jql`, and `views` with the columns. `export_view` gives its link, not its rows.
+- **Writing a macro** (C36, `crates/core/src/wiki/macros/forms.json`): always send `macroMetadata.schemaVersion`. Without it Confluence takes the macro for version 1 and converts it, which can lose settings. It is 2 for `children`, 3 for `contentbylabel` (the server makes that 4) and 1 for the others Jirst offers.
+- The browser leaves out empty settings and switches that are on their default. The server puts spaces in CQL. `widget` gets `overlay`, `_template`, `width` `400px` and `height` `300px`. `pagetreesearch` has only the title of a page, the others `KEY:Title`. The form of `blog-posts` starts with at most 100, and without a number the macro shows 15. `jirachart` without `chartType` gives "The chart is not supported", and `twodimensional` also needs `xstattype` and `ystattype`.
 - After saving, `info`, `section`, `code`, `status`, `panel`, `noformat` and `expand` are ordinary blocks, not macros.
 
 ## No API

@@ -988,6 +988,8 @@ impl Editor {
                 Some(emoji) => emoji_json(emoji),
                 None => return self.put_line(Line::plain(clean(&text))),
             },
+            Inline::Macro(it) => json!({"type": "inlineExtension", "attrs": {
+                "extensionType": it.app, "extensionKey": it.key, "parameters": it.params.raw}}),
             Inline::Media(media) => match media.media_id {
                 Some(id) => json!({"type": "mediaInline", "attrs": {
                     "type": "file", "id": id, "collection": "",

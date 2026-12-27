@@ -55,7 +55,7 @@ pub fn name(one: &Macro) -> Option<String> {
 impl Draw<'_> {
     pub(super) fn a_macro(&mut self, one: &Macro, depth: usize) -> AnyElement {
         let around = self.around.clone();
-        if let Some(macros) = around.macros.as_ref().filter(|_| !self.still) {
+        if let Some(macros) = around.macros.as_ref().filter(|_| self.has_macros) {
             let index = self.next_of("worked-out");
             let id = ElementId::from((self.id.clone(), format!("macro-{index}")));
             let seat = Seat {

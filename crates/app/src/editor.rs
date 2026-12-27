@@ -6,6 +6,7 @@ pub(crate) mod clipboard;
 mod element;
 pub mod insert;
 mod look;
+pub mod macros;
 pub mod place;
 pub mod popup;
 mod table;
@@ -50,6 +51,7 @@ pub use self::insert::Mentionable;
 use self::{
     element::{Geometry, Marked, Places},
     insert::{Asked, Suggest},
+    macros::Came,
     place::Bring,
     popup::{LinkTo, Popup},
 };
@@ -277,6 +279,8 @@ pub enum RichTextEvent {
     Files(Vec<PathBuf>),
     /// A picture that was pasted, such as a screenshot.
     Picture(Image),
+    /// Someone wants to set up this macro.
+    SetUp(Spot, Came),
 }
 
 /// How much a drag selects at a time: once, double or triple clicked.
@@ -290,6 +294,8 @@ enum Grain {
 /// What waits until an input method has handed over its text.
 enum After {
     Click(MouseDownEvent),
+    /// On what a macro shows, with how many clicks.
+    Macro(Spot, usize),
     Drop(Vec<PathBuf>, Point<Pixels>),
     Run(Command),
 }
@@ -366,6 +372,8 @@ pub struct RichText {
     popup_focus: FocusHandle,
     /// Of the first button in the popup of a link.
     open_focus: FocusHandle,
+    /// Around what each macro shows, by its block.
+    drawn_macros: HashMap<u64, (FocusHandle, Subscription)>,
     /// The colon that the emoji button typed.
     asked_emoji: Option<Spot>,
     /// Where the caret was drawn last, for what opens under it.
@@ -376,6 +384,8 @@ pub struct RichText {
     waits: bool,
     /// The last change was typed. The button of a table cell would be in the way of the letters.
     is_typing: bool,
+    /// The form of a macro is open next to the text.
+    pub is_set_up: bool,
     folded: HashSet<u64>,
     /// The input, and what it was last set to.
     titles: HashMap<u64, (Entity<InputState>, String, Subscription)>,
@@ -459,11 +469,13 @@ impl RichText {
             is_small: false,
             popup_focus: cx.focus_handle(),
             open_focus: cx.focus_handle().tab_stop(true),
+            drawn_macros: HashMap::new(),
             asked_emoji: None,
             last_caret: None,
             after: Vec::new(),
             waits: cfg!(windows),
             is_typing: false,
+            is_set_up: false,
             folded: HashSet::new(),
             titles: HashMap::new(),
             lands: None,
@@ -586,6 +598,7 @@ impl RichText {
             || self.popup.is_some()
             || self.suggest.is_some()
             || self.drag.is_some()
+            || self.is_set_up
     }
 
     /// Goes on with another version of the text. The caret stays on its words, and what is in view
@@ -705,6 +718,12 @@ impl RichText {
                 self.reveal = false;
                 return;
             }
+            // To what is there about the place of the caret.
+            Command::Tab { back: false }
+                if matches!(self.popup, Some(Popup::Macro { .. } | Popup::Shows { .. })) =>
+            {
+                return self.open_focus.focus(window, cx);
+            }
             Command::Tab { back } => return self.tab(*back, window, cx),
             Command::Escape if self.popup.is_some() => return self.close_popup(window, cx),
             Command::Escape => return cx.emit(RichTextEvent::Leave),
@@ -728,6 +747,10 @@ impl RichText {
             Command::Link => return self.open_link(window, cx),
             Command::Enter if self.about.plain => return cx.emit(RichTextEvent::Save),
             Command::Enter if self.open_synced(window, cx) => {
+                self.open_focus.focus(window, cx);
+                return;
+            }
+            Command::Enter if self.open_macro(window, cx) => {
                 self.open_focus.focus(window, cx);
                 return;
             }
@@ -807,6 +830,12 @@ impl RichText {
         true
     }
 
+    /// As on Windows.
+    #[cfg(test)]
+    pub fn waits_for_input_method(&mut self) {
+        self.waits = true;
+    }
+
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.after.is_empty() {
             return;
@@ -819,6 +848,7 @@ impl RichText {
                     // The button can be up again by now.
                     self.drag = None;
                 }
+                After::Macro(at, clicks) => self.press_macro(at, clicks, window, cx),
                 After::Drop(files, at) => self.drop_at(files, at, window, cx),
                 After::Run(command) => self.run(&command, window, cx),
             }
@@ -842,7 +872,8 @@ impl RichText {
             Some(true) => return self.next_cell(back, window, cx),
             Some(false) => {}
             // To the next field. Otherwise nobody could leave with the keyboard.
-            None => return cx.propagate(),
+            None if self.drawn_macros.is_empty() => return cx.propagate(),
+            None => return self.leave_text(back, window, cx),
         }
         let before = self.editor.nodes().to_vec();
         let act = if back { Act::Outdent } else { Act::Indent };
@@ -852,6 +883,47 @@ impl RichText {
         if in_table && before.iter().zip(self.editor.nodes()).all(same) {
             self.next_cell(back, window, cx);
         }
+    }
+
+    /// To the next field, past what the macros in the text show: that is only to look at here.
+    fn leave_text(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // It ends at the first thing outside of them. The limit is for when there is none.
+        for _ in 0..10_000 {
+            match back {
+                true => window.focus_prev(cx),
+                false => window.focus_next(cx),
+            }
+            if !self.is_in_macro(window, cx) {
+                return;
+            }
+        }
+    }
+
+    /// Whether the keyboard is on something that a macro shows.
+    pub fn is_in_macro(&self, window: &Window, cx: &App) -> bool {
+        let mut macros = self.drawn_macros.values();
+        macros.any(|it| it.0.contains_focused(window, cx))
+    }
+
+    /// Around what a macro shows. The keyboard doesn't stay in there.
+    fn guard_macro(
+        &mut self,
+        key: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        let guard = self.drawn_macros.entry(key).or_insert_with(|| {
+            let guard = cx.focus_handle();
+            let coming = cx.on_focus_in(&guard, window, |this, window, cx| {
+                // Tab goes on in its own direction: back to the text would go round and round.
+                match window.last_input_was_keyboard() {
+                    true => this.leave_text(window.modifiers().shift, window, cx),
+                    false => this.focus.focus(window, cx),
+                }
+            });
+            (guard, coming)
+        });
+        guard.0.clone()
     }
 
     // The clipboard.
@@ -915,6 +987,7 @@ impl RichText {
         if plain.is_empty() && html.is_none() {
             return;
         }
+        let address = Some(plain.trim().to_string()).filter(|it| !it.contains(char::is_whitespace));
         let own = cx.try_global::<clipboard::LastCopied>();
         let own = own.filter(|own| clipboard::same_text(&own.copied.plain, &plain));
         let nodes = match own {
@@ -938,6 +1011,9 @@ impl RichText {
             None => jirst_core::editor::read_paste(&plain, html.as_deref()),
         };
         self.act(Act::Paste(nodes), window, cx);
+        if let Some(address) = address {
+            self.pasted_address(&address, window, cx);
+        }
     }
 
     // The caret.
@@ -967,7 +1043,10 @@ impl RichText {
         self.dismissed = None;
         self.is_typing = false;
         // The other ones have the focus, so the caret doesn't move under them.
-        if matches!(self.popup, Some(Popup::Link { .. })) {
+        if matches!(
+            self.popup,
+            Some(Popup::Link { .. } | Popup::Macro { .. } | Popup::Shows { .. })
+        ) {
             self.popup = None;
         }
         self.reveal = true;
@@ -1381,8 +1460,14 @@ impl RichText {
             return;
         }
         let Selection { anchor, head } = self.editor.selection();
-        if event.click_count == 1 && !event.modifiers.shift && self.open_synced(window, cx) {
+        let is_plain = event.click_count == 1 && !event.modifiers.shift;
+        if is_plain && (self.open_synced(window, cx) || self.open_macro(window, cx)) {
             return;
+        }
+        if event.click_count == 2
+            && let Some(at) = self.selected_macro()
+        {
+            return self.set_up(at, Came::Before, window, cx);
         }
         if anchor != head || event.click_count != 1 {
             return;

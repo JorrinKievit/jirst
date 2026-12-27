@@ -11,6 +11,39 @@ use super::{
 use crate::adf;
 
 impl Editor {
+    /// Which macro is here: its block, or its place in a text.
+    pub fn macro_at(&self, at: Spot) -> Option<adf::Macro> {
+        match self.node(&self.path(at.text)?)? {
+            Node::Text(text) => match &text.line.atom_at(at.at)?.inline {
+                adf::Inline::Macro(it) => Some(it.clone()),
+                _ => None,
+            },
+            Node::Holder(holder) if matches!(holder.kind, Holder::Macro(_)) => {
+                Some(adf::Macro::of(holder.attrs()))
+            }
+            Node::Whole(whole) if whole.is_macro() => Some(adf::Macro::of(&whole.raw["attrs"])),
+            _ => None,
+        }
+    }
+
+    /// The keys of all macros that are a block, from top to bottom.
+    pub fn macros(&self) -> Vec<u64> {
+        fn add(nodes: &[Node], out: &mut Vec<u64>) {
+            for node in nodes {
+                let is_macro = match node {
+                    Node::Holder(it) => matches!(it.kind, Holder::Macro(_)),
+                    Node::Whole(it) => it.is_macro(),
+                    Node::Text(_) => false,
+                };
+                out.extend(is_macro.then(|| node.key()));
+                add(node.children(), out);
+            }
+        }
+        let mut out = Vec::new();
+        add(&self.nodes, &mut out);
+        out
+    }
+
     /// Puts a macro with a body around the selected blocks. `attrs` says which one, as in the
     /// document.
     pub fn wrap_in_macro(&mut self, attrs: Value) -> Result<(), Refused> {
@@ -44,8 +77,10 @@ impl Editor {
 
     /// Gives a macro other settings: all of its `parameters`, as in the document. `at` is its
     /// block, or its place in a text.
-    pub fn set_macro(&mut self, at: Spot, parameters: Value) -> Result<(), Refused> {
-        self.once(|it| {
+    ///
+    /// `goes_on`: someone is still at it, so it is one step of undo with the change before it.
+    pub fn set_macro(&mut self, at: Spot, parameters: Value, goes_on: bool) -> Result<(), Refused> {
+        self.once_with(goes_on, |it| {
             let path = it.path(at.text).ok_or(Refused::Nothing)?;
             match it.node(&path) {
                 Some(Node::Text(text)) => {

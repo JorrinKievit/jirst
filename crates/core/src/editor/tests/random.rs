@@ -515,7 +515,8 @@ fn change(random: &mut Random, editor: &mut Editor) -> (String, bool, Result<(),
                 },
                 at: 0,
             };
-            let result = editor.set_macro(at, json!({"depth": random.below(9)}));
+            let result =
+                editor.set_macro(at, json!({"depth": random.below(9)}), random.below(2) == 0);
             ("set_macro", true, result)
         }
         20 => (

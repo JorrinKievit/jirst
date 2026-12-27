@@ -542,7 +542,7 @@ fn macros() {
             text: editor.nodes[at].key(),
             at: 0,
         };
-        assert_eq!(editor.set_macro(spot, new.clone()), Ok(()));
+        assert_eq!(editor.set_macro(spot, new.clone(), false), Ok(()));
         let mut expected = page.clone();
         expected["content"][at]["attrs"]["parameters"] = new.clone();
         assert_eq!(editor.document(), Some(expected));
@@ -568,8 +568,11 @@ fn macros() {
         at,
     };
     let (on, before) = (spot(1), spot(0));
-    assert_eq!(editor.set_macro(before, new.clone()), Err(Refused::Nothing));
-    assert_eq!(editor.set_macro(on, new.clone()), Ok(()));
+    assert_eq!(
+        editor.set_macro(before, new.clone(), false),
+        Err(Refused::Nothing)
+    );
+    assert_eq!(editor.set_macro(on, new.clone(), false), Ok(()));
     let mut expected = line;
     expected["content"][0]["content"][1]["attrs"]["parameters"] = new;
     assert_eq!(editor.document(), Some(expected));

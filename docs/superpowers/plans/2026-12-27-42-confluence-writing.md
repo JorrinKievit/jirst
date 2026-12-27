@@ -581,6 +581,32 @@ Tests: `drop_is_what_the_line_showed`, `opens_under_the_pointer`, `sync_during_a
 
 **Help** (`what-are-macros`, `insert-elements-into-a-page`, `insert-the-excerpt-macro`, `insert-the-page-properties-macro`, `create-a-custom-report`). Left out: making a synced block, cards and the roadmap planner.
 
+**Built**
+- "Insert a macro" is in `/`, in the insert menu and in the palette. `/` also finds each macro by its own name. The list has three headings: finding the way, content, and work items. A macro that can't stand where the caret is isn't in it.
+- The form is beside the text from 720 pixels, and below it at half height in a narrower editor. Every choice and letter goes in the text at once, so closing, publishing or stopping Jirst loses nothing. The macro is drawn again 0.4 seconds after the last letter, and what is wrong is said then and stays out of the page. "Done" and Enter need the required fields. Cancel and Escape bring back what was there, and a new macro goes away with them. Typing on in the text closes the form and keeps the choices.
+- Putting a macro in and setting it up is one step of undo. Cancel in a macro that was already there is a step too, so undo brings the choices back.
+- Clicking on a macro, or Enter on it, shows its buttons: set up, three widths, take the text out, copy, delete. A double click opens the form. A macro with text has the same buttons in its title, and the caret in it or the pointer over it shows them.
+- A choice that always has a value shows Confluence's default as chosen. Every other field shows it in grey.
+- While someone edits, the macros in the text show what they do, from what is in the editor and not from what is published. Before, they were grey boxes.
+- A query is written with the filters of search. One that those filters can't show is a text field with the CQL.
+- "Filter by label" from before CQL has labels, spaces and types of its own. The form shows them as a query and only writes that query after a change. When CQL can't say the same, such as starred spaces, there is no form and "Set up in browser" is what is left.
+- What nobody touched stays as it is in the page, also a 0 that Confluence stores for an empty number. One choice can take out another, such as "Show all levels" and a number of levels, and the field of that other one is empty then.
+- What a macro shows in the editor is only to look at. Tab passes it, and a press selects the macro. Tab goes to the buttons of a macro and to the question about an address when those are open.
+- The addresses of YouTube, Vimeo and Flickr ask the first time, on a line of their own. The answer counts per site. "Show in the page" on the link and "Show as a link" on the macro change it. Confluence draws the video. In Jirst it is the box of `widget`, until C55.
+- `forms.json` has what Confluence's own editor wrote for 15 macros, recorded on 2026-12-27 in the space C36. `writes_what_confluence_writes` compares. `jirachart` isn't in there, because its dialog in the browser didn't take choices from a script. Published pages showed what it needs instead: Confluence draws nothing without `chartType` and the fields of that chart, so Jirst always writes those.
+- Tried on the test site from the Windows app: a table of contents, a Jira chart, an excerpt and a video, published and read back with every setting.
+- `include_yourself` is tested on the function in the core. The macros that show another page come with C50, and the form shows the warning for them without more work.
+- `chart` isn't offered: Confluence hides it too, and C37 makes the charts of today.
+
+| Help page | Left out |
+|---|---|
+| `what-are-macros` | The message about a macro of an app that an administrator blocked: the API doesn't say which ones are |
+| `insert-elements-into-a-page` | Cards, the roadmap planner, synced blocks. Apps: "Set up in browser" |
+| `insert-the-excerpt-macro` | `atlassian-macro-output-type`, which only exists in the storage format. Showing an excerpt on another page is C50 |
+| `insert-the-page-properties-macro` | The report is C55 |
+| `create-a-custom-report` | The report is C55. The other steps are the content properties and the labels |
+| Widget | A YouTube address with a start time, SlideRocket, and Flickr pages other than a set or a tag stay links, as in the browser |
+
 Tests: `every_known_macro` (form, write, read, the same), `unknown_parameter_stays`, `cancel_changes_nothing`, `include_yourself` (says so), `macro_in_a_macro` (not offered), `keyboard`, `narrow`.
 
 ### Task 12: Tables and charts in the editor (C37)

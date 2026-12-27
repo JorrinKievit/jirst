@@ -266,6 +266,7 @@ impl<'a> Page<'a> {
                 insert::Choice::Insert(it) => it.name.to_string(),
                 insert::Choice::Emoji(it) => it.as_str().to_string(),
                 insert::Choice::Person(it) => it.name.clone(),
+                insert::Choice::Macro(it) => it.about.name.to_string(),
                 insert::Choice::Template(it) => it.name.clone(),
             };
             all.map(name).collect()
@@ -545,8 +546,9 @@ fn toolbar(cx: &mut TestAppContext) {
 fn slash_menu(cx: &mut TestAppContext) {
     let mut page = Page::new(cx, json!([paragraph("")]));
     page.write("/");
-    // There is nobody to mention here, and no work item to open in the browser.
-    assert_eq!(page.offered().len(), insert::INSERTS.len() - 2);
+    // Macros are for pages, there is nobody to mention here, and no work item to open in the
+    // browser.
+    assert_eq!(page.offered().len(), insert::INSERTS.len() - 3);
     page.write("quo");
     assert_eq!(page.offered(), ["Quote"]);
     page.press("enter");
@@ -592,7 +594,7 @@ fn slash_menu(cx: &mut TestAppContext) {
     // Everything in the list does something, also with the mouse.
     page.people = Some(jira(&[kim()], &Arc::default()));
     let all = insert::INSERTS.iter();
-    for insert in all.filter(|it| !matches!(it.adds, insert::Adds::Synced)) {
+    for insert in all.filter(|it| !matches!(it.adds, insert::Adds::Synced | insert::Adds::Macros)) {
         page.show(json!([paragraph("")]));
         page.write("/");
         let before = page.shown();

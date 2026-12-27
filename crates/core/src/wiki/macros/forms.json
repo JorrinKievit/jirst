@@ -1,0 +1,17 @@
+[
+  {"macro": "blog-posts", "choices": {"content": "titles", "time": "3d", "labels": "c19-a", "author": "70121:kim", "spaces": "C19", "reverse": "true", "max": "100"}, "wrote": {"max": "100", "author": "70121:kim", "spaces": "C19", "time": "3d", "reverse": "true", "content": "titles", "labels": "c19-a"}},
+  {"macro": "blog-posts", "choices": {"content": "titles", "time": "3d", "labels": "c19-a", "author": "70121:kim", "spaces": "C19", "reverse": "false", "sort": "title", "max": ""}, "wrote": {"author": "70121:kim", "spaces": "C19", "time": "3d", "sort": "title", "content": "titles", "labels": "c19-a"}},
+  {"macro": "content-report-table", "choices": {"labels": "c19-a", "spaces": "C19", "reverse": "false"}, "wrote": {"maxResults": "20", "spaces": "C19", "reverse": "false", "labels": "c19-a"}},
+  {"macro": "recently-updated", "choices": {"spaces": "C19", "labels": "c19-a", "types": "page,blogpost"}, "wrote": {"types": "page,blogpost", "max": "15", "spaces": "C19", "theme": "concise", "maxToggle": "false", "labels": "c19-a"}},
+  {"macro": "toc", "choices": {"type": "flat", "style": "default", "maxLevel": "3", "outline": "true", "include": "A|B", "printable": "false"}, "wrote": {"type": "flat", "style": "default", "minLevel": "1", "maxLevel": "3", "outline": "true", "indent": "", "include": "A|B", "exclude": "", "class": "", "printable": "false"}},
+  {"macro": "toc-zone", "choices": {"location": "top"}, "wrote": {"minLevel": "1", "maxLevel": "7", "location": "top"}},
+  {"macro": "children", "choices": {"all": "true", "page": "C19:C19 item 2"}, "wrote": {"all": "true", "depth": "0", "allChildren": "true", "style": "", "page": "C19:C19 item 2", "sortAndReverse": "", "first": "0"}},
+  {"macro": "pagetree", "choices": {"root": "C19:Élan C19", "spaces": "C19", "excerpt": "true"}, "wrote": {"root": "C19:Élan C19", "spaces": "C19", "startDepth": "1", "excerpt": "true"}},
+  {"macro": "livesearch", "choices": {"spaceKey": "C19", "labels": "c19-a,c19-b"}, "wrote": {"spaceKey": "C19", "labels": "c19-a,c19-b"}},
+  {"macro": "pagetreesearch", "choices": {"rootPage": "C19 item 2"}, "wrote": {"rootPage": "C19 item 2"}},
+  {"macro": "excerpt", "choices": {"name": "E1", "hidden": "true"}, "wrote": {"hidden": "true", "name": "E1"}},
+  {"macro": "details", "choices": {"id": "D1"}, "wrote": {"id": "D1"}},
+  {"macro": "anchor", "choices": {"": "here"}, "wrote": {"": "here"}},
+  {"macro": "widget", "choices": {"url": "https://vimeo.com/148751763", "width": "400", "height": "200"}, "wrote": {"url": "https://vimeo.com/148751763", "width": "400", "height": "200"}},
+  {"macro": "contentbylabel", "choices": {"cql": "label in (\"c19-a\",\"c19-b\") and space = \"C19\" and type = \"page\" and title ~ \"x\""}, "wrote": {"cql": "label in (\"c19-a\",\"c19-b\") and space = \"C19\" and type = \"page\" and title ~ \"x\"", "maxCheckbox": "false", "reverse": "false"}}
+]

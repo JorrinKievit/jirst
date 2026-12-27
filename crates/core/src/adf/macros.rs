@@ -48,7 +48,7 @@ impl Params {
 
 impl Macro {
     /// From the attributes alone, so without what is in it.
-    pub(crate) fn of(attrs: &Value) -> Macro {
+    pub fn of(attrs: &Value) -> Macro {
         Macro::read(&serde_json::json!({"attrs": attrs}))
     }
 

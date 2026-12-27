@@ -189,7 +189,7 @@ pub enum InText {
 }
 
 /// The macros that show a part of another page.
-const SHOW_A_PAGE: [&str; 2] = ["include", "excerpt-include"];
+pub(in crate::wiki) const SHOW_A_PAGE: [&str; 2] = ["include", "excerpt-include"];
 
 /// Every link in a text, from top to bottom. Pieces side by side with the same address are one
 /// link, because words with other marks are pieces of their own.

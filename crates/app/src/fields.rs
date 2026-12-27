@@ -110,6 +110,10 @@ pub struct Help {
     /// The first one is the person who is signed in.
     pub people: Vec<Person>,
     pub labels: Vec<String>,
+    /// These are all there are. Otherwise Jira is asked for more.
+    pub has_all_labels: bool,
+    /// What a field on one line or a list says while it is empty, such as what counts then.
+    pub empty: Option<SharedString>,
     /// Those that some work item has, because Jira doesn't list them for us.
     pub teams: Vec<Named>,
     /// Those of the space, to know which are released or archived.
@@ -143,6 +147,8 @@ impl Default for Help {
             questions: None,
             people: Vec::new(),
             labels: Vec::new(),
+            has_all_labels: false,
+            empty: None,
             teams: Vec::new(),
             versions: Vec::new(),
             project_from: None,
@@ -447,6 +453,9 @@ impl FieldPlace {
                 })
                 .collect()
             }
+            FieldKind::Labels if help.has_all_labels => {
+                help.labels.iter().map(|it| Pick::label(it)).collect()
+            }
             FieldKind::Labels => {
                 source = Source::Typed(Arc::new(|jira, text| {
                     Ok(jira
@@ -671,7 +680,7 @@ impl FieldEditor {
                     FieldKind::Time => "Such as 2h 30m".into(),
                     FieldKind::Url => "https://example.com".into(),
                     kind if is_date(kind) => place.help.dates.hint(*kind == FieldKind::DateTime),
-                    _ => String::new(),
+                    _ => place.help.empty.clone().unwrap_or_default().into(),
                 };
                 let input = cx.new(|cx| {
                     let input = InputState::new(window, cx).placeholder(hint);
@@ -730,10 +739,23 @@ impl FieldEditor {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<FieldEditor> {
+        FieldEditor::in_form(about, false, kind, value, help, window, cx)
+    }
+
+    /// The same, where it can be that something has to be filled in.
+    pub fn in_form(
+        about: (String, String),
+        required: bool,
+        kind: &FieldKind,
+        value: &Value,
+        help: &Rc<Help>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<FieldEditor> {
         let field = FormField {
             id: about.0,
             name: about.1,
-            required: false,
+            required,
             kind: kind.clone(),
             default: None,
             operations: Vec::new(),
@@ -1487,7 +1509,7 @@ impl FieldEditor {
         let text = match is_empty {
             // Whom something goes to has no "nobody".
             true if self.place.help.is_for_others => "Choose people".into(),
-            true => picks.empty(),
+            true => self.place.help.empty.clone().unwrap_or(picks.empty()),
             false => names.join(", ").into(),
         };
         let muted = cx.roles().text_muted;

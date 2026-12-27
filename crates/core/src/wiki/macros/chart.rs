@@ -61,7 +61,8 @@ pub(super) const FILE: File = File {
             param("columns", "Columns", Is::Text),
             param("language", "Language of the numbers", Is::Text),
         ],
-        can_insert: true,
+        // The editor makes a chart from a table, which is another kind.
+        can_insert: false,
     }],
     work_out: old,
 };

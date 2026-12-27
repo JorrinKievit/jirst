@@ -715,6 +715,8 @@ pub struct RichText {
     blocks: Rc<[Block]>,
     around: Rc<Around>,
     still: bool,
+    /// Macros show what they work out.
+    has_macros: bool,
     tick: Option<Rc<TickFn>>,
     places: Option<Rc<RefCell<Vec<Bounds<Pixels>>>>>,
     page: Option<OfPage>,
@@ -793,6 +795,7 @@ impl RichText {
             blocks,
             around,
             still: false,
+            has_macros: false,
             tick: None,
             places: None,
             page: None,
@@ -816,6 +819,12 @@ impl RichText {
         self.still = true;
         self
     }
+
+    /// Still, but with what the macros of the page show.
+    pub fn still_with_macros(mut self) -> RichText {
+        self.has_macros = true;
+        self.still()
+    }
 }
 
 impl RenderOnce for RichText {
@@ -835,6 +844,7 @@ impl RenderOnce for RichText {
         }
         let mut draw = Draw::new(self.id.clone(), self.around, window, cx);
         draw.still = self.still;
+        draw.has_macros = self.has_macros || !self.still;
         draw.tick = self.tick;
         draw.places = self.places;
         let blocks = draw.blocks(&self.blocks, 0);
@@ -856,6 +866,8 @@ struct Draw<'a> {
     id: ElementId,
     around: Rc<Around>,
     still: bool,
+    /// Macros show what they work out.
+    has_macros: bool,
     tick: Option<Rc<TickFn>>,
     count: usize,
     /// Per kind, for what stays between frames: a new paragraph above it doesn't change this one.
@@ -950,6 +962,7 @@ impl<'a> Draw<'a> {
             id,
             around,
             still: false,
+            has_macros: true,
             tick: None,
             count: 0,
             counts: HashMap::new(),

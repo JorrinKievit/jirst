@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
-    Pixels, Role, SharedString, Stateful, Window,
+    MouseDownEvent, Pixels, Role, SharedString, Stateful, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
@@ -19,19 +19,23 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use jirst_core::editor::{Act, Holder, HolderNode, Node, TextKind, TextNode, WholeNode};
+use jirst_core::{
+    adf::{Block, Inline, Macro},
+    editor::{Act, Holder, HolderNode, Node, Spot, TextKind, TextNode, WholeNode},
+};
 use serde_json::Value;
 
 use super::{
     RichText,
     element::{Leaf, LeafText, Marked, Places},
     look::{self, gap, marker_top, text_style},
+    macros,
 };
 use crate::{
     panel::rich_text::{
         self, BETWEEN, COLUMNS_FROM, DEEPEST, ITEM_GAP, code, indent, marker, panel, quote, shares,
     },
-    theme::{ActiveRoles, selection},
+    theme::{ActiveRoles, seen, selection, unseen},
     ui::{LONG_NAME, READING, title},
 };
 
@@ -118,9 +122,9 @@ impl RichText {
     ) -> AnyElement {
         let marked = self.marked(node, window);
         match node {
-            Node::Text(it) => self.text_block(it, marked, inside, cx),
+            Node::Text(it) => self.text_block(it, marked, inside, window, cx),
             Node::Holder(it) => self.holder(it, inside, window, cx),
-            Node::Whole(it) => self.whole(it, marked, inside, cx),
+            Node::Whole(it) => self.whole(it, marked, inside, window, cx),
         }
     }
 
@@ -129,6 +133,7 @@ impl RichText {
         node: &TextNode,
         marked: Marked,
         inside: Inside,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let roles = cx.roles();
@@ -137,6 +142,51 @@ impl RichText {
         // As the summary in the panel.
         let text = text.when(self.about.plain, title);
         match &node.kind {
+            TextKind::Paragraph if self.about.page && !self.about.plain => {
+                // Confluence keeps some macros in a line of their own. What it shows is below its
+                // name, and only the name is text.
+                let alone = match &node.line.atoms[..] {
+                    [one] if node.line.text.chars().count() == 1 => match &one.inline {
+                        Inline::Macro(it) if it.anchor().is_none() => Some(it.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let shown = alone.map(|it| {
+                    let blocks = vec![Block::Macro(it)].into();
+                    let around = self.about.pictures.clone();
+                    let shown = rich_text::RichText::new(("shown", node.key), blocks, around);
+                    let at = Spot {
+                        text: node.key,
+                        at: 0,
+                    };
+                    // As on its name: a press selects the macro and opens nothing in it.
+                    let over = div()
+                        .id(("macro-in-line", node.key))
+                        .role(Role::Figure)
+                        .aria_label("What the macro shows")
+                        .test_support()
+                        .absolute()
+                        .inset_0()
+                        .cursor_default()
+                        .block_mouse_except_scroll()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.press_macro(at, event.click_count, window, cx);
+                            }),
+                        );
+                    div()
+                        .relative()
+                        .track_focus(&self.guard_macro(node.key, window, cx))
+                        .child(shown.still_with_macros())
+                        .child(over)
+                });
+                v_flex()
+                    .child(text.child(line))
+                    .children(shown)
+                    .into_any_element()
+            }
             TextKind::Paragraph | TextKind::Heading(_) => text.child(line).into_any_element(),
             TextKind::Code { .. } => {
                 // The box is only as wide as the text, so a click next to it has to find it too.
@@ -233,7 +283,7 @@ impl RichText {
             Holder::Expand { title } => self.expand(node, title, inside, window, cx),
             Holder::Table => self.table(node, inside, window, cx),
             Holder::Macro(_) => {
-                let name = SharedString::from(macro_name(node.attrs()));
+                let name = self.name_of_macro(node.attrs());
                 let words = div().min_w_0().truncate().child(name.clone());
                 let words = with_whole_name(words.id(("macro-name", node.key)), &name);
                 let title = text_style(&TextKind::Paragraph, h_flex(), cx)
@@ -241,9 +291,30 @@ impl RichText {
                     .text_color(cx.roles().text_muted)
                     .child(Icon::new(IconName::Puzzle).size_4().flex_shrink_0())
                     .child(words.test_support());
+                let at = Spot {
+                    text: node.key,
+                    at: 0,
+                };
+                // They are there for who comes near, with the mouse or the caret.
+                let is_near = self.is_at_macro(at);
+                let group = SharedString::from(format!("macro-{}", node.key));
+                let buttons = h_flex()
+                    .flex_shrink_0()
+                    .when(!is_near, |it| unseen(it).group_hover(group.clone(), seen))
+                    // A press there isn't one in the text.
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .children(match self.about.page {
+                        true => self.macro_buttons(at, false, cx),
+                        false => Vec::new(),
+                    });
+                let title = title.child(div().flex_1()).child(buttons);
                 let blocks = self.blocks(nodes, inside, window, cx);
                 v_flex()
                     .id(("macro", node.key))
+                    .group(group)
                     .role(Role::Group)
                     .aria_label(name)
                     .gap_2()
@@ -486,16 +557,27 @@ impl RichText {
         input
     }
 
+    fn name_of_macro(&self, attrs: &Value) -> SharedString {
+        match self.about.page {
+            true => macros::name_of(&Macro::of(attrs)),
+            false => macro_name(attrs).into(),
+        }
+    }
+
     /// A rule, a picture, or something else that is selected as one. It looks as in the panel.
     fn whole(
         &mut self,
         node: &WholeNode,
         marked: Marked,
         inside: Inside,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let roles = cx.roles();
-        let (icon, name) = whole_name(node);
+        let (icon, mut name) = whole_name(node);
+        if self.about.page && node.name == "extension" {
+            name = self.name_of_macro(&node.raw["attrs"]);
+        }
         // ponytail: read again for every frame, here and for the gaps around it. Keep it per block
         // if a text full of them is slow.
         let shown = match self.about.page {
@@ -506,9 +588,16 @@ impl RichText {
         let content = match shown {
             Some(blocks) => {
                 let id = ("shown", node.key);
-                rich_text::RichText::new(id, blocks.into(), self.about.pictures.clone())
-                    .still()
-                    .into_any_element()
+                let around = self.about.pictures.clone();
+                let shown = rich_text::RichText::new(id, blocks.into(), around);
+                let shown = shown.still_with_macros().into_any_element();
+                match node.name == "extension" && self.about.page {
+                    true => div()
+                        .track_focus(&self.guard_macro(node.key, window, cx))
+                        .child(shown)
+                        .into_any_element(),
+                    false => shown,
+                }
             }
             None => h_flex()
                 .gap_2()
