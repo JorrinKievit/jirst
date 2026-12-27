@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use super::{
-    COVER, EMOJI, FILE, LABEL, LIKE, NotNow, PUBLISH, RENAME, RESTRICT, STAR, STAR_SPACE, STATUS,
-    WIDTH, Why, WikiEdit, WikiState, refuse, restrictions::shows_more, rows, step,
+    ADD_ENTRIES, CHANGE_ENTRIES, COVER, EMOJI, FILE, LABEL, LIKE, NotNow, PUBLISH, RENAME,
+    RESTRICT, STAR, STAR_SPACE, STATUS, WIDTH, Why, WikiEdit, WikiState, refuse,
+    restrictions::shows_more, rows, step,
 };
 use crate::{
     store::StoreError,
@@ -274,7 +275,8 @@ pub(super) fn hold_words(
     change: &Transaction,
     waiting: Vec<WikiEdit>,
 ) -> Result<Result<(), NotNow>, StoreError> {
-    let has_words = |it: &WikiEdit| [PUBLISH, RENAME, FILE].contains(&&*it.step);
+    let has_words =
+        |it: &WikiEdit| [PUBLISH, RENAME, FILE, ADD_ENTRIES, CHANGE_ENTRIES].contains(&&*it.step);
     for it in waiting.into_iter().rev().filter(has_words) {
         if !it.is_here() {
             return Ok(Err(NotNow::OnItsWay));

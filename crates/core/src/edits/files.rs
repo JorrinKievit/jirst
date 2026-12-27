@@ -1168,11 +1168,9 @@ impl Syncer {
             Ok(done) => done,
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             // Its thread is gone, so nobody knows how far it came.
-            Err(mpsc::TryRecvError::Disconnected) => Done::Uploaded(Err(Failed {
-                error: ApiError::Offline,
-                fields: Vec::new(),
-                may_have_arrived: true,
-            })),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Done::Uploaded(Err(Failed::new(ApiError::Offline, true)))
+            }
         };
         let mut edit = upload.edit.clone();
         self.upload = None;

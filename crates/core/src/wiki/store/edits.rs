@@ -60,6 +60,10 @@ impl Store {
     /// and after the page above it is published. Until it is there, nothing else about it can go.
     /// One that is halfway goes first: what it already did can be in the wrong place.
     /// Labels aren't content, so what is about those has 0, and each label its own order.
+    ///
+    /// A cell or entry of a database that someone has to look at doesn't hold up the others. But a
+    /// new entry waits while nobody knows whether the one before it arrived: two with the same words
+    /// can't be told apart.
     pub(crate) fn next_edit(
         &self,
         now: DateTime<Utc>,
@@ -69,7 +73,11 @@ impl Store {
                    AND NOT EXISTS (SELECT 1 FROM edit WHERE content = it.content
                        AND iif(it.step IN ('create', 'make'), 0,
                            step IN ('create', 'make') OR id < it.id)
-                       AND (it.content <> 0 OR about = it.about))
+                       AND (it.content <> 0 OR about = it.about)
+                       AND NOT (step IN ('add entries', 'change entries')
+                           AND it.step IN ('add entries', 'change entries')
+                           AND (state IN ('refused', 'conflict') OR state = 'unsure'
+                               AND NOT (step = 'add entries' AND it.step = 'add entries'))))
                    AND NOT (step IN ('create', 'make') AND EXISTS (SELECT 1 FROM content AS new
                        JOIN content AS above ON above.id = new.parent AND above.status = 'draft'
                        JOIN edit AS first ON first.content = above.id AND first.step IN ('publish', 'make')
@@ -236,6 +244,21 @@ pub(crate) fn set_data(db: &Connection, id: i64, data: &Value) -> Result<(), Sto
     db.prepare_cached("UPDATE edit SET data = ?2 WHERE id = ?1")?
         .execute(params![id, to_json(data)?])?;
     Ok(())
+}
+
+/// Makes another kind of edit of it that didn't go out yet, in the same place in the queue.
+pub(crate) fn becomes(
+    change: &Transaction,
+    id: i64,
+    step: &str,
+    data: &Value,
+) -> Result<(), StoreError> {
+    let sql =
+        "UPDATE edit SET step = ?2, data = ?3, progress = NULL, last_try = NULL WHERE id = ?1";
+    change
+        .prepare_cached(sql)?
+        .execute(params![id, step, to_json(data)?])?;
+    set_state(change, id, &WikiState::Waiting)
 }
 
 pub(crate) fn remove(db: &Connection, id: i64) -> Result<(), StoreError> {

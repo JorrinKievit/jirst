@@ -121,6 +121,9 @@ impl WikiSyncer {
         }
         // The text shows before the comments are there.
         self.way.tell(WikiEvent::Changed(vec![id]));
+        if kind == Kind::Database {
+            self.look_into(id, true);
+        }
         self.fetch_comments_of(id, kind)
     }
 

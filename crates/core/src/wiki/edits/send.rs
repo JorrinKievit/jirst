@@ -72,6 +72,8 @@ impl WikiSyncer {
         let next = match arrived {
             Arrived::Yes => Next::Done,
             Arrived::Unknown => return Ok(Next::Stop(WikiState::Unsure)),
+            Arrived::Stop(state) => return Ok(Next::Stop(state)),
+            Arrived::LookAgain(wait) => return Ok(Next::Later(wait)),
             Arrived::NotYet => {
                 let left = edit.last_try.map(|at| at + CAN_ARRIVE - self.now());
                 let left = left.filter(|it| *it > TimeDelta::zero() && *it <= CAN_ARRIVE);

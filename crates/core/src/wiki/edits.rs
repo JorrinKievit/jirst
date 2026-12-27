@@ -53,6 +53,7 @@ pub(super) use self::{
 };
 use super::{
     Content, LayerKind, Space, Store, Text,
+    databases::edits::{Add, Change, take_theirs},
     publish::{Publish, cancel},
     store::{drop_new, edits as rows, layers, put_content, read_text},
     sync::{Halt, WikiSyncer},
@@ -89,6 +90,8 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (THROW, &trash::Throw),
     (ARCHIVE, &archive::Archive),
     (MAKE, &folders::Make),
+    (ADD_ENTRIES, &Add),
+    (CHANGE_ENTRIES, &Change),
     #[cfg(test)]
     ("untold", &tests::Untold),
 ];
@@ -129,6 +132,9 @@ pub(super) const MAKE: &str = "make";
 fn read_data<T: DeserializeOwned>(edit: &WikiEdit) -> Result<T, StoreError> {
     serde_json::from_value(edit.data.clone()).map_err(|_| StoreError::Damaged)
 }
+/// Of a database. See `databases/edits.rs`.
+pub(super) const ADD_ENTRIES: &str = "add entries";
+pub(super) const CHANGE_ENTRIES: &str = "change entries";
 
 pub(super) fn step(name: &str) -> Option<&'static dyn Step> {
     STEPS.iter().find(|it| it.0 == name).map(|it| it.1)
@@ -196,15 +202,20 @@ pub(crate) fn refuse(why: Why) -> Next {
     Next::Stop(WikiState::Refused(why))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) enum Arrived {
     Yes,
     /// And it can't arrive any more, so it can go again at once.
     No,
     /// It can still come, so it goes again after two minutes.
     NotYet,
+    /// Look again after this long, and don't send it.
+    LookAgain(Duration),
     /// Nobody can see it, so the person has to say.
     Unknown,
+    /// Someone has to look at it, for another reason.
+    Stop(WikiState),
 }
 
 impl Arrived {
@@ -302,6 +313,14 @@ pub enum Why {
     FolderTaken,
     /// Another change of this page needs an answer first.
     AnswerFirst,
+    /// The entry of a database that it changes.
+    EntryGone,
+    /// The field of that entry.
+    FieldGone,
+    /// The database that it is about.
+    DatabaseGone,
+    /// Atlassian doesn't let apps change entries on this site.
+    NotOnThisSite,
     /// In Confluence's words. Show them, but keep them out of logs.
     Said(String),
 }
@@ -336,6 +355,12 @@ impl fmt::Display for Why {
             Why::NotADraft => "Someone published this page",
             Why::FolderTaken => "There is a folder with this title already",
             Why::AnswerFirst => "Another change of this page needs an answer first",
+            Why::EntryGone => "This entry is gone",
+            Why::FieldGone => "This field is gone",
+            Why::DatabaseGone => {
+                "This database is gone or in the trash, or you can't see it any more"
+            }
+            Why::NotOnThisSite => "On this site, entries can only be changed in the browser",
             Why::Said(words) if words.is_empty() => "Confluence refused this",
             Why::Said(words) => words,
         })
@@ -555,6 +580,9 @@ impl Store {
                 change.execute("UPDATE edit SET next_try = NULL WHERE id = ?1", [id])?;
             } else {
                 rows::set_state(&change, id, &WikiState::Waiting)?;
+            }
+            if edit.step == CHANGE_ENTRIES && take_theirs(&mut edit.data) {
+                rows::set_data(&change, id, &edit.data)?;
             }
             if let Some(theirs) = edit.data.as_object_mut().and_then(|it| it.remove("theirs")) {
                 edit.data["from"] = theirs;

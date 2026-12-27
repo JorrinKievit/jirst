@@ -88,6 +88,8 @@ pub(crate) struct Failed {
     pub may_have_arrived: bool,
     /// What Jira says about one field, by its name. The error has these messages too.
     pub fields: Vec<(String, String)>,
+    /// The first code that the new API of Confluence gives, such as `FEATURE_NOT_ENABLED`.
+    pub code: Option<String>,
 }
 
 impl Failed {
@@ -96,6 +98,7 @@ impl Failed {
             error,
             may_have_arrived,
             fields: Vec::new(),
+            code: None,
         }
     }
 }
@@ -734,11 +737,8 @@ impl Client {
             .timeout_recv_response(Some(UPLOAD_ANSWER))
             .build();
         let answer = self.ask(|| request.send(SendBody::from_reader(&mut body)))?;
-        serde_json::from_slice(&answer).map_err(|_| Failed {
-            fields: Vec::new(),
-            error: ApiError::Unexpected("not JSON".into()),
-            may_have_arrived: true,
-        })
+        serde_json::from_slice(&answer)
+            .map_err(|_| Failed::new(ApiError::Unexpected("not JSON".into()), true))
     }
 
     /// The id that Atlassian's media store has for an attachment, for a picture in a text. Jira
@@ -915,7 +915,8 @@ fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>
         }
         body.with_config().limit(max).read_to_vec()
     };
-    let mut fields = Vec::new();
+    let (mut fields, mut code) = (Vec::new(), None);
+    let code_in = |body: &Value| body["errors"][0]["code"].as_str().map(String::from);
     let error = match (status, wait) {
         (200..=299, _) => {
             return body().map_err(|error| Failed {
@@ -928,10 +929,18 @@ fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>
             wait: wait.unwrap_or(DEFAULT_WAIT),
         },
         (503, Some(wait)) => ApiError::SlowDown { wait },
-        (500..=599, _) => ApiError::Offline,
+        (500..=599, _) => {
+            let body = body().unwrap_or_default();
+            code = serde_json::from_slice(&body)
+                .ok()
+                .as_ref()
+                .and_then(code_in);
+            ApiError::Offline
+        }
         (400..=499, _) => {
             let body = body().unwrap_or_default();
             let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            code = code_in(&body);
             let per_field = body["errors"].as_object().into_iter().flatten();
             fields = per_field
                 .filter_map(|(field, message)| Some((field.clone(), message.as_str()?.into())))
@@ -947,6 +956,7 @@ fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>
         error,
         may_have_arrived: !(400..=499).contains(&status),
         fields,
+        code,
     })
 }
 

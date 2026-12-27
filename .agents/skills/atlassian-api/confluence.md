@@ -139,7 +139,9 @@ Measured on 2026-12-27 (block C08) with some 400 queries. `crates/core/src/wiki/
 - Field types: text, aiSummary, number, checkbox, date, select, hyperlink, user, attachment, jiraIssue, pageLink, entryLink, entryDetails, backlink, pageDetails, pageLabels, pageStatus, jiraIssueDetails. A field that looks something up gives `null`.
 - Values (block C12): text has `plain` and `rich`, all others `value`. A number is a string, and **5% is `"0.05"`**, with `settings.format.type` `percent` and no suffix. A checkbox that nobody touched is `null`, and Confluence shows and filters it as not ticked. Lists have `id` and `label` (select), `url` and `label` (hyperlink), `accountId`, `mediaId`, `contentId`, `key` with `cloudId`, or `entryId` with `databaseContentId` when it is in another database. A date is a day or a moment with an offset, sometimes without seconds. Measured, except dates and the lists other than select, which are from the documentation.
 - Filters in the browser: "is" on tags means exactly these, "contains" at least one of them, and "is not" and "doesn't contain" include empty entries.
-- `entries` can be asked per field to filter and sort, and pages of 50 can skip or repeat entries while someone changes the database (documentation).
+- `entries` can be asked per field to filter and sort. An answer has 50, or `limit` up to 250. The cursor is a number of entries, so an entry can come twice or not at all while someone changes the database (documentation).
+- One entry: `GET /databases/{id}/entries/{entry}`, 404 `ENTRY_NOT_FOUND` when it is gone. With a dead login everything gives 404 `NOT_FOUND`.
+- **Writing** (`POST` and `PATCH .../entries`): 403 `FEATURE_NOT_ENABLED` here, whatever the body is and also for a database that doesn't exist (measured, block C51). The rest is documentation: text, number, checkbox, date and select, 1 to 100 entries, 5 MB, all or nothing. Text is plain, at most 100,000 UTF-16 units, and it leaves out tabs and other control characters except line ends. A number takes no exponent, a tag only its `id`. The answer has `index` and `id`. Someone who may only look gets 404 `DATABASE_NOT_FOUND`. 500 `WRITE_FAILED` saved nothing, 500 `WRITE_OUTCOME_UNKNOWN` and 504 can have. Reading can be behind after a write, and an entry doesn't say who made it.
 - The test site has "C12 db" (263298) with a tag, a percentage, a date, a link, a file and a checkbox. It was made with `POST /databases` and opened in the browser once.
 - Writable, where it is allowed: text, number, checkbox, date and select, 100 entries per request. No request deletes an entry. The documentation says about adding "An immediate read cannot prove that a write failed" and about changing "Retrying can overwrite intervening edits", and an entry doesn't say who made it.
 
@@ -187,7 +189,7 @@ A synced block can be sent, and the page keeps it, but a copy of it says in the 
 - A second person, and a site that people can read without signing in: there a dead login may get 200 with less.
 - What only paid plans have. Its shapes come from the documentation.
 - Pages from before the present editor: whether every one comes as ADF.
-- Writing entries in a database.
+- Writing entries in a database that takes them, and how far reading is behind after that.
 - That `?pageVersion=` in an address shows that version. A redirect keeps it.
 - The name of a second heading with the same words, `My-plan.1`. It comes from the code of Atlassian's own viewer.
 - What "unique" counts below a tag field of a database, and what "contains" does with several tags.

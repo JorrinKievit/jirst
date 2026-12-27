@@ -3,6 +3,7 @@
 
 mod comments;
 mod content;
+pub(crate) mod databases;
 mod drafts;
 pub(crate) mod edits;
 mod files;

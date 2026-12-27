@@ -136,6 +136,7 @@ GET /wiki/api/v2/databases/{id}/views?limit&cursor
 GET /wiki/api/v2/databases/{id}/entries/{entryId}
 GET /wiki/api/v2/databases/{id}/entries?limit&cursor&sort&filter
 POST /wiki/api/v2/databases/{id}/entries
+PATCH /wiki/api/v2/databases/{id}/entries
 POST /wiki/api/v2/embeds
 GET /wiki/api/v2/embeds/{id}?include-collaborators&include-direct-children&include-operations&include-properties
 DELETE /wiki/api/v2/embeds/{id}

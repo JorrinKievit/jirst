@@ -72,7 +72,7 @@ fn text(json: &Json) -> Option<String> {
     json.as_str().map(String::from)
 }
 
-fn kind(name: &str) -> Kind {
+pub(super) fn kind(name: &str) -> Kind {
     match name {
         "text" => Kind::Text,
         "aiSummary" => Kind::Summary,
@@ -113,6 +113,7 @@ fn field(json: &Json) -> Option<Field> {
             suffix: text(&format["suffix"]).unwrap_or_default(),
             decimals: decimals.map(|it| it.min(MOST_DECIMALS) as usize),
         },
+        has_time: settings["includesTime"] == true,
     })
 }
 
@@ -148,6 +149,7 @@ fn guessed(entries: &[Json]) -> Vec<Arc<Field>> {
         kind,
         options,
         format: NumberFormat::default(),
+        has_time: false,
     });
     fields.map(Arc::new).collect()
 }
@@ -160,7 +162,7 @@ fn entry(json: &Json) -> Option<Entry> {
     })
 }
 
-fn value(cell: &Json) -> Value {
+pub(super) fn value(cell: &Json) -> Value {
     let kind = kind(cell["type"].as_str().unwrap_or_default());
     known(&kind, cell).unwrap_or_else(|| match cell.get("value") {
         // A field that looks something up says this about everything.
@@ -230,7 +232,7 @@ fn words(cell: &Json) -> Option<Value> {
 }
 
 /// Whether there is anything but empty paragraphs.
-fn has_more(node: &Json) -> bool {
+pub(super) fn has_more(node: &Json) -> bool {
     let is_plain = |kind| matches!(kind, "doc" | "paragraph" | "hardBreak" | "text");
     let is_more = node["type"].as_str().is_some_and(|kind| !is_plain(kind));
     let mut content = node["content"].as_array().into_iter().flatten();

@@ -1,7 +1,9 @@
 //! Databases of Confluence: entries with typed fields. The API gives neither the filters nor the
 //! sorts of Confluence's own views, so Jirst has views of its own and works everything out here.
 
+pub(super) mod edits;
 mod export;
+pub(super) mod fetch;
 mod read;
 mod sums;
 #[cfg(test)]
@@ -18,7 +20,9 @@ use chrono::{DateTime, FixedOffset, NaiveDate};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
+pub use edits::{CantChange, CellChange, EntryEdit};
 pub use export::{csv, html};
+pub use fetch::{DatabaseCopy, TheirView};
 pub use sums::{SumKind, Total, sum};
 pub use view::{
     Filter, Layout, LeftOut, On, Part, Rule, Shown, Sort, Test, View, Wanted, Why, can_sort,
@@ -50,6 +54,8 @@ pub struct Field {
     /// Of a tag field, in the order that people gave them.
     pub options: Vec<Tag>,
     pub format: NumberFormat,
+    /// Of a date field: whether people give a time too.
+    pub has_time: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

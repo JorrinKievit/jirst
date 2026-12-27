@@ -1072,6 +1072,9 @@ fn new_content_is_everywhere() {
     // Only of what Confluence has. The layers go together, because their places would clash.
     let others = [
         "comment",
+        // A database is made in the browser.
+        "database_copy",
+        "made_entry",
         "file",
         "macro_result",
         "task",

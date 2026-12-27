@@ -4,6 +4,7 @@
 pub mod classification;
 pub mod comments;
 pub mod content;
+pub(crate) mod databases;
 pub mod files;
 pub mod lists;
 pub mod pages;

@@ -32,6 +32,7 @@ use chrono::TimeDelta;
 use super::{
     Asked, Comment, Content, Kind, Store, Text, Version, WikiAsk,
     calls::{Part as Answer, content::one, part, spaces},
+    databases::fetch::Turn,
 };
 use crate::{
     api::{ApiError, Client},
@@ -43,13 +44,13 @@ use crate::{
 };
 
 const CHANGES_FOCUSED: Duration = Duration::from_secs(15);
-const MINUTE: Duration = Duration::from_secs(60);
+pub(super) const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
-const COMPARE_EVERY: Duration = Duration::from_secs(10 * 60);
+pub(super) const COMPARE_EVERY: Duration = Duration::from_secs(10 * 60);
 const TASKS_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long a part waits after Confluence can't be reached, and after anything else.
 const RETRY_OFFLINE: [u64; 4] = [5, 10, 20, 60];
-const RETRY_PART: Duration = Duration::from_secs(5 * 60);
+pub(super) const RETRY_PART: Duration = Duration::from_secs(5 * 60);
 /// When Atlassian asked both to wait, Jira goes first.
 pub(super) const AFTER_JIRA: Duration = Duration::from_secs(1);
 /// How many can go from the copy without a second look.
@@ -61,6 +62,8 @@ pub enum WikiCommand {
     Focus(bool),
     /// Someone looks at this content. It is fetched at once, and stays fresh until the next one.
     Open(u64),
+    /// Someone looks at this database inside a page. An open one doesn't need this.
+    Database(u64),
     /// Someone looks at this space, so what moved in it comes now.
     Watch(u64),
     /// Check for changes right now.
@@ -98,6 +101,12 @@ pub enum WikiEvent {
     /// Confluence made a new page, so its temporary id `was` is gone. A screen that has that one
     /// takes the other. The copy still understands the old one.
     Made { was: u64, id: u64 },
+    /// Confluence made a new entry of a database, so its temporary id `was` is gone.
+    MadeEntry {
+        database: u64,
+        was: String,
+        id: String,
+    },
     /// These comments of a page lost their place, by the id of their mark, because their words
     /// went.
     CommentsLost(u64, Vec<String>),
@@ -207,6 +216,7 @@ pub(crate) enum Halt {
 pub(crate) enum Part {
     Edits,
     Open,
+    Databases,
     Space,
     Changes,
     Compare,
@@ -220,9 +230,10 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    const ALL: [Part; 12] = [
+    const ALL: [Part; 13] = [
         Part::Edits,
         Part::Open,
+        Part::Databases,
         Part::Space,
         Part::Changes,
         Part::Compare,
@@ -421,7 +432,7 @@ impl Way {
     }
 }
 
-fn retry(failures: usize) -> Duration {
+pub(super) fn retry(failures: usize) -> Duration {
     Duration::from_secs(RETRY_OFFLINE[failures.clamp(1, RETRY_OFFLINE.len()) - 1])
 }
 
@@ -450,11 +461,13 @@ pub(crate) struct WikiSyncer {
     pub(super) ahead: TimeDelta,
     /// The token is that of the account that made the edits.
     pub(super) is_mine: bool,
-    focused: bool,
+    pub(super) focused: bool,
     plans: [Plan; Part::ALL.len()],
     /// The content that someone looks at.
-    open: Option<u64>,
+    pub(super) open: Option<u64>,
     watched: Option<u64>,
+    /// The databases that someone looks at.
+    pub(super) databases: HashMap<u64, Turn>,
     copy_again: bool,
     /// What Confluence said itself, and when. Search still has the old labels then.
     direct: HashMap<u64, Instant>,
@@ -506,6 +519,7 @@ impl WikiSyncer {
             plans: Default::default(),
             open: looks.open,
             watched: looks.watched,
+            databases: HashMap::new(),
             copy_again: false,
             direct: HashMap::new(),
             direct_limits: HashMap::new(),
@@ -669,6 +683,9 @@ impl WikiSyncer {
         match command {
             WikiCommand::Focus(focused) => {
                 self.focused = focused;
+                if focused && let Some(id) = self.open {
+                    self.look_again(id);
+                }
                 if focused && is_copied {
                     self.wake(Part::Changes);
                 }
@@ -677,6 +694,7 @@ impl WikiSyncer {
                 self.open = Some(id);
                 self.wake(Part::Open);
             }
+            WikiCommand::Database(id) => self.look_into(id, false),
             WikiCommand::Watch(space) => {
                 self.watched = Some(space);
                 self.wake(Part::Space);
@@ -693,6 +711,7 @@ impl WikiSyncer {
     /// As if there was never a copy.
     fn start_over(&mut self) {
         self.plans = Default::default();
+        self.databases.clear();
         self.extras_first.clear();
         self.no_extras.clear();
         self.texts.clear();
@@ -719,6 +738,7 @@ impl WikiSyncer {
         let done = match part {
             Part::Edits => self.send_edits(),
             Part::Open => self.fetch_open(),
+            Part::Databases => self.fetch_databases(),
             Part::Space => self.compare_watched(),
             Part::Changes => self.fetch_changes(),
             Part::Compare => self.compare(None),
@@ -779,6 +799,7 @@ impl WikiSyncer {
         match part {
             Part::Edits => self.edits_due(),
             Part::Open | Part::Space | Part::Names => None,
+            Part::Databases => self.databases_due(),
             Part::Changes if self.focused => Some(CHANGES_FOCUSED),
             Part::Changes | Part::Extras => Some(MINUTE),
             Part::Compare if self.no_access && !self.store.is_copied().unwrap_or(false) => {
@@ -903,7 +924,7 @@ impl WikiSyncer {
     }
 
     /// Remembers whose names to ask. Once per start, because hardly anyone gets another name.
-    fn meet<'a>(&mut self, people: impl Iterator<Item = &'a String>) {
+    pub(super) fn meet<'a>(&mut self, people: impl Iterator<Item = &'a String>) {
         for id in people {
             if !self.named.contains(id) && self.unnamed.insert(id.clone()) {
                 self.wake(Part::Names);

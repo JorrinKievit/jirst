@@ -55,6 +55,18 @@ impl State {
         self.new_list(some, next)
     }
 
+    /// What is in a database: 50 in one answer. It goes on by number, so what comes in before that
+    /// place makes something come twice.
+    pub(super) fn numbered(&self, ask: &Ask, all: Vec<Value>) -> Answer {
+        let limit = ask.get("limit").map_or(50, |it| it.parse().unwrap());
+        assert!((1..=250).contains(&limit), "INVALID_PAGE_LIMIT");
+        let (some, next) = part(ask, all, limit);
+        let has_more = next.is_some();
+        let (status, mut answer) = self.new_list(some, next);
+        answer["meta"] = json!({"pageSize": limit, "hasMore": has_more});
+        (status, answer)
+    }
+
     fn new_list(&self, some: Vec<Value>, next: Option<String>) -> Answer {
         let mut links = json!({"base": self.base()});
         if let Some(next) = next {

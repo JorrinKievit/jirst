@@ -172,7 +172,9 @@ Tests: `offline_both` (first the work item, then the link with its real key), `p
 
 ### Task 10: Fetching and changing entries (C51)
 
-**Files:** Create `crates/core/src/wiki/databases/{fetch,edits}.rs`, `crates/core/src/wiki/calls/databases.rs`.
+**Files:** Create `crates/core/src/wiki/databases/{fetch,edits}.rs`, `crates/core/src/wiki/calls/databases.rs`, `crates/core/src/wiki/store/databases.rs`, `crates/core/src/fake_wiki/databases.rs`.
+
+**Public:** `Store::database(id) -> Option<DatabaseCopy { database: Option<Database>, views: Vec<TheirView>, is_whole, at, edits: Vec<EntryEdit> }>`, where no copy means that sync didn't ask yet and no `database` that nobody opened it in a browser; `Store::{can_change_entries(id, now), add_entries(id, entries, now), change_entries(id, changes, now)}` with `CellChange { entry, field, saw, to }` and `CantChange`; `Field::has_time`; `WikiCommand::Database(id)` for one inside a page, while `Open(id)` does it for an open one; `WikiEvent::MadeEntry { database, was, id }`. After `add_entries` and `change_entries` a screen sends `WikiCommand::Send`. "Mine" in a conflict is `retry`, "theirs" is `drop_edit`, and another value for the cell is an answer too. `Store::database` reads all entries, so call it in the background.
 
 **Behaviour**
 - Entries, fields and the names of views when a database opens, and kept for offline. A cell with a page, person or work item keeps the id, and its name comes from the copy. `DATABASE_NOT_FOUND` with a live login is a state of its own. Without fields it asks again after a minute, at most ten times.
@@ -182,7 +184,23 @@ Tests: `offline_both` (first the work item, then the link with its real key), `p
 - **A change** whose answer got lost is looked at the same way. When the cell has another value than before and than mine, someone else was there, and it asks.
 - Two people change one entry: each field on its own, with the same rules for a conflict as a field of a work item.
 
-Tests: `not_enabled`, `lost_answer_adding` (the fake shows the entry ten seconds later: one entry), `lost_answer_and_a_colleague_changes` (theirs stays), `other_field_changed`, `pages_shift` (one entry double and one skipped: complete after the second round), `dead_login_isnt_not_found`, `two_hundred_entries` (two requests), `offline_change`. Writing is only tested against the fake, and the note of the block says so.
+**Decided while building**
+- An open database is read again every minute, a large one every minute per 250 entries, up to 10 minutes. In the background every 10 minutes, and at once when the window gets the focus. One that nobody opened in a browser is asked every minute. One inside a page is read once.
+- An entry that was in the copy and isn't in an answer of several parts is also a reason to read again, because one that is deleted meanwhile makes another one slip away without a double. After three readings that don't agree nothing leaves the copy, and `is_whole` is false.
+- Looking after a lost answer is 5 seconds, 30 seconds and 5 minutes after the request. For a change too: one that still isn't there after that asks, and isn't sent again. A change is all or nothing, so when one of its cells has my value, all of them arrived.
+- "Try again" for a new entry looks once more before it sends, for the words that went out and not for what the person made of them since. That difference becomes a change of the real entry. When there are more of them than were sent, it doesn't add another one and still asks. Whoever wants one more adds it.
+- When Confluence calls an entry gone while reading still has it, each entry of that change goes separately. The one that is gone is tried again after a longer wait each time, at most five times, or longer when it was made here less than 5 minutes ago.
+- A tab becomes a space, because Confluence leaves tabs out.
+- What is typed after a restriction waits for it, also in an entry that is still only here. When that restriction is taken back, those words stop, as a publish does.
+- For 5 minutes after a change an answer with the old value counts as behind, until one has the new value.
+- A cell that is stopped (conflict, gone, refused) gets an edit of its own, and doesn't hold up the others. A new entry waits while nobody knows about the one before it, because two with the same words can't be told apart.
+- A cell that is changed again takes the place of what waits. While the first is on its way, the second one also accepts that value.
+- Changing a new entry changes what goes out, or waits for its real id.
+- Text with formatting can't be changed here, because Confluence takes only plain text and the formatting would get lost.
+- `WRITE_FAILED`, `RESPONSE_VALIDATION_FAILED` and `SERVICE_DISABLED` save nothing, says the documentation, so after those it goes again by itself.
+- Left out: the name of a work item in a cell. It shows its key, because names are in the copy of Jira. C40 can look them up there.
+
+Tests: `not_enabled`, `lost_answer_adding` (the fake shows the entry ten seconds later: one entry), `lost_answer_and_a_colleague_changes` (theirs stays), `other_field_changed`, `pages_shift` (one entry double and one skipped: complete after the second round), `dead_login_isnt_not_found`, `two_hundred_entries` (two requests), `offline_change`, `never_opened_and_then_fields_later`, `adding_that_nobody_sees`, `change_that_nobody_sees`, `two_with_the_same_words`, `one_cell_doesnt_hold_up_the_rest`, `changed_while_it_goes_out`, `reading_is_behind`, `write_failed`, `every_kind`, `restriction_goes_first`, `changed_and_then_it_arrives`, `change_that_waited_for_its_entry`, `new_entry_that_is_deleted`, `try_again_with_two_of_them`, `one_conflict_per_cell`, `compares_with_what_is_there`. Writing is only tested against the fake, and the note of the block says so.
 
 ### Task 11: Docs in a space of Jira (C57)
 

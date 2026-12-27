@@ -7,6 +7,7 @@
 mod around;
 mod comments;
 mod convert;
+mod databases;
 mod files;
 mod lists;
 mod pages;
@@ -144,6 +145,10 @@ struct State {
     jobs_first: usize,
     /// How many it worked on at the same time, at most.
     most_jobs: usize,
+    databases: BTreeMap<u64, databases::Database>,
+    entries_lag: chrono::Duration,
+    /// Whether entries can be added and changed.
+    takes_entries: bool,
     converts: HashMap<String, String>,
     on_convert: Option<convert::Look>,
     /// By account, what it can't do, such as `update` or `create comment`.
@@ -221,6 +226,9 @@ impl FakeWiki {
             jobs: HashMap::new(),
             jobs_first: 0,
             most_jobs: 0,
+            databases: BTreeMap::new(),
+            entries_lag: chrono::Duration::zero(),
+            takes_entries: false,
             converts: HashMap::new(),
             on_convert: None,
             forbidden: Vec::new(),
@@ -584,6 +592,8 @@ impl Ask {
             return (status, json!({"statusCode": status, "message": why}));
         }
         let code = match status {
+            // A code of its own.
+            _ if why.contains('_') && why.to_uppercase() == why => why,
             400 => "BAD_REQUEST",
             403 => "FORBIDDEN",
             404 => "NOT_FOUND",
@@ -810,6 +820,7 @@ impl State {
         let answer = answer.or_else(|| self.lists(ask));
         let answer = answer.or_else(|| self.comments(ask));
         let answer = answer.or_else(|| self.files(ask));
+        let answer = answer.or_else(|| self.databases(ask));
         let answer = answer.or_else(|| self.tree(ask));
         let answer = answer.or_else(|| self.around(ask));
         if ask.changes() {
