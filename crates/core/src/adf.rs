@@ -41,6 +41,10 @@ pub enum Block {
     Code {
         language: Option<String>,
         text: String,
+        /// Long lines go on below, instead of sideways.
+        wrap: bool,
+        /// With a number in front of each line.
+        numbered: bool,
         look: Look,
     },
     Quote(Vec<Block>),
@@ -346,6 +350,8 @@ fn block(node: &Value, out: &mut Vec<Block>) {
                 .iter()
                 .filter_map(|text| text["text"].as_str())
                 .collect(),
+            wrap: attrs["wrap"] == true,
+            numbered: attrs["hideLineNumbers"] != true,
             look: look(node),
         },
         "blockquote" => Block::Quote(blocks(node)),
@@ -387,7 +393,18 @@ fn block(node: &Value, out: &mut Vec<Block>) {
                 }
             });
             out.push(Block::Media(pictures.collect()));
-            out.extend(captions.into_iter().map(|it| Block::paragraph(inlines(it))));
+            // It stands below its picture.
+            let look = Look {
+                align: match look.align {
+                    Align::WrapEnd => Align::End,
+                    align => align,
+                },
+                ..Look::default()
+            };
+            out.extend(captions.into_iter().map(|it| Block::Paragraph {
+                text: inlines(it),
+                look: look.clone(),
+            }));
             return;
         }
         "mediaGroup" => Block::Media(content(node).iter().map(media).collect()),
@@ -791,20 +808,57 @@ pub struct Anchor {
 }
 
 /// The headings and anchors in a document, in order. Also those in columns, macros and so on.
-pub fn anchors(document: &Value) -> Vec<Anchor> {
-    anchors_with(document, &mut |_, _| {})
+pub fn anchors(blocks: &[Block]) -> Vec<Anchor> {
+    let mut all = Vec::new();
+    for (at, block) in blocks.iter().enumerate() {
+        let put_there = |name: &str| Anchor {
+            name: name.into(),
+            level: None,
+            words: String::new(),
+            block: at,
+        };
+        each_part(std::slice::from_ref(block), &mut |part| match part {
+            Part::Text(level, text) => {
+                let heading = level.zip(heading_words(text));
+                all.extend(heading.map(|(level, words)| Anchor {
+                    name: words.replace(' ', "-"),
+                    level: Some(level),
+                    words,
+                    block: at,
+                }));
+                let macros = text.iter().filter_map(|it| match it {
+                    Inline::Macro(it) => it.anchor(),
+                    _ => None,
+                });
+                all.extend(macros.map(put_there));
+            }
+            Part::Macro(it) => all.extend(it.anchor().map(put_there)),
+            Part::Media(_) => {}
+        });
+    }
+    number_again(&mut all);
+    all
 }
 
-/// The same, and tells of every part of the document which of the anchors are in it.
+/// The same from the document itself. Tells of every part of it which of the anchors are in it.
 pub(crate) fn anchors_with<'a>(
     document: &'a Value,
     inside: &mut impl FnMut(&'a Value, Range<usize>),
 ) -> Vec<Anchor> {
     let mut all = Vec::new();
-    for (block, node) in content(document).iter().enumerate() {
+    let mut block = 0;
+    for node in content(document) {
         add_anchors(node, block, &mut all, inside);
+        // As `read` makes them: a caption is a block of its own.
+        let captions = content(node).iter().filter(|it| kind(it) == "caption");
+        block += 1 + captions.count();
     }
-    // A name that was there before gets a number, as in Confluence.
+    number_again(&mut all);
+    all
+}
+
+/// A name that was there before gets a number, as in Confluence.
+fn number_again(all: &mut [Anchor]) {
     let mut seen: HashMap<String, usize> = HashMap::new();
     for anchor in all.iter_mut().filter(|it| it.level.is_some()) {
         let count = seen.entry(anchor.name.clone()).or_default();
@@ -813,7 +867,6 @@ pub(crate) fn anchors_with<'a>(
         }
         *count += 1;
     }
-    all
 }
 
 fn add_anchors<'a>(
@@ -850,6 +903,53 @@ fn add_anchors<'a>(
         add_anchors(child, block, out, inside);
     }
     inside(node, start..out.len());
+}
+
+/// What a heading says. `None` when it says nothing, so no address goes to it.
+pub fn heading_words(text: &[Inline]) -> Option<String> {
+    let words = words(text);
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!words.is_empty()).then_some(words)
+}
+
+/// A piece of a document, for [`each_part`].
+pub enum Part<'a> {
+    /// A line of text, with the level of a heading.
+    Text(Option<u8>, &'a [Inline]),
+    /// Not one in a line. What is in it comes after it.
+    Macro(&'a Macro),
+    Media(&'a Media),
+}
+
+/// Goes through these blocks in the order of reading, also through what is closed or in a macro.
+pub fn each_part<'a>(blocks: &'a [Block], act: &mut impl FnMut(Part<'a>)) {
+    for block in blocks {
+        match block {
+            Block::Paragraph { text, .. } => act(Part::Text(None, text)),
+            Block::Heading { level, text, .. } => act(Part::Text(Some(*level), text)),
+            Block::List { items, .. } => items.iter().for_each(|it| each_part(it, act)),
+            Block::Tasks(all) => all.iter().for_each(|it| act(Part::Text(None, &it.text))),
+            Block::Decisions(all) => all.iter().for_each(|it| act(Part::Text(None, it))),
+            Block::Quote(blocks) | Block::Panel { blocks, .. } | Block::Expand { blocks, .. } => {
+                each_part(blocks, act);
+            }
+            Block::Table { rows, .. } => {
+                let cells = rows.iter().flatten();
+                cells.for_each(|cell| each_part(&cell.blocks, act));
+            }
+            Block::Layout { columns, .. } => {
+                let columns = columns.iter();
+                columns.for_each(|column| each_part(&column.blocks, act));
+            }
+            Block::Macro(it) | Block::Chart(it) => {
+                act(Part::Macro(it));
+                it.bodies.iter().for_each(|body| each_part(body, act));
+            }
+            Block::Media(all) => all.iter().for_each(|it| act(Part::Media(it))),
+            Block::Synced { blocks, .. } => each_part(blocks.as_deref().unwrap_or(&[]), act),
+            Block::Card { .. } | Block::Code { .. } | Block::Rule | Block::Unknown { .. } => {}
+        }
+    }
 }
 
 /// Whether a link may be opened: web pages and mail only.
@@ -937,7 +1037,13 @@ mod tests {
                 look: Look::default(),
             },
             Block::Media(vec![picture]),
-            line("Caption"),
+            Block::Paragraph {
+                text: vec![text("Caption")],
+                look: Look {
+                    align: Align::Center,
+                    ..Look::default()
+                },
+            },
             Block::Media(vec![file]),
             Block::paragraph(vec![
                 marked("bold", |m| m.bold = true),
@@ -996,6 +1102,8 @@ mod tests {
             Block::Code {
                 language: Some("rust".into()),
                 text: "fn main() {}".into(),
+                wrap: false,
+                numbered: true,
                 look: Look::default(),
             },
             Block::Quote(vec![line("quote")]),
@@ -1267,6 +1375,8 @@ mod tests {
             (Align::End, 0, false),
             (Align::Start, 2, false),
             (Align::Start, 0, true),
+            // The caption of a picture in the middle.
+            (Align::Center, 0, false),
         ];
         assert_eq!(looks, expected);
 
@@ -1664,7 +1774,12 @@ mod tests {
             {"type": "paragraph", "content": [anchor]},
             {"type": "layoutSection", "content": [column]},
         ]));
-        let found = anchors(&document);
+        // A list of contents reads the document itself, and has to give the same addresses.
+        for document in [&document, &confluence()] {
+            let same = anchors_with(document, &mut |_, _| {});
+            assert_eq!(anchors(&read(document)), same);
+        }
+        let found = anchors(&read(&document));
         let found = found.iter();
         let found: Vec<_> = found
             .map(|it| (&*it.name, it.level, &*it.words, it.block))

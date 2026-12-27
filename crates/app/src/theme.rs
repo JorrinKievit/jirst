@@ -82,6 +82,8 @@ roles! {
     note_tint: (0.945, 0.028, 305.), (0.29, 0.055, 305.);
     success: (0.42, 0.10, 152.), (0.84, 0.12, 155.);
     success_tint: (0.945, 0.035, 152.), (0.285, 0.045, 155.);
+    comment: (0.58, 0.12, 90.), (0.84, 0.15, 95.);
+    comment_tint: (0.925, 0.1, 95.), (0.35, 0.072, 92.);
 
     todo: (0.42, 0.02, 215.), (0.86, 0.01, 215.);
     todo_tint: (0.91, 0.008, 215.), (0.35, 0.012, 215.);
@@ -372,6 +374,16 @@ pub fn chosen_background(color: &str, cx: &App) -> Option<Hsla> {
     Some(apart(color, roles.text, contrast(roles.hover, roles.text)))
 }
 
+/// A colour that someone chose for the line around a picture, so that it can be seen.
+pub fn chosen_line(color: &str, cx: &App) -> Option<Hsla> {
+    let roles = cx.roles();
+    match Rgba::try_from(color).ok()?.a < 1. {
+        // The pale one that Confluence offers, made for a white page.
+        true => Some(roles.line),
+        false => Some(apart(solid(color)?, roles.raised, 3.)),
+    }
+}
+
 fn solid(color: &str) -> Option<Hsla> {
     let color = Rgba::try_from(color).ok()?;
     Some(Hsla::from(Rgba { a: 1., ..color }))
@@ -623,6 +635,8 @@ mod tests {
                 let name = tint.trim_end_matches("_tint");
                 at_least(4.5, &["text", "text_muted", "accent_text", name], &[&tint]);
             }
+            at_least(4.5, &["text", "accent_text"], &["comment_tint"]);
+            at_least(3., &["comment"], &["comment_tint", "page", "raised"]);
             let epics = crate::ui::EPIC_COLOURS.map(|it| format!("epic_{it}"));
             let epics: Vec<&str> = epics.iter().map(String::as_str).collect();
             at_least(4.5, &["on_epic"], &epics[..7]);

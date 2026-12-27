@@ -4,6 +4,13 @@
 //! [`Around::open`]. The functions with sizes and boxes are here for the editor too, so nothing
 //! moves when you start to edit.
 
+mod code;
+mod copying;
+mod headings;
+mod layouts;
+mod macros;
+mod reader;
+mod wide;
 mod words;
 
 use std::{
@@ -13,10 +20,11 @@ use std::{
     sync::Arc,
 };
 
+use chrono::NaiveDate;
 use gpui_kit::{
-    AnyElement, App, Bounds, Div, ElementId, Entity, FontWeight, Image, ImageFormat, IntoElement,
-    MouseButton, ObjectFit, Pixels, Role, ScrollHandle, SharedString, Stateful, Styled,
-    StyledImage, Window,
+    AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight, Image, ImageFormat,
+    IntoElement, MouseButton, ObjectFit, Pixels, Role, ScrollHandle, SharedString, Stateful,
+    Styled, StyledImage, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     canvas,
@@ -33,7 +41,7 @@ use gpui_kit::{
     px, relative, rems,
 };
 use jirst_core::{
-    adf::{self, Block, Cell, Inline, Marks, Media, PanelKind, Task},
+    adf::{self, Align, Block, Cell, Inline, Marks, Media, PanelKind, Task, Width},
     edits::mark_in,
 };
 use serde_json::Value;
@@ -41,10 +49,14 @@ use url::Url;
 
 #[allow(unused_imports, reason = "for the editor")]
 pub use self::words::{AROUND, Look, marks, raised_or_lowered, special};
-use self::words::{Line, Words};
+pub use self::{macros::Macros, reader::Reader};
+use self::{
+    reader::{EdgeFn, Goal, Page},
+    words::{Extra, Line, Words},
+};
 use crate::{
     new_files,
-    theme::{ActiveRoles, chosen_background, mono, picture_edge, ring},
+    theme::{ActiveRoles, chosen_background, chosen_line, mono, picture_edge, ring},
     ui::READING,
 };
 
@@ -69,6 +81,8 @@ pub enum Open {
     Media(Media),
     /// Something Jirst can't show or change, in the browser: this address, or the work item itself.
     Browser(Option<SharedString>),
+    /// Words or a picture with comments, by the ids of those.
+    Comments(Vec<String>),
 }
 
 pub type OpenFn = dyn Fn(&Open, &mut Window, &mut App);
@@ -78,6 +92,8 @@ type PictureFn = dyn Fn(&Media, &App) -> Picture;
 type AttachmentFn = dyn Fn(&str) -> Option<String>;
 type SyncedFn = dyn Fn(&str) -> Option<Rc<Source>>;
 type TitleFn = dyn Fn(&str) -> Option<Title>;
+/// Gets what stands behind the `#` of the address of a heading.
+pub type HeadingFn = dyn Fn(&str, &mut Window, &mut App);
 
 /// The work item that has the content of a synced block.
 pub struct Source {
@@ -111,6 +127,15 @@ pub struct Around {
     /// Whether [`Open::Browser`] can open the work item itself: not in a form without one, and not
     /// when Jira doesn't have it yet.
     pub has_page: cell::Cell<bool>,
+    /// Works out macros. Without an answer they are a box with their name and what is in them.
+    pub macros: Option<Rc<dyn Macros>>,
+    /// Copies the link to a heading. Only on a page.
+    pub on_heading: Option<Rc<HeadingFn>>,
+    /// Whether to show that words have the comment with this id: not when it is solved. Called for
+    /// every frame.
+    pub comments: Box<dyn Fn(&str) -> bool>,
+    /// The day it is, for tasks that are late. Without it none is.
+    pub today: Box<dyn Fn() -> Option<NaiveDate>>,
 }
 
 /// For a document without pictures. One that is there anyway shows as a file with its name.
@@ -123,6 +148,10 @@ impl Default for Around {
             synced: Box::new(|_| None),
             title: Box::new(|_| None),
             has_page: cell::Cell::new(false),
+            macros: None,
+            on_heading: None,
+            comments: Box::new(|_| false),
+            today: Box::new(|| None),
         }
     }
 }
@@ -564,8 +593,9 @@ struct Place {
     rows: usize,
 }
 
-/// The place of every cell, row by row, and the number of columns.
-fn places(rows: &[Vec<Cell>]) -> (Vec<Place>, usize) {
+/// The place of every cell, row by row, and which columns there are: one in which no cell starts
+/// can't be seen, but would take room.
+fn places(rows: &[Vec<Cell>]) -> (Vec<Place>, Vec<usize>) {
     /// As in browsers. More is a mistake.
     const WIDEST: usize = 1000;
     let mut places = Vec::new();
@@ -594,7 +624,6 @@ fn places(rows: &[Vec<Cell>]) -> (Vec<Place>, usize) {
             column = end;
         }
     }
-    // A column in which no cell starts can't be seen, but would take room.
     let starts: HashSet<usize> = places.iter().map(|place| place.column).collect();
     let mut before = Vec::with_capacity(free.len() + 1);
     let mut count = 0;
@@ -607,7 +636,9 @@ fn places(rows: &[Vec<Cell>]) -> (Vec<Place>, usize) {
         place.column = before[place.column];
         place.columns = end - place.column;
     }
-    (places, starts.len())
+    let mut starts: Vec<_> = starts.into_iter().collect();
+    starts.sort_unstable();
+    (places, starts)
 }
 
 /// A document. `blocks` come from [`jirst_core::adf::read`], once for every version of the text.
@@ -619,9 +650,75 @@ pub struct RichText {
     still: bool,
     tick: Option<Rc<TickFn>>,
     places: Option<Rc<RefCell<Vec<Bounds<Pixels>>>>>,
+    page: Option<OfPage>,
+}
+
+/// What only a page has.
+struct OfPage {
+    reader: Entity<Reader>,
+    width: Width,
+    label: Option<SharedString>,
+    above: Option<Rc<EdgeFn>>,
+    below: Option<Rc<EdgeFn>>,
 }
 
 impl RichText {
+    /// A page that fills its place and scrolls by itself. The reader has its text.
+    pub fn page(
+        id: impl Into<ElementId>,
+        reader: &Entity<Reader>,
+        around: Rc<Around>,
+        cx: &App,
+    ) -> RichText {
+        let mut text = RichText::new(id, reader.read(cx).blocks().clone(), around);
+        text.page = Some(OfPage {
+            reader: reader.clone(),
+            width: Width::Text,
+            label: None,
+            above: None,
+            below: None,
+        });
+        text
+    }
+
+    /// How wide the lines of a page are.
+    pub fn width(mut self, width: Width) -> RichText {
+        if let Some(page) = &mut self.page {
+            page.width = width;
+        }
+        self
+    }
+
+    /// What a screen reader calls a page: its title.
+    pub fn label(mut self, title: impl Into<SharedString>) -> RichText {
+        if let Some(page) = &mut self.page {
+            page.label = Some(title.into());
+        }
+        self
+    }
+
+    /// What scrolls along above the text of a page, such as its title.
+    pub fn above(
+        mut self,
+        draw: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> RichText {
+        if let Some(page) = &mut self.page {
+            page.above = Some(Rc::new(draw));
+        }
+        self
+    }
+
+    /// The same below it, such as the comments.
+    pub fn below(
+        mut self,
+        draw: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> RichText {
+        if let Some(page) = &mut self.page {
+            page.below = Some(Rc::new(draw));
+        }
+        self
+    }
+
     /// The id is for one document: what is unfolded or scrolled in it belongs to that.
     pub fn new(id: impl Into<ElementId>, blocks: Rc<[Block]>, around: Rc<Around>) -> RichText {
         RichText {
@@ -631,6 +728,7 @@ impl RichText {
             still: false,
             tick: None,
             places: None,
+            page: None,
         }
     }
 
@@ -655,19 +753,23 @@ impl RichText {
 
 impl RenderOnce for RichText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut draw = Draw {
-            id: self.id.clone(),
-            around: self.around,
-            still: self.still,
-            tick: self.tick,
-            count: 0,
-            counts: HashMap::new(),
-            levels: 0,
-            in_copy: false,
-            places: self.places,
-            window,
-            cx,
-        };
+        if let Some(page) = self.page {
+            let page = Page {
+                id: self.id,
+                reader: page.reader,
+                around: self.around,
+                tick: self.tick,
+                width: page.width,
+                label: page.label,
+                above: page.above,
+                below: page.below,
+            };
+            return page.draw(window, cx);
+        }
+        let mut draw = Draw::new(self.id.clone(), self.around, window, cx);
+        draw.still = self.still;
+        draw.tick = self.tick;
+        draw.places = self.places;
         let blocks = draw.blocks(&self.blocks, 0);
         text_style(blocks, TextKind::Body, cx)
             .id(self.id)
@@ -675,8 +777,12 @@ impl RenderOnce for RichText {
             .when(!self.still, |text| text.focusable())
             .text_color(cx.roles().text)
             .test_support()
+            .into_any_element()
     }
 }
+
+/// Opens an expand, or closes it.
+type Turn = Box<dyn Fn(&mut App)>;
 
 /// Goes through a document from top to bottom.
 struct Draw<'a> {
@@ -692,11 +798,119 @@ struct Draw<'a> {
     /// each other.
     in_copy: bool,
     places: Option<Rc<RefCell<Vec<Bounds<Pixels>>>>>,
+    page: Option<OnPage>,
     window: &'a mut Window,
     cx: &'a mut App,
 }
 
-impl Draw<'_> {
+/// Where it is on a page.
+#[derive(Clone)]
+struct OnPage {
+    reader: Entity<Reader>,
+    /// The id of the block.
+    block: u64,
+    /// How many lines and headings came before in this block.
+    line: usize,
+    heading: usize,
+    /// The room there is here. Close enough to choose the widths of a table.
+    width: Pixels,
+}
+
+/// The words of a line of the text itself, with titles for addresses.
+fn said(inlines: &[Inline], around: &Around, cx: &App) -> Words {
+    let named = with_titles(inlines, around);
+    let extra = Extra {
+        comments: &*around.comments,
+        late_before: None,
+    };
+    Words::new(named.as_deref().unwrap_or(inlines), &extra, cx)
+}
+
+/// A line with a title in the place of an address. `None` when there is none. Words that
+/// someone gave a link stay.
+fn with_titles(inlines: &[Inline], around: &Around) -> Option<Vec<Inline>> {
+    let title = |inline: &Inline| {
+        let url = match inline {
+            Inline::Link { url } => url,
+            Inline::Text { text, marks } => marks.link.as_ref().filter(|url| *url == text)?,
+            _ => return None,
+        };
+        Some(((around.title)(url)?, url.clone()))
+    };
+    let titles: Vec<_> = inlines.iter().map(title).collect();
+    if titles.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut all = Vec::new();
+    for (inline, title) in inlines.iter().zip(titles) {
+        let Some((title, url)) = title else {
+            all.push(inline.clone());
+            continue;
+        };
+        let marks = Marks {
+            link: Some(url),
+            ..Marks::default()
+        };
+        let text = title.text;
+        all.push(Inline::Text { text, marks });
+        if let Some((text, colour)) = title.status {
+            all.push(Inline::Text {
+                text: "  ".into(),
+                marks: Marks::default(),
+            });
+            all.push(Inline::Status {
+                text,
+                colour: colour.into(),
+            });
+        }
+    }
+    Some(all)
+}
+
+impl<'a> Draw<'a> {
+    fn new(id: ElementId, around: Rc<Around>, window: &'a mut Window, cx: &'a mut App) -> Draw<'a> {
+        Draw {
+            id,
+            around,
+            still: false,
+            tick: None,
+            count: 0,
+            counts: HashMap::new(),
+            levels: 0,
+            in_copy: false,
+            places: None,
+            page: None,
+            window,
+            cx,
+        }
+    }
+
+    /// Draws something in a place that is this much narrower.
+    fn narrower<T>(&mut self, by: Pixels, draw: impl FnOnce(&mut Self) -> T) -> T {
+        let change = |draw: &mut Self, by: Pixels| {
+            if let Some(page) = &mut draw.page {
+                page.width -= by;
+            }
+        };
+        change(self, by);
+        let drawn = draw(self);
+        change(self, -by);
+        drawn
+    }
+
+    /// Passes over blocks that aren't drawn.
+    fn skip(&mut self, blocks: &[Block]) {
+        if let Some(page) = self.page.as_mut().filter(|_| !self.in_copy) {
+            reader::skip(page, blocks);
+        }
+    }
+
+    /// What the page scrolls to, when it is in this block.
+    fn goal(&self) -> Option<Goal> {
+        let page = self.page.as_ref()?;
+        page.reader.read(self.cx).goal(page.block)
+    }
+
     fn next(&mut self) -> usize {
         self.count += 1;
         self.count
@@ -715,12 +929,16 @@ impl Draw<'_> {
         first: impl FnOnce(&mut gpui_kit::Context<S>) -> S,
     ) -> Entity<S> {
         let id = ElementId::from((self.id.clone(), name));
+        if let Some(page) = &self.page {
+            return Reader::keep(&page.reader, (page.block, id), first, self.cx);
+        }
         self.window.use_keyed_state(id, self.cx, |_, cx| first(cx))
     }
 
     fn blocks(&mut self, blocks: &[Block], depth: usize) -> Div {
         let mut all = v_flex().w_full().min_w_0();
         if self.levels == MOST_LEVELS && !blocks.is_empty() {
+            self.skip(blocks);
             return all.child(self.unknown("deep nesting"));
         }
         self.levels += 1;
@@ -753,69 +971,55 @@ impl Draw<'_> {
         Line::new(id, words, self.around.open.clone(), self.cx)
     }
 
+    /// Words of the text itself, which count as a line of it.
     fn text(&mut self, inlines: &[Inline]) -> Line {
-        let named = self.with_titles(inlines);
-        let words = Words::new(named.as_deref().unwrap_or(inlines), self.cx);
-        self.line(words)
+        let words = said(inlines, &self.around, self.cx);
+        self.own_line(words, inlines, false)
     }
 
-    /// The same with a title in the place of an address. `None` when there is none. Words that
-    /// someone gave a link stay.
-    fn with_titles(&self, inlines: &[Inline]) -> Option<Vec<Inline>> {
-        let title = |inline: &Inline| {
-            let url = match inline {
-                Inline::Link { url } => url,
-                Inline::Text { text, marks } => marks.link.as_ref().filter(|url| *url == text)?,
-                _ => return None,
-            };
-            Some(((self.around.title)(url)?, url.clone()))
-        };
-        let titles: Vec<_> = inlines.iter().map(title).collect();
-        if titles.iter().all(Option::is_none) {
-            return None;
-        }
-        let mut all = Vec::new();
-        for (inline, title) in inlines.iter().zip(titles) {
-            let Some((title, url)) = title else {
-                all.push(inline.clone());
-                continue;
-            };
-            let marks = Marks {
-                link: Some(url),
-                ..Marks::default()
-            };
-            let text = title.text;
-            all.push(Inline::Text { text, marks });
-            if let Some((text, colour)) = title.status {
-                all.push(Inline::Text {
-                    text: "  ".into(),
-                    marks: Marks::default(),
-                });
-                all.push(Inline::Status {
-                    text,
-                    colour: colour.into(),
-                });
+    /// A line of the text itself. `inlines` are what it was made from.
+    fn own_line(&mut self, words: Words, inlines: &[Inline], is_heading: bool) -> Line {
+        let goal = self.goal().and_then(|goal| match goal {
+            Goal::Heading(wanted) => {
+                let here = self.page.as_ref().map(|it| it.heading);
+                (is_heading && here == Some(wanted)).then_some(0)
             }
-        }
-        Some(all)
+            goal => {
+                let named = with_titles(inlines, &self.around);
+                // A title takes the place of what has the goal.
+                let part = |all: &[Inline]| all.iter().position(|it| goal.is(it));
+                let start = part(inlines).map(|_| 0);
+                let named = named.as_deref().unwrap_or(inlines);
+                part(named).map(|at| words.start_of(at)).or(start)
+            }
+        });
+        let line = self.line(words);
+        // What is in a copy isn't text of this page.
+        let Some(page) = self.page.as_mut().filter(|_| !self.in_copy) else {
+            return line;
+        };
+        page.line += 1;
+        line.on_page(words::OnPage {
+            reader: page.reader.clone(),
+            at: (page.block, page.line - 1),
+            goal,
+            numbered: false,
+            is_spoken: !is_heading,
+            is_late: false,
+        })
     }
 
     fn block(&mut self, block: &Block, depth: usize) -> AnyElement {
         match block {
-            Block::Paragraph { text, .. } => self.text(text).into_any_element(),
-            Block::Heading { level, text, .. } => {
-                let id = ("heading", self.next());
-                let text = self.text(text);
-                text_style(div(), TextKind::Heading(*level), self.cx)
-                    .id(id)
-                    .role(Role::Heading)
-                    .aria_level(usize::from(*level))
-                    .child(text)
-                    .into_any_element()
-            }
+            Block::Paragraph { text, look } => match self.page {
+                Some(_) => self.aligned(text, look),
+                None => self.text(text).into_any_element(),
+            },
+            Block::Heading { level, text, look } => self.heading(*level, text, look),
             Block::List { first, items } => self.list(*first, items, depth).into_any_element(),
             Block::Tasks(tasks) => self.tasks(tasks).into_any_element(),
             Block::Decisions(decisions) => self.decisions(decisions).into_any_element(),
+            Block::Code { .. } if self.page.is_some() => self.code_on_page(block),
             Block::Code { text, .. } => {
                 let line = self.line(Words::plain(text));
                 // The room around the text scrolls with it, or it looks cut off in the box.
@@ -826,17 +1030,19 @@ impl Draw<'_> {
                     .into_any_element()
             }
             Block::Quote(blocks) => {
-                let blocks = self.blocks(blocks, depth);
+                let blocks = self.narrower(px(14.), |draw| draw.blocks(blocks, depth));
                 quote(self.cx).child(blocks).into_any_element()
             }
             Block::Panel { kind, blocks } => {
-                let blocks = self.blocks(blocks, depth);
+                // Its edges, and the icon.
+                let blocks = self.narrower(px(48.), |draw| draw.blocks(blocks, depth));
                 panel(kind, self.cx)
                     .id(("panel", self.next()))
                     .child(blocks.flex_1())
                     .into_any_element()
             }
             Block::Expand { title, blocks, .. } => self.expand(title, blocks, depth),
+            Block::Table { .. } if self.page.is_some() => self.table_on_page(block, depth),
             Block::Table { rows, numbered, .. } => self.table(rows, *numbered, depth),
             Block::Media(all) => self.media(all).into_any_element(),
             Block::Rule => {
@@ -844,20 +1050,7 @@ impl Draw<'_> {
                 div().py_2().child(line).into_any_element()
             }
             Block::Synced { id, blocks } => self.synced(id, blocks.as_deref(), depth),
-            Block::Layout { columns, .. } => {
-                // Below each other.
-                let mut all = v_flex();
-                let mut above: Option<&Block> = None;
-                for column in columns {
-                    let Some(first) = column.blocks.first() else {
-                        continue;
-                    };
-                    let room = gap(above, first);
-                    all = all.child(self.blocks(&column.blocks, depth).pt(room));
-                    above = column.blocks.last();
-                }
-                all.into_any_element()
-            }
+            Block::Layout { columns, .. } => self.columns(columns, depth),
             Block::Card { url: Some(url), .. } => self
                 .text(&[Inline::Link { url: url.clone() }])
                 .into_any_element(),
@@ -867,13 +1060,7 @@ impl Draw<'_> {
                 let kind = if *embed { "embedCard" } else { "blockCard" };
                 self.unknown(kind).into_any_element()
             }
-            Block::Macro(it) | Block::Chart(it) => {
-                let kind = match it.bodies.is_empty() {
-                    true => "extension",
-                    false => "bodiedExtension",
-                };
-                self.unknown(kind).into_any_element()
-            }
+            Block::Macro(it) | Block::Chart(it) => self.a_macro(it, depth),
             Block::Unknown { kind, .. } => self.unknown(kind).into_any_element(),
         }
     }
@@ -890,7 +1077,8 @@ impl Draw<'_> {
                 .pt(marker_top(item.first()))
                 .text_color(muted)
                 .child(marker(first, index, depth));
-            let item = self.blocks(item, depth + 1).flex_1();
+            let item = self.narrower(width, |draw| draw.blocks(item, depth + 1));
+            let item = item.flex_1();
             h_flex().items_start().child(marker).child(item)
         });
         let items: Vec<_> = items.collect();
@@ -953,7 +1141,8 @@ impl Draw<'_> {
                     .into_any_element(),
             };
             let depth = usize::from(task.depth).min(DEEPEST);
-            let text = div().flex_1().min_w_0().child(self.text(&task.text));
+            let text = self.task(task);
+            let text = div().flex_1().min_w_0().child(text);
             h_flex()
                 .items_start()
                 .gap_2()
@@ -996,12 +1185,34 @@ impl Draw<'_> {
     }
 
     /// A box that scrolls sideways by itself when its content is wider.
-    fn sideways(&mut self, name: &'static str, label: &'static str, content: Div) -> Div {
-        const STEP: Pixels = px(40.);
+    fn sideways(
+        &mut self,
+        name: &'static str,
+        label: impl Into<SharedString>,
+        content: Div,
+    ) -> Div {
+        let scrolls = self.scroll_of(name);
+        self.sideways_in(scrolls, name, label, content)
+    }
+
+    /// How far the next part with this name is scrolled, and its focus.
+    fn scroll_of(&mut self, name: &'static str) -> (usize, Entity<(ScrollHandle, FocusHandle)>) {
         let index = self.next_of(name);
         let kept = self.state(format!("{name}-{index}"), |cx| {
             (ScrollHandle::new(), cx.focus_handle().tab_stop(true))
         });
+        (index, kept)
+    }
+
+    fn sideways_in(
+        &mut self,
+        (index, kept): (usize, Entity<(ScrollHandle, FocusHandle)>),
+        name: &'static str,
+        label: impl Into<SharedString>,
+        content: Div,
+    ) -> Div {
+        const STEP: Pixels = px(40.);
+        let label = label.into();
         let (scroll, focus) = kept.read(self.cx).clone();
         let is_wide = scroll.max_offset().x > px(0.);
         let is_focused = focus.is_focused(self.window) && self.window.last_input_was_keyboard();
@@ -1031,9 +1242,13 @@ impl Draw<'_> {
                         cx.stop_propagation();
                     })
             })
-            .test_support();
+            .test_support()
+            // Tab scrolls to it.
+            .a11y_disabled(false);
         let scrollbar = Scrollbar::horizontal(&scroll)
             .id((name, index))
+            // `AtBottom` moves it.
+            .viewport_from_layout()
             .mode(ScrollbarMode::Always);
         // Only after the layout it is known if it fits.
         let check = canvas(
@@ -1051,7 +1266,13 @@ impl Draw<'_> {
             .w_full()
             .child(area)
             .child(check.absolute().size_0())
-            .child(div().absolute().inset_0().child(scrollbar))
+            .child(wide::AtBottom(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(scrollbar)
+                    .into_any_element(),
+            ))
             .when(is_wide && is_focused, |all| {
                 let ring = div().border_2().border_color(ring).rounded(radius);
                 all.child(ring.absolute().inset_0())
@@ -1100,10 +1321,10 @@ impl Draw<'_> {
             None => {
                 let words = self.line(Words::plain("This text lives in another place."));
                 // The editor has a menu for it, here and below.
-                let open = to
-                    .clone()
-                    .filter(|_| !self.still)
-                    .map(|to| self.line(Words::link("Open in browser", to, self.cx)));
+                let open = to.clone().filter(|_| !self.still).map(|to| {
+                    let open = Words::link("Open in browser", to, self.cx);
+                    self.line(open.about("synced block"))
+                });
                 let words = div().max_w_full().child(words);
                 h_flex().flex_wrap().gap_x_3().child(words).children(open)
             }
@@ -1144,14 +1365,30 @@ impl Draw<'_> {
             .into_any_element()
     }
 
-    fn expand(&mut self, title: &str, blocks: &[Block], depth: usize) -> AnyElement {
-        let index = self.next_of("expand");
+    /// Whether an expand is open, and what turns it.
+    fn is_open(&mut self, index: usize, title: &str, blocks: &[Block]) -> (bool, Turn) {
+        if self.page.is_some() && !self.in_copy {
+            return self.is_open_on_page(blocks);
+        }
         // With its title, so that no other one is open when one above it is new.
         let is_open = self.state(format!("expand-{index}-{title}"), |_| false);
+        let now = *is_open.read(self.cx);
+        let turn = move |cx: &mut App| {
+            is_open.update(cx, |open, cx| {
+                *open = !*open;
+                cx.notify();
+            });
+        };
+        (now, Box::new(turn))
+    }
+
+    fn expand(&mut self, title: &str, blocks: &[Block], depth: usize) -> AnyElement {
+        let index = self.next_of("expand");
         let still = self.still;
         let roles = self.cx.roles();
+        let (is_open, turn) = self.is_open(index, title, blocks);
         // What can't be opened is open, as every expand in the editor.
-        let open = still || *is_open.read(self.cx);
+        let open = still || is_open;
         let title = match title.trim() {
             "" => "Details",
             title => title,
@@ -1186,10 +1423,7 @@ impl Draw<'_> {
                     })
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
-                        is_open.update(cx, |open, cx| {
-                            *open = !*open;
-                            cx.notify();
-                        });
+                        turn(cx);
                     })
             })
             .child(icon)
@@ -1202,8 +1436,13 @@ impl Draw<'_> {
             )
             .test_support()
             .a11y_disabled(false);
+        if !open {
+            self.skip(blocks);
+        }
         let body = open.then(|| {
-            let body = self.apart(format!("inside-{index}"), blocks, depth);
+            let body = self.narrower(px(28.), |draw| {
+                draw.apart(format!("inside-{index}"), blocks, depth)
+            });
             div().id(("inside", index)).pl_7().pt_1().child(body)
         });
         v_flex().child(head).children(body).into_any_element()
@@ -1211,6 +1450,7 @@ impl Draw<'_> {
 
     fn table(&mut self, rows: &[Vec<Cell>], numbered: bool, depth: usize) -> AnyElement {
         let (places, columns) = places(rows);
+        let columns = columns.len();
         if places.is_empty() {
             return div().into_any_element();
         }
@@ -1264,9 +1504,15 @@ impl Draw<'_> {
     }
 
     fn unknown(&mut self, kind: &str) -> Div {
-        let roles = self.cx.roles();
         let words = self.line(Words::plain(&cannot_show(kind)));
-        let open = self.line(Words::link("Open in browser", Open::Browser(None), self.cx));
+        self.elsewhere_only(words, kind)
+    }
+
+    /// A line for something that is only in the browser.
+    fn elsewhere_only(&mut self, words: Line, about: &str) -> Div {
+        let roles = self.cx.roles();
+        let open = Words::link("Open in browser", Open::Browser(None), self.cx);
+        let open = self.line(open.about(about));
         h_flex()
             .items_start()
             .gap_2()
@@ -1293,11 +1539,18 @@ impl Draw<'_> {
     }
 
     fn media(&mut self, all: &[Media]) -> Div {
+        let align = all.first().map(|it| it.look.align);
+        let align = align.filter(|_| self.page.is_some());
         let all = all.iter().map(|media| match (&media.media_id, &media.url) {
             (None, Some(url)) => self.elsewhere(media, url).into_any_element(),
+            _ if self.page.is_some() => self.picture_on_page(media),
             _ => self.picture(media),
         });
         h_flex()
+            .when(align == Some(Align::Center), |all| all.justify_center())
+            .when(matches!(align, Some(Align::End | Align::WrapEnd)), |all| {
+                all.justify_end()
+            })
             .flex_wrap()
             .items_start()
             .gap_2()
@@ -1312,7 +1565,8 @@ impl Draw<'_> {
         });
         let link = Inline::Link { url: url.into() };
         let words: Vec<_> = name.into_iter().chain([link]).collect();
-        let link = self.text(&words);
+        let words = said(&words, &self.around, self.cx);
+        let link = self.line(words);
         let color = self.cx.roles().text_muted;
         h_flex()
             .w_full()
@@ -1325,6 +1579,71 @@ impl Draw<'_> {
                     .child(Icon::new(IconName::Image).size_4().text_color(color)),
             )
             .child(div().flex_1().min_w_0().child(link))
+    }
+
+    /// A picture as large as someone made it, with its border and its comments.
+    fn picture_on_page(&mut self, media: &Media) -> AnyElement {
+        let mut media = media.clone();
+        if let (Some(wanted), Some(width)) = (media.look.size, media.width)
+            && wanted.is_finite()
+            && width >= 1.
+        {
+            media.height = media.height.map(|height| height * wanted / width);
+            media.width = Some(wanted);
+        }
+        let border = media.border.as_ref().and_then(|border| {
+            let colour = chosen_line(&border.colour, self.cx)?;
+            Some((border.size.clamp(1., 4.), colour))
+        });
+        let ids = media
+            .comments
+            .iter()
+            .filter(|id| (self.around.comments)(id));
+        let ids: Vec<_> = ids.cloned().collect();
+        let goal = self.goal().filter(|_| !media.comments.is_empty());
+        let is_goal = matches!(goal, Some(Goal::Comment(id)) if media.comments.contains(&id));
+        let page = self.page.as_ref().filter(|_| is_goal);
+        let finds = page.map(|page| reader::finds(&page.reader));
+        let index = self.next();
+        let comments = (!ids.is_empty()).then(|| {
+            let open = self.around.open.clone();
+            let button = Button::new(("comments", index))
+                .xsmall()
+                .icon(Icon::new(IconName::MessageSquare))
+                .tooltip("Show comment")
+                .accessibility_label("Show the comment on this picture")
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    open(&Open::Comments(ids.clone()), window, cx);
+                });
+            // The button can be see-through, and a picture has any colour.
+            let button = div()
+                .bg(self.cx.roles().raised)
+                .rounded(self.cx.theme().radius)
+                .child(button);
+            div().absolute().top_1().right_1().child(button)
+        });
+        let width = media.width.filter(|it| it.is_finite() && *it >= 1.);
+        let has_size = width.is_some() && media.height.is_some();
+        let picture = self.picture(&media);
+        div()
+            .relative()
+            .min_w_0()
+            .when(has_size, |room| room.w_full())
+            .when_some(width.filter(|_| has_size), |room, width| {
+                room.max_w(px(width.max(24.)))
+            })
+            // Its own layer, or it would lie on top of the focus ring of the picture.
+            .when_some(border, |room, (size, colour)| {
+                let line = div().absolute().inset_0().border(px(size));
+                let radius = self.cx.theme().radius;
+                room.p(px(size))
+                    .child(line.border_color(colour).rounded(radius))
+            })
+            .children(finds)
+            .child(picture)
+            .children(comments)
+            .into_any_element()
     }
 
     fn picture(&mut self, media: &Media) -> AnyElement {
@@ -1420,6 +1739,7 @@ impl Draw<'_> {
             }
             false => {
                 let link = Words::link("Open in browser", Open::Browser(None), self.cx);
+                let link = link.about(name.as_deref().unwrap_or("picture"));
                 self.line(link).into_any_element()
             }
         };
@@ -1503,3 +1823,6 @@ impl Draw<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod page_tests;

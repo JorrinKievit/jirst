@@ -693,6 +693,7 @@ impl Panel {
             synced: Box::new(move |id| sources.of(id)),
             title: Box::new(move |url| titles.title(url)),
             has_page: Cell::new(false),
+            ..Around::default()
         };
         let item = Viewed::Item(view.id);
         let has_draft = unfinished_description(&self.copy, view.id).is_some();
@@ -1046,6 +1047,8 @@ impl Panel {
     /// Does what a press on something in a text asks for.
     fn follow(&mut self, to: &rich_text::Open, window: &mut Window, cx: &mut Context<Self>) {
         match to {
+            // A work item has no comments on its words.
+            rich_text::Open::Comments(_) => {}
             rich_text::Open::Browser(url) => cx.open_url(url.as_ref().unwrap_or(&self.url())),
             rich_text::Open::Media(media) => self.open_media(media, window, cx),
             rich_text::Open::Link(url) => match search::read(url, &self.session.credentials.site) {

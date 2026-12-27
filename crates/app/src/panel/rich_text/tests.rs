@@ -351,7 +351,7 @@ fn places_of_cells() {
         let (places, columns) = places(rows);
         let places = places.iter();
         let places = places.map(|it| (it.column, it.row, it.columns, it.rows));
-        (places.collect::<Vec<_>>(), columns)
+        (places.collect::<Vec<_>>(), columns.len())
     };
     // The first cell of row 1 goes down into row 2.
     let rows = [
@@ -467,7 +467,7 @@ fn unknown_content(cx: &mut TestAppContext) {
     let mut page = Page::new(cx, json!([{"type": "extension"}]));
     let link = ElementId::from((ElementId::from(("link", 0_usize)), "0"));
     let found = page.window(|window, _| window.find(link.clone()));
-    assert_eq!(found.label(), Some("Open in browser"));
+    assert_eq!(found.label(), Some("Open in browser: extension"));
     page.window(|window, cx| window.click(link, cx));
     assert!(*page.opened.borrow() == [Open::Browser(None)]);
     page.window(TextSelection::clear);
@@ -716,7 +716,7 @@ fn copy_without_a_source(cx: &mut TestAppContext) {
         "{words}"
     );
     assert!(!words.contains("Edit in browser"));
-    let open = press_words(&mut page, "Open in browser");
+    let open = press_words(&mut page, "Open in browser: synced block");
     assert!(open == Some(Open::Browser(None)));
 }
 

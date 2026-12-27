@@ -1704,6 +1704,10 @@ fn synced_block_without_a_page(cx: &mut TestAppContext) {
     page.press_button(("whole", copy));
     assert!(!page.has("popup"));
     page.window(|window, _| {
-        assert!(window.find_all_by_label("Open in browser").is_empty());
+        assert!(
+            window
+                .find_all_by_label("Open in browser: synced block")
+                .is_empty()
+        );
     });
 }

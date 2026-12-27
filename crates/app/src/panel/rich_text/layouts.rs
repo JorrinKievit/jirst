@@ -1,0 +1,154 @@
+//! Columns next to each other, and how wide each block of a page is.
+
+use gpui_kit::{
+    AnyElement, Pixels,
+    base::TestSupportExt,
+    component::{ElementExt, v_flex},
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::adf::{Block, Column, Look, Width};
+
+use super::{Draw, gap};
+
+/// A line of text that reads well, as wide as in Confluence.
+const TEXT: Pixels = px(760.);
+/// What Confluence calls "wide" and "full width".
+const WIDE: Pixels = px(1011.);
+const FULL: Pixels = px(1800.);
+/// Between the text and the edge of the window.
+const MARGIN: Pixels = px(24.);
+/// Narrower than this, columns are below each other.
+const COLUMNS_FROM: Pixels = px(640.);
+const BETWEEN: Pixels = px(24.);
+
+/// The widths on a page, for the room that there is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Widths {
+    pub text: Pixels,
+    room: Pixels,
+}
+
+impl Widths {
+    pub fn new(view: Pixels, page: Width) -> Widths {
+        let room = (view - MARGIN * 2.).max(px(0.));
+        let text = match page {
+            Width::Text => TEXT,
+            Width::Wide => WIDE,
+            Width::Full => FULL,
+        };
+        Widths {
+            text: text.min(room),
+            room,
+        }
+    }
+
+    /// The width of a block of the page itself. One can be wider than the text.
+    pub fn of(self, block: &Block) -> Pixels {
+        let wanted = match block {
+            // A picture says how wide it is itself, and stays in the middle of its room.
+            Block::Media(all) => {
+                let look = all.first().map(|it| &it.look);
+                return look.map_or(self.text, |look| self.of_look(look));
+            }
+            Block::Table { look, .. } | Block::Layout { look, .. } => {
+                let size = look.size.filter(|size| *size >= 1.);
+                size.map_or_else(|| self.of_look(look), px)
+            }
+            Block::Code { look, .. } | Block::Expand { look, .. } | Block::Card { look, .. } => {
+                self.of_look(look)
+            }
+            Block::Macro(it) | Block::Chart(it) => self.of_look(&it.look),
+            _ => return self.text,
+        };
+        // A narrow table stands at the edge of the text.
+        wanted.min(self.room).max(self.text)
+    }
+
+    fn of_look(self, look: &Look) -> Pixels {
+        let wanted = match look.width {
+            Width::Text => self.text,
+            Width::Wide => WIDE,
+            Width::Full => FULL,
+        };
+        wanted.min(self.room).max(self.text)
+    }
+}
+
+impl Draw<'_> {
+    pub(super) fn columns(&mut self, columns: &[Column], depth: usize) -> AnyElement {
+        // Only a page knows its width while it draws. Elsewhere it is that of the last frame.
+        let seen = match self.page {
+            Some(_) => None,
+            None => {
+                let index = self.next_of("columns");
+                Some(self.state(format!("columns-{index}"), |_| px(0.)))
+            }
+        };
+        let width = match (&self.page, &seen) {
+            (Some(page), _) => page.width,
+            (None, Some(seen)) => *seen.read(self.cx),
+            (None, None) => px(0.),
+        };
+        let drawn = match width >= COLUMNS_FROM && columns.len() > 1 {
+            true => self.beside(columns, width, depth),
+            false => self.below(columns, depth),
+        };
+        let Some(seen) = seen else {
+            return drawn.into_any_element();
+        };
+        let measured = drawn.w_full().on_prepaint(move |bounds, window, cx| {
+            let was = *seen.read(cx);
+            if was != bounds.size.width {
+                // Without a notice: that is for a next frame, and only when it changes something.
+                seen.update(cx, |seen, _| *seen = bounds.size.width);
+                if (was >= COLUMNS_FROM) != (bounds.size.width >= COLUMNS_FROM) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            }
+        });
+        measured.into_any_element()
+    }
+
+    fn beside(&mut self, columns: &[Column], width: Pixels, depth: usize) -> gpui_kit::Div {
+        let room = width - BETWEEN * (columns.len() - 1) as f32;
+        let usable = |column: &Column| match column.width.is_finite() && column.width > 0. {
+            true => column.width,
+            false => 1.,
+        };
+        // They don't always add up to 100.
+        let all: f32 = columns.iter().map(usable).sum();
+        let columns = columns.iter().enumerate().map(|(index, column)| {
+            let own = room * (usable(column) / all);
+            let blocks = self.narrower(width - own, |draw| draw.blocks(&column.blocks, depth));
+            div()
+                .id(("column", index))
+                .flex_none()
+                .w(own)
+                .child(blocks)
+                .test_support()
+        });
+        let columns: Vec<_> = columns.collect();
+        div()
+            .relative()
+            .flex()
+            .items_start()
+            .gap(BETWEEN)
+            .children(columns)
+    }
+
+    fn below(&mut self, columns: &[Column], depth: usize) -> gpui_kit::Div {
+        let mut all = v_flex().relative();
+        let mut above: Option<&Block> = None;
+        for column in columns {
+            let Some(first) = column.blocks.first() else {
+                continue;
+            };
+            let room = gap(above, first);
+            all = all.child(self.blocks(&column.blocks, depth).pt(room));
+            above = column.blocks.last();
+        }
+        all
+    }
+}

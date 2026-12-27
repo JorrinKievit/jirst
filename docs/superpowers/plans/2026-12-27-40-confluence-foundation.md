@@ -112,7 +112,7 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 
 **Files:** Modify `crates/core/src/adf.rs`, `crates/core/src/adf/{markdown,synced}.rs`. Create `crates/core/src/adf/{same,macros}.rs`, `crates/core/src/adf/confluence.json` and `confluence_sent.json` (every node, as it came back from the page "C04 everything" on the test site and as it was sent, without ids of people).
 
-**Public:** `Block::{Layout { columns: Vec<Column { width, blocks }>, look }, Macro(Macro), Card { url, embed, source, look }, Chart(Macro)}`; `Macro { app, key, title, params, bodies: Vec<Vec<Block>>, plain, id, look }`; `Inline::{Macro, Placeholder}`, and a card in a line stays `Inline::Link`; `Marks::comments`; `Look { align, indent, width, size, small }` on paragraphs, headings, code, expands, tables, layouts, cards, macros and pictures; `Table` with `widths`, `numbered`, `id`, cell `columns`, `rows`, `colour`; `Media` with `border` and `comments`; `adf::same(a, b)`; `adf::difference(a, b)`; `adf::anchors(doc)`; `adf::plain(doc)`.
+**Public:** `Block::{Layout { columns: Vec<Column { width, blocks }>, look }, Macro(Macro), Card { url, embed, source, look }, Chart(Macro)}`; `Macro { app, key, title, params, bodies: Vec<Vec<Block>>, plain, id, look }`; `Inline::{Macro, Placeholder}`, and a card in a line stays `Inline::Link`; `Marks::comments`; `Look { align, indent, width, size, small }` on paragraphs, headings, code, expands, tables, layouts, cards, macros and pictures; `Table` with `widths`, `numbered`, `id`, cell `columns`, `rows`, `colour`; `Media` with `border` and `comments`; `adf::same(a, b)`; `adf::difference(a, b)`; `adf::anchors(blocks)`; `adf::plain(doc)`.
 
 **Behaviour**
 - `layoutSection` with 1 to 5 columns and their widths. `breakout` for wide and full width. `alignment`, `indentation`, `fontSize` on paragraphs.
@@ -140,30 +140,73 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 
 ### Task 4: The reading view (C05)
 
-**Files:** Modify `crates/app/src/panel/rich_text.rs`, `crates/app/src/gallery.rs`. Create `crates/app/src/panel/rich_text/{layouts,macros,wide,headings}.rs`.
+**Files:** Modify `crates/app/src/panel/rich_text.rs`, `crates/app/src/gallery.rs`. Create `crates/app/src/panel/rich_text/{reader,copying,layouts,macros,wide,headings,code}.rs`.
 
-**Public:** `RichText` with `Around::{macros: Option<Rc<dyn Macros>>, on_heading, comments, width}`; `trait Macros { fn view(&self, one: &Macro, window, cx) -> Option<AnyElement> }`; `RichText::{headings, scroll_to_heading, scroll_to_comment, selection}`.
+**Public:** `Reader`, an entity with the text of one page and all that has to stay while it scrolls: `Reader::{new(blocks), show(blocks), headings, heading_in_view, scroll_to_heading(name), scroll_to_comment(id), selection, list}`. `RichText::page(id, &reader, around, cx)` with `width`, `above` and `below`; `RichText::new` stays the view for work items. `Around::{macros: Option<Rc<dyn Macros>>, on_heading, comments, today}`; `trait Macros { fn view(&self, one: &Macro, window, cx) -> Option<AnyElement> }`; `Open::Comments(ids)` for a press on words or a picture with a comment. `adf::{each_part, heading_words}`.
 
 **Behaviour**
 - Columns next to each other with their widths. Below 640 pixels of text width they go below each other, from left to right.
 - Text width: normal (760 pixels), wide and full. A table, picture or macro can be wider than the text. A table wider than its place scrolls sideways alone, with its first row and, if it has one, its first column fixed.
-- Only blocks in view are drawn (`virtual_list`), and their heights are remembered, so a page of 2,000 blocks scrolls evenly. A jump to a heading ends at the heading, also when what is above it was never drawn.
+- Only blocks in view are drawn (GPUI's `list`), and their heights are remembered, so a page of 2,000 blocks scrolls evenly. A jump to a heading ends at the heading, also when what is above it was never drawn.
 - Text can be selected over blocks and copied as text and HTML. Hovering a heading shows "Copy link".
 - Code: language, line numbers, "Copy", wrapping. An expand remembers per page if it is open. A page printed or searched counts closed ones too.
 - A macro without a `Macros` answer is a box with its name. Its body, if it has one, shows inside.
 - Words with an inline comment have a colour, and a click gives the ids.
-- It stays the view for work items too. Nothing about descriptions changes, except that layouts now have columns.
+- It stays the view for work items too. Nothing about descriptions changes, except that layouts now have columns, and a macro is a box with its name and what is in it.
+- **One text for the window.** GPUI Kit forgets a selection when the element with its start isn't drawn any more. So a page is one participant as high as all of its text, and a place in it is a block, a line and a letter. Drawing and copying count the same lines (`lines_in`), also those in a closed expand.
+- `show` keeps the block at the top of the window and the ids of blocks that are the same, so expands and tables stay as they were.
+- A jump scrolls to the block, draws it, and corrects by what it measured. It opens an expand that the heading or comment is in. It holds its place while pictures above it load, until someone scrolls.
+- `heading_in_view` goes by where the headings of the first block in view are drawn, because a layout can hold all of a page.
+- A copied table keeps its columns: empty cells and cells beside a high or wide one are tabs in the text.
+- Open: a selection inside a layout, panel or table moves to other words when a new version changes the lines above it in that same block.
+- What GPUI remembers per element is gone when a block scrolls away, so on a page everything of that kind is in the `Reader` (`Reader::keep`).
+- The page is one Tab stop, with the arrows, Page Up, Page Down, Space, Home and End. From there Tab goes to the buttons and links of the blocks in view, and scrolls to one that is partly out of it. For what is further away, scroll first. The screen around it gives the keyboard back to the page when the focused thing scrolls away, as the shell does (`focus_lost_restore_target`).
+- The cells of a table that scroll are cut off where the fixed first row and column are, so nothing below those can be pressed. A jump and Tab count with them, and move the table sideways too. A heading over several columns doesn't stay at the left, and a first row higher than half of the view doesn't stay at the top.
+- The sideways scrollbar of a table or code that is higher than the view stands at the bottom of the view.
+- A screen gives `RichText::page` its title as `label`, and the keyboard with `focus_handle` of the `Reader`, such as after a press in a list of headings.
+- Open: a table or a layout is one block, so all of it is drawn as soon as a part is in view. The speed of a table with thousands of cells isn't measured.
+- Text next to a picture (`wrap-left`, `wrap-right`) isn't possible in GPUI: the picture stands at that side alone.
+- **With C20:** copying takes the body of a macro and not its result. **With C56:** the content of a synced block from another page is selected on its own, not together with the page.
 
 **Help** (`insert-elements-into-a-page`, `create-and-manage-layouts`, `insert-links-and-anchors`, `automatic-performance-optimization`): fixed heading row, detected language, dates in the format of the site, overdue action items in red, link of a heading. Left out: performance mode, because nothing has to be turned off.
 
+What else the pages say, and what this block does with it:
+
+| Sentence | Here |
+|---|---|
+| Colours for the words of code | Left out: it needs a grammar per language in the program. The language is named |
+| Lines of code have numbers, which can be hidden, and wrap by default | Built: `hideLineNumbers` and `wrap` of the node, and "Wrap" for as long as the page is open. Without `wrap` in the node it doesn't wrap: "by default" is what the editor writes in a new one. Not measured on the site |
+| Twelve languages are detected | Built as a guess when nobody chose one, only with three clear signs |
+| Link of a heading, beside it with the pointer | Built, and with the keyboard |
+| Anchor names have capitals, `#name` goes there | Built. An anchor wins from a heading with the same name |
+| Dates | As everywhere in Jirst, because the API doesn't give the format of the site |
+| Late action items are red | Built, and a screen reader hears "overdue", when `Around::today` is given and the task isn't done |
+| Layouts are centred, wide or full width, with 1 to 5 columns | Built |
+| Inserting, formatting code, dragging columns, link preferences, undefined pages, email links | For the editor (plan 42) |
+| Highlighted definitions and summaries by Rovo | Left out, as everywhere |
+| Smart links as cards and embeds | C55 |
+
 | Test | Asserts |
 |---|---|
-| `columns` | three columns at 1,280, one below the other at 640, with a tooltip on nothing that is cut |
-| `far_heading` | jump to heading 80 of a page with 2,000 blocks: it is at the top, and still after the pictures above it load |
+| `columns`, `narrow_columns` | three columns at 1,280, one below the other at 640 |
+| `far_heading` | jump to heading 80 of a page with 2,000 blocks: it is at the top |
 | `wide_table` | 40 columns scroll sideways, the page doesn't |
 | `select_over_blocks` | from a heading into a table: the copied text has both, with tabs between cells |
 | `merged_cells` | `rowspan` over a fixed first row draws once |
-| `spoken` | heading levels, "table, 3 rows, 2 columns", the title of an expand and its state |
+| `late_tasks_and_spoken` | heading levels, "table, 3 rows, 2 columns", the title of an expand and its state |
+| `jump_into_a_table` | a comment in row 20, column 30: below the first row, beside the first column, in view |
+| `nothing_below_fixed_cells` | a press on the first row never reaches a link that scrolled below it, and neither does Shift+Tab |
+| `pictures_load_after_a_jump` | a small picture above the heading, and one in its own layout, turn out to be gone after the jump and grow for the words: the heading stays at the top, and scrolling still works |
+| `heading_in_view` | two headings in one layout: the one that was passed last |
+| `copied_cells_keep_their_column` | empty, high and wide cells: the same columns as text and as HTML, and the clipboard starts with the tab |
+| `line_above_an_open_expand` | a line comes above it in the same layout: that expand stays open, and no other opens |
+| `high_heading_row` | a first row of 40 lines: each row below it can still be read |
+| `jump_into_a_table_in_a_table` | below the headings of both tables |
+| `copied_row_without_cells` | a row that only has cells from above is still a row in the HTML |
+| `tab_scrolls` | an expand further down in a high panel is in view after Tab |
+| `selection_stays_out_of_view` | from the first lines to 3,000 pixels further: every line between them is copied, also those never drawn |
+| `all_that_is_drawn_can_be_copied` | each line of `confluence.json` that is drawn is the same line for copying |
+| `new_version` | ten blocks come above: the heading stays where it was, and the expand stays open |
 
 ### Task 5: The editor learns layouts and macros (C06)
 

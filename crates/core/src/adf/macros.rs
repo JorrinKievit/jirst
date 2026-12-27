@@ -91,6 +91,11 @@ impl Macro {
         }
     }
 
+    /// Its name, when it is a place to go to with `#`.
+    pub fn anchor(&self) -> Option<&str> {
+        self.params.get("").filter(|_| self.key == "anchor")
+    }
+
     pub(super) fn block(self) -> Block {
         match self.is_chart() {
             true => Block::Chart(self),

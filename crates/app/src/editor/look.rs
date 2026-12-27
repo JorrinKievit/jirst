@@ -61,6 +61,8 @@ fn block(node: &Node, last: bool) -> Block {
             TextKind::Code { .. } => Block::Code {
                 language: None,
                 text: String::new(),
+                wrap: false,
+                numbered: false,
                 look: adf::Look::default(),
             },
             _ => Block::Paragraph {

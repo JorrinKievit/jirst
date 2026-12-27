@@ -26,7 +26,7 @@ use gpui_kit::{
     px, relative,
 };
 use jirst_core::{
-    adf::{self, Block, Media},
+    adf::{self, Block, Media, Width},
     duration::WorkTime,
     edits::Person,
     facts::Facts,
@@ -53,7 +53,7 @@ use crate::{
     jql_editor::{JqlEditor, sample},
     message::Notification,
     new_files,
-    panel::rich_text::{Around, Open, Picture, RichText},
+    panel::rich_text::{Around, Open, Picture, Reader, RichText},
     sample::{PEOPLE, SampleBoard},
     sample_charts::SampleCharts,
     sample_fields::SampleFields,
@@ -62,8 +62,9 @@ use crate::{
     table::{ItemRow, ItemTable, RELATION, Setup, WORK},
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
     ui::{
-        ColumnHeader, EPIC_COLOURS, Limit, Lozenge, Priority, READING, SpaceIcon, StatusCategory,
-        TIGHT, WorkType, bar_colour, chosen, column, epic_colour, person, problem, section, wrong,
+        self, ColumnHeader, EPIC_COLOURS, Limit, Lozenge, Priority, READING, SpaceIcon,
+        StatusCategory, TIGHT, WorkType, bar_colour, chosen, column, epic_colour, person, problem,
+        section, wrong,
     },
     waiting_dialog::WaitingDialog,
 };
@@ -75,6 +76,7 @@ enum Page {
     Shape,
     Components,
     RichText,
+    Reading,
     Editor,
     Jql,
     Fields,
@@ -83,12 +85,13 @@ enum Page {
     Board,
 }
 
-const PAGES: [(Page, &str); 11] = [
+const PAGES: [(Page, &str); 12] = [
     (Page::Colors, "Colours"),
     (Page::Type, "Type"),
     (Page::Shape, "Shape, motion and icons"),
     (Page::Components, "Components"),
     (Page::RichText, "Rich text"),
+    (Page::Reading, "Page"),
     (Page::Editor, "Editor"),
     (Page::Jql, "JQL editor"),
     (Page::Fields, "Fields"),
@@ -112,6 +115,11 @@ pub struct Gallery {
     /// Usual rich text, and the worst there can be.
     documents: [Rc<[Block]>; 2],
     around: Rc<Around>,
+    /// A page of Confluence, everything that one can have, and a very long one.
+    pages: [Entity<Reader>; 3],
+    /// Which of them.
+    reading: usize,
+    is_wide: bool,
     worst: bool,
     /// What was pressed last in the rich text.
     opened: Entity<SharedString>,
@@ -141,6 +149,13 @@ impl Gallery {
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
         });
+        // As the shell does.
+        cx.on_focus_lost(window, |_, window, cx| {
+            if let Some(nearest) = window.focus_lost_restore_target(cx) {
+                nearest.focus(window, cx);
+            }
+        })
+        .detach();
         let opened = cx.new(|_| SharedString::from("Nothing pressed yet"));
         cx.observe(&opened, |_, _, cx| cx.notify()).detach();
         let queries = [
@@ -156,6 +171,10 @@ impl Gallery {
         ];
         let queries = queries
             .map(|jql| cx.new(|cx| JqlEditor::new(&jql, sample::Sample::default(), window, cx)));
+        let pages = [sample_page(), everything(), long_page()].map(|page| {
+            let blocks = adf::read(&page).into();
+            cx.new(|cx| Reader::new(blocks, cx))
+        });
         let mut input = |value: &'static str| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -174,6 +193,9 @@ impl Gallery {
                 adf::read(&document).into()
             }),
             around: around.clone(),
+            pages,
+            reading: 0,
+            is_wide: false,
             queries,
             worst: false,
             opened,
@@ -418,6 +440,71 @@ impl Gallery {
             .gap_4()
             .child(h_flex().gap_1().children(choices).child(opened.ml_4()))
             .child(h_flex().items_start().gap_6().children(sizes))
+    }
+
+    fn reading(&self, cx: &mut Context<Self>) -> Div {
+        let choices = ["Usual page", "Everything", "2,000 blocks"];
+        let choices = choices.into_iter().enumerate().map(|(index, name)| {
+            chosen(Button::new(name), self.reading == index, cx)
+                .ghost()
+                .label(name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.reading = index;
+                    cx.notify();
+                }))
+        });
+        let opened = section(self.opened.read(cx).clone(), cx);
+        let choices = h_flex().gap_1().p_2().children(choices);
+        let reader = &self.pages[self.reading];
+        let wide = chosen(Button::new("full-width"), self.is_wide, cx).label("Full width");
+        let wide = wide.on_click(cx.listener(|this, _, _, cx| {
+            this.is_wide = !this.is_wide;
+            cx.notify();
+        }));
+        let to = reader.clone();
+        let heading = Button::new("last-heading").label("Last heading");
+        let heading = heading.on_click(move |_, _, cx| {
+            to.update(cx, |reader, cx| {
+                let name = reader.headings().last().map(|it| it.name.clone());
+                name.is_some_and(|name| reader.scroll_to_heading(&name, cx))
+            });
+        });
+        let to = reader.clone();
+        let comment = Button::new("a-comment").label("Comment on the picture");
+        let comment = comment.on_click(move |_, _, cx| {
+            to.update(cx, |reader, cx| reader.scroll_to_comment("c-3", cx));
+        });
+        let at = reader.read(cx);
+        let here = at.heading_in_view();
+        let here = here.map(|nth| at.headings()[nth].words.clone());
+        let row = at.list().logical_scroll_top().item_ix;
+        let (here, rows) = (here.unwrap_or("the top".into()), at.blocks().len());
+        let here = section(format!("At: {here}, block {row} of {rows}"), cx);
+        let id = ("reading", self.reading);
+        let page = RichText::page(id, reader, self.around.clone(), cx)
+            .width(if self.is_wide {
+                Width::Full
+            } else {
+                Width::Text
+            })
+            .label("Winter timetable")
+            .above(|_, cx| {
+                let name = ui::title(div()).child("Winter timetable");
+                name.pt_6().text_color(cx.roles().text).into_any_element()
+            })
+            .below(|_, _| div().h(px(64.)).into_any_element());
+        v_flex()
+            .size_full()
+            .bg(cx.roles().raised)
+            .child(
+                choices
+                    .child(wide)
+                    .child(heading)
+                    .child(comment)
+                    .child(here.ml_4())
+                    .child(opened.ml_4()),
+            )
+            .child(div().flex_1().min_h_0().child(page))
     }
 
     fn jql(&self, cx: &mut Context<Self>) -> Div {
@@ -1019,10 +1106,12 @@ fn around(opened: Entity<SharedString>) -> Around {
         Some("offline") => Picture::Missing("This picture needs a connection".into()),
         _ => Picture::Loading,
     };
+    let copied = opened.clone();
     let open = move |open: &Open, _: &mut Window, cx: &mut App| {
         let text = match open {
             Open::Link(url) => format!("Link: {url}"),
             Open::Media(media) => format!("Media: {}", media.name.as_deref().unwrap_or("no name")),
+            Open::Comments(ids) => format!("Comments: {}", ids.join(", ")),
             Open::Browser(_) => "The work item in the browser".into(),
         };
         opened.update(cx, |opened, cx| {
@@ -1034,6 +1123,15 @@ fn around(opened: Entity<SharedString>) -> Around {
         picture: Box::new(picture),
         open: Rc::new(open),
         has_page: Cell::new(true),
+        on_heading: Some(Rc::new(move |name, _, cx| {
+            let text = SharedString::from(format!("Link to #{name}"));
+            copied.update(cx, |copied, cx| {
+                *copied = text;
+                cx.notify();
+            });
+        })),
+        comments: Box::new(|_| true),
+        today: Box::new(|| Some(Utc::now().date_naive())),
         ..Around::default()
     }
 }
@@ -1133,6 +1231,7 @@ impl Render for Gallery {
                 let editor = editor.child(self.editor.clone());
                 div().size_full().p_6().child(editor).into_any_element()
             }
+            Page::Reading => self.reading(cx).into_any_element(),
             Page::Fields => self.fields.clone().into_any_element(),
             Page::Filters => self.filters.clone().into_any_element(),
             Page::Charts => self.charts.clone().into_any_element(),
@@ -1170,4 +1269,31 @@ impl Render for Gallery {
             )
             .child(div().flex_1().min_h_0().child(content))
     }
+}
+
+/// Every node of Confluence, from the test site.
+fn everything() -> Value {
+    let json = include_str!("../../core/src/adf/confluence.json");
+    serde_json::from_str(json).expect("the sample is JSON")
+}
+
+/// What a page usually has.
+fn sample_page() -> Value {
+    let json = include_str!("panel/rich_text/page.json");
+    serde_json::from_str(json).expect("the sample is JSON")
+}
+
+/// To try how it scrolls.
+fn long_page() -> Value {
+    let text = |text: String| json!([{"type": "text", "text": text}]);
+    let block = |at: usize| match at % 20 {
+        0 => {
+            json!({"type": "heading", "attrs": {"level": 2}, "content": text(format!("Part {}", at / 20))})
+        }
+        9 => sample_page()["content"][at / 20 % 9].clone(),
+        _ => {
+            json!({"type": "paragraph", "content": text(format!("{at}. {}", LONG.repeat(at % 4 + 1)))})
+        }
+    };
+    json!({"type": "doc", "version": 1, "content": (0..2000).map(block).collect::<Vec<_>>()})
 }

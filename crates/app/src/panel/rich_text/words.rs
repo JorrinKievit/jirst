@@ -2,11 +2,12 @@
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
+use chrono::NaiveDate;
 use gpui_kit::{
-    AnyElement, App, Bounds, CursorStyle, Element, ElementId, FontStyle, FontWeight,
+    AnyElement, App, Bounds, CursorStyle, Element, ElementId, Entity, FontStyle, FontWeight,
     GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    Pixels, Role, SharedString, StrikethroughStyle, StyledText, Subscription, TextLayout,
-    UnderlineStyle, Window,
+    Pixels, Point, Role, SharedString, StrikethroughStyle, StyledText, Subscription, TextAlign,
+    TextLayout, UnderlineStyle, Window,
     base::{
         A11yDisabledExt, TestSupportExt, TextSelection, TextSelectionHandle,
         TextSelectionRegistration, TextSelectionRun,
@@ -16,13 +17,19 @@ use gpui_kit::{
     prelude::*,
     px, size,
 };
-use jirst_core::adf::{Inline, Marks, Media, is_safe_link};
+use jirst_core::adf::{Align, Inline, Marks, Media, is_safe_link};
 
-use super::{Open, OpenFn, address, cut};
+use super::{
+    Open, OpenFn, address, cut,
+    reader::{Drawn, Reader},
+};
 use crate::theme::{ActiveRoles, chosen_background, chosen_text, mono, selection};
 
 /// How far the background of a mention, a label or code reaches past its letters. It takes no room.
 pub const AROUND: Pixels = px(2.);
+
+/// Between the number of a line of code and the line.
+pub(super) const NUMBER_GAP: Pixels = px(12.);
 
 /// How words look.
 #[derive(Clone, Default)]
@@ -60,6 +67,17 @@ pub fn marks(marks: &Marks, cx: &App) -> Look {
         link(&mut look, cx);
     }
     look
+}
+
+/// Marks words that have a comment. The line says so too, because the colour is pale.
+fn commented(look: &mut Look, cx: &App) {
+    let roles = cx.roles();
+    look.background = Some(roles.comment_tint);
+    look.style.underline = Some(UnderlineStyle {
+        thickness: px(2.),
+        color: Some(roles.comment),
+        wavy: false,
+    });
 }
 
 /// Makes words look like a link.
@@ -165,16 +183,47 @@ pub struct Words {
     links: Vec<LinkTo>,
     /// Where a tab is. It is drawn as [`TAB`], and copied as a tab.
     tabs: Vec<usize>,
+    /// The first letter of each part of the line that it was made from.
+    starts: Vec<usize>,
+    about: Option<String>,
 }
 
 const TAB: &str = "    ";
 
+/// These letters as they are in Jira.
+fn with_tabs(text: &str, tabs: &[usize], letters: &Range<usize>) -> String {
+    let mut copied = String::new();
+    let mut from = letters.start;
+    for tab in tabs {
+        if (from..letters.end).contains(tab) {
+            copied += &text[from..*tab];
+            copied.push('\t');
+            from = (tab + TAB.len()).min(letters.end);
+        }
+    }
+    copied + &text[from..letters.end]
+}
+
+fn escaped(text: &str) -> String {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    text.replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// What only a page shows about its words.
+pub struct Extra<'a> {
+    /// Whether someone still talks about these words, by the id of the comment.
+    pub comments: &'a dyn Fn(&str) -> bool,
+    /// Dates before this day are red.
+    pub late_before: Option<NaiveDate>,
+}
+
 impl Words {
-    pub fn new(inlines: &[Inline], cx: &App) -> Words {
+    pub fn new(inlines: &[Inline], extra: &Extra, cx: &App) -> Words {
         let mut words = Words::default();
         // A line break at the end only holds the last line open, as in a browser.
         let inlines = inlines.strip_suffix(&[Inline::Break]).unwrap_or(inlines);
         for inline in inlines {
+            words.starts.push(words.text.len());
             let (text, look, open) = match inline {
                 Inline::Break => {
                     words.text.push('\n');
@@ -183,12 +232,32 @@ impl Words {
                 Inline::Text { text, marks: set } => {
                     let small = raised_or_lowered(text, set);
                     let link = set.link.as_deref().and_then(Open::link);
-                    (small.unwrap_or_else(|| text.clone()), marks(set, cx), link)
+                    let mut look = marks(set, cx);
+                    let ids = set.comments.iter().filter(|id| (extra.comments)(id));
+                    let ids: Vec<_> = ids.cloned().collect();
+                    let comments = (!ids.is_empty()).then(|| {
+                        commented(&mut look, cx);
+                        // It has to be read on this background, whatever was chosen.
+                        let tint = Some(cx.roles().comment_tint);
+                        let colour = set.colour.as_deref().filter(|_| link.is_none());
+                        if let Some(colour) = colour.and_then(|it| chosen_text(it, tint, cx)) {
+                            look.style.color = Some(colour);
+                        }
+                        Open::Comments(ids)
+                    });
+                    let text = small.unwrap_or_else(|| text.clone());
+                    // The comments of a link are in the list of comments too.
+                    (text, look, link.or(comments))
                 }
                 _ => {
-                    let Some((text, look)) = special(inline, cx) else {
+                    let Some((text, mut look)) = special(inline, cx) else {
                         continue;
                     };
+                    let late = extra.late_before;
+                    if matches!(inline, Inline::Date(date) if late.is_some_and(|it| *date < it)) {
+                        look.style.color = Some(cx.roles().danger);
+                        look.background = Some(cx.roles().danger_tint);
+                    }
                     let open = match inline {
                         Inline::Link { url }
                         | Inline::Media(Media {
@@ -232,6 +301,72 @@ impl Words {
         words
     }
 
+    /// What a link belongs to, for a screen reader.
+    pub fn about(mut self, name: &str) -> Words {
+        self.about = Some(name.into());
+        self
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    #[cfg(test)]
+    pub fn colour_of_first(&self) -> Option<Hsla> {
+        self.looks.first()?.1.style.color
+    }
+
+    /// The first letter of this part of the line.
+    pub fn start_of(&self, part: usize) -> usize {
+        self.starts.get(part).copied().unwrap_or(0)
+    }
+
+    /// These letters to copy, as text and as HTML.
+    pub fn part(&self, letters: &Range<usize>) -> (String, String) {
+        let mut html = String::new();
+        let mut end = letters.start;
+        let within = |it: &Range<usize>| it.start.max(letters.start)..it.end.min(letters.end);
+        for (words, look) in &self.looks {
+            let words = within(words);
+            if words.is_empty() {
+                continue;
+            }
+            // Line breaks have no look.
+            html += &escaped(&with_tabs(&self.text, &self.tabs, &(end..words.start)));
+            end = words.end;
+            let link = self.links.iter().find_map(|link| match &link.open {
+                Open::Link(url) if link.words.contains(&words.start) => Some(url),
+                _ => None,
+            });
+            let style = &look.style;
+            let tags = [
+                ("b", style.font_weight.is_some()),
+                ("i", style.font_style.is_some()),
+                (
+                    "u",
+                    style.underline.is_some() && !self.is_pressed(words.start),
+                ),
+                ("s", style.strikethrough.is_some()),
+                ("code", look.mono),
+            ];
+            let tags: Vec<_> = tags.into_iter().filter(|it| it.1).map(|it| it.0).collect();
+            let open: String = tags.iter().map(|tag| format!("<{tag}>")).collect();
+            let close: String = tags.iter().rev().map(|it| format!("</{it}>")).collect();
+            let text = escaped(&with_tabs(&self.text, &self.tabs, &words));
+            let text = format!("{open}{text}{close}");
+            html += &match link {
+                Some(url) => format!("<a href=\"{}\">{text}</a>", escaped(url)),
+                None => text,
+            };
+        }
+        html += &escaped(&with_tabs(&self.text, &self.tabs, &(end..letters.end)));
+        (with_tabs(&self.text, &self.tabs, letters), html)
+    }
+
+    fn is_pressed(&self, letter: usize) -> bool {
+        self.links.iter().any(|link| link.words.contains(&letter))
+    }
+
     /// Links look the same, and do nothing.
     pub fn press_nothing(&mut self) {
         self.links.clear();
@@ -273,8 +408,26 @@ pub struct Line {
     styled: StyledText,
     backgrounds: Vec<(Range<usize>, Hsla)>,
     links: Vec<LinkTo>,
+    about: Option<String>,
     tabs: Vec<usize>,
     open: Rc<OpenFn>,
+    align: Align,
+    page: Option<OnPage>,
+}
+
+/// What a line on a page has to do more.
+pub(super) struct OnPage {
+    pub reader: Entity<Reader>,
+    /// The id of the block, and which line of it.
+    pub at: (u64, usize),
+    /// The page scrolls to this letter.
+    pub goal: Option<usize>,
+    /// With a number in front of each line.
+    pub numbered: bool,
+    /// A screen reader doesn't get it from what is around it.
+    pub is_spoken: bool,
+    /// The day in it is red, and that is said too.
+    pub is_late: bool,
 }
 
 /// Stays between frames.
@@ -305,34 +458,106 @@ impl Line {
                 .with_font_family_overrides(mono_words),
             backgrounds: backgrounds.collect(),
             links: words.links,
+            about: words.about,
             tabs: words.tabs,
             text,
             open,
+            align: Align::Start,
+            page: None,
         }
     }
 
-    /// These letters as they are in Jira.
-    fn copied(&self, letters: &Range<usize>) -> String {
-        let mut copied = String::new();
-        let mut from = letters.start;
-        for tab in &self.tabs {
-            if (from..letters.end).contains(tab) {
-                copied += &self.text[from..*tab];
-                copied.push('\t');
-                from = (tab + TAB.len()).min(letters.end);
-            }
+    /// The box around it has to align its text in the same way.
+    pub fn align(mut self, align: Align) -> Line {
+        self.align = align;
+        self
+    }
+
+    pub(super) fn on_page(mut self, page: OnPage) -> Line {
+        self.page = Some(page);
+        self
+    }
+
+    /// With a number in front of each line. The box around it keeps room for them.
+    pub(super) fn numbered(mut self) -> Line {
+        if let Some(page) = &mut self.page {
+            page.numbered = true;
         }
-        copied + &self.text[from..letters.end]
+        self
+    }
+
+    pub(super) fn late(mut self, is_late: bool) -> Line {
+        if let Some(page) = &mut self.page {
+            page.is_late = is_late;
+        }
+        self
+    }
+
+    fn rows(&self, letters: &Range<usize>) -> Vec<Bounds<Pixels>> {
+        rows(self.styled.layout(), &self.text, letters, self.align)
+    }
+
+    /// The numbers of the lines, in the room before them.
+    fn paint_numbers(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let layout = self.styled.layout();
+        let height = layout.line_height();
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let mut top = bounds.top();
+        for (index, line) in layout.line_layouts().iter().enumerate() {
+            let next = top + height * (line.wrap_boundaries.len() + 1) as f32;
+            let seen = window.content_mask().bounds;
+            if next >= seen.top() && top <= seen.bottom() {
+                let number = SharedString::from((index + 1).to_string());
+                let mut run = style.to_run(number.len());
+                run.color = cx.roles().text_muted;
+                let number = window.text_system().shape_line(number, size, &[run], None);
+                let at = gpui_kit::point(bounds.left() - NUMBER_GAP - number.width, top);
+                let _ = number.paint(at, height, TextAlign::Left, None, window, cx);
+            }
+            top = next;
+        }
+    }
+
+    /// Selecting on a page: all of it is one text for the window.
+    fn paint_on_page(
+        &self,
+        page: &OnPage,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let layout = self.styled.layout().clone();
+        let reader = page.reader.read(cx);
+        let selected = reader.selected_in(page.at, &self.text);
+        let run = TextSelectionRun::new(self.text.clone(), layout.clone(), bounds);
+        let seen = bounds.intersect(&window.content_mask().bounds);
+        if seen.size.width > px(0.) && seen.size.height > px(0.) {
+            reader.draws(Drawn {
+                at: page.at,
+                run,
+                layout,
+                align: self.align,
+                seen,
+            });
+        }
+        for row in selected.iter().flat_map(|letters| self.rows(letters)) {
+            window.paint_quad(fill(row, selection(cx)));
+        }
     }
 
     fn link_targets(&self, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let mut targets = Vec::new();
         for (index, link) in self.links.iter().enumerate() {
             let words = SharedString::from(&self.text[link.words.clone()]);
-            for (row, bounds) in rows(self.styled.layout(), &self.text, &link.words)
-                .into_iter()
-                .enumerate()
-            {
+            let (role, label) = match &link.open {
+                Open::Comments(_) => (Role::Button, format!("Comment on: {words}").into()),
+                _ => match &self.about {
+                    Some(about) => (Role::Link, format!("{words}: {about}").into()),
+                    None => (Role::Link, words.clone()),
+                },
+            };
+            for (row, bounds) in self.rows(&link.words).into_iter().enumerate() {
                 let (open, to) = (self.open.clone(), link.open.clone());
                 let id = ElementId::from((ElementId::from(("link", index)), row.to_string()));
                 let mut target = div()
@@ -350,8 +575,8 @@ impl Line {
                     .when(row == 0, |target| {
                         let ring = cx.roles().accent_text;
                         target
-                            .role(Role::Link)
-                            .aria_label(words.clone())
+                            .role(role)
+                            .aria_label(label.clone())
                             .tab_index(0)
                             .focus_visible(|style| style.border_1().border_color(ring))
                     })
@@ -381,6 +606,7 @@ impl Open {
         match self {
             Open::Link(url) => Some(address(url)).filter(|address| **address != *words),
             Open::Browser(_) => Some("Open in browser".into()),
+            Open::Comments(_) => Some("Show comment".into()),
             _ => None,
         }
     }
@@ -388,7 +614,12 @@ impl Open {
 
 /// Where these letters are, one box for every row they are on. Without the spaces at the end of a row
 /// that goes on in the next.
-fn rows(layout: &TextLayout, all: &str, letters: &Range<usize>) -> Vec<Bounds<Pixels>> {
+fn rows(
+    layout: &TextLayout,
+    all: &str,
+    letters: &Range<usize>,
+    align: Align,
+) -> Vec<Bounds<Pixels>> {
     let (bounds, height) = (layout.bounds(), layout.line_height());
     let mut boxes = Vec::new();
     let (mut top, mut line_start) = (bounds.top(), 0);
@@ -408,7 +639,9 @@ fn rows(layout: &TextLayout, all: &str, letters: &Range<usize>) -> Vec<Bounds<Pi
             let last = letters.end.min(line_start + row_end);
             if first < last {
                 let x = |letter: usize| text.x_for_index(letter - line_start);
-                let left = bounds.left() + x(first) - text.x_for_index(start);
+                let width = text.x_for_index(end) - text.x_for_index(start);
+                let left = bounds.left() + shift(align, bounds.size.width, width);
+                let left = left + x(first) - text.x_for_index(start);
                 boxes.push(Bounds {
                     origin: gpui_kit::point(left, top),
                     size: size(x(last) - x(first), height),
@@ -422,6 +655,41 @@ fn rows(layout: &TextLayout, all: &str, letters: &Range<usize>) -> Vec<Bounds<Pi
     boxes
 }
 
+/// How far a row is from the left edge.
+fn shift(align: Align, room: Pixels, row: Pixels) -> Pixels {
+    match align {
+        Align::Center => (room - row) / 2.,
+        Align::End => room - row,
+        _ => px(0.),
+    }
+}
+
+/// The letter that is nearest to this point.
+pub(super) fn letter_at(layout: &TextLayout, align: Align, at: Point<Pixels>) -> usize {
+    let bounds = layout.bounds();
+    let mut top = bounds.top();
+    let mut moved = px(0.);
+    for line in layout.line_layouts() {
+        let text = &line.unwrapped_layout;
+        let ends = line.wrap_boundaries.iter();
+        let ends = ends.map(|end| text.runs[end.run_ix].glyphs[end.glyph_ix].index);
+        let mut start = 0;
+        for end in ends.chain([line.len()]) {
+            // Below the last row that one counts.
+            if at.y >= top {
+                let width = text.x_for_index(end) - text.x_for_index(start);
+                moved = shift(align, bounds.size.width, width);
+            }
+            start = end;
+            top += layout.line_height();
+        }
+    }
+    let at = gpui_kit::point(at.x - moved, at.y);
+    layout
+        .index_for_position(at)
+        .unwrap_or_else(|nearest| nearest)
+}
+
 impl Element for Line {
     type RequestLayoutState = ();
     type PrepaintState = (Hitbox, Vec<AnyElement>);
@@ -432,6 +700,17 @@ impl Element for Line {
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
         None
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        let page = self.page.as_ref()?;
+        page.is_spoken.then_some(Role::Label)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui_kit::accesskit::Node) {
+        let is_late = self.page.as_ref().is_some_and(|page| page.is_late);
+        let more = if is_late { " (overdue)" } else { "" };
+        node.set_value(format!("{}{more}", self.text));
     }
 
     fn request_layout(
@@ -456,6 +735,15 @@ impl Element for Line {
         self.styled
             .prepaint(id, inspector, bounds, &mut (), window, cx);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        if let Some((page, letter)) = self
+            .page
+            .as_ref()
+            .zip(self.page.as_ref().and_then(|it| it.goal))
+        {
+            let row = self.rows(&(letter..self.text.len()));
+            let top = row.first().map_or(bounds.top(), |row| row.top());
+            page.reader.read(cx).found(top);
+        }
         (hitbox, self.link_targets(window, cx))
     }
 
@@ -473,7 +761,7 @@ impl Element for Line {
         window.set_cursor_style(CursorStyle::IBeam, hitbox);
         let corner = cx.theme().radius_tokens().sm;
         for (words, color) in &self.backgrounds {
-            for mut row in rows(&layout, &self.text, words) {
+            for mut row in self.rows(words) {
                 row.origin.x -= AROUND;
                 row.size.width += AROUND * 2.;
                 // Room between the backgrounds of two rows.
@@ -481,6 +769,18 @@ impl Element for Line {
                 row.size.height -= px(2.);
                 window.paint_quad(fill(row, *color).corner_radii(corner));
             }
+        }
+        if let Some(page) = &self.page {
+            self.paint_on_page(page, bounds, window, cx);
+            if page.numbered {
+                self.paint_numbers(bounds, window, cx);
+            }
+            self.styled
+                .paint(id, inspector, bounds, &mut (), &mut (), window, cx);
+            for link in links {
+                link.paint(window, cx);
+            }
+            return;
         }
         let text = &self.text;
         let id_of_state = id.expect("a line has an id");
@@ -510,9 +810,9 @@ impl Element for Line {
         let selected = selected.ranges().first().cloned().flatten();
         *copied.borrow_mut() = selected
             .as_ref()
-            .map_or_else(String::new, |it| self.copied(it));
+            .map_or_else(String::new, |it| with_tabs(&self.text, &self.tabs, it));
         if let Some(letters) = &selected {
-            for row in rows(&layout, text, letters) {
+            for row in self.rows(letters) {
                 window.paint_quad(fill(row, selection(cx)));
             }
         }

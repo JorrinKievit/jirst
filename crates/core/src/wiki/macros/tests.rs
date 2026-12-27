@@ -1093,6 +1093,10 @@ fn formatting() {
         panic!()
     };
     assert_eq!((language.as_deref(), &*text), (Some("sql"), "a = 1\n  b"));
+    for (chosen, expected) in [("true", true), ("false", false)] {
+        let found = code(&[("linenumbers", chosen)]);
+        assert!(matches!(found, Block::Code { numbered, .. } if numbered == expected));
+    }
     let Block::Expand { title, blocks, .. } = code(&[("collapse", "true"), ("title", "T")]) else {
         panic!()
     };

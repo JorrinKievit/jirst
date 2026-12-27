@@ -123,6 +123,8 @@ fn work_out(it: &Macro, params: &Params, _: &Around) -> Result<Out, StoreError> 
     let code = |language: Option<&str>| Block::Code {
         language: language.map(String::from),
         text: plain(),
+        wrap: false,
+        numbered: params.is_on("linenumbers"),
         look: Look::default(),
     };
     Ok(Out::Doc(match &*it.key {
