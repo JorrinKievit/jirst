@@ -338,25 +338,42 @@ These rules were tried in a small model with 80,000 random orders for pages and 
 
 ### Task 10: Read Word, HTML and Markdown (C11)
 
-**Files:** Create `crates/core/src/wiki/import.rs`, `crates/core/src/wiki/import/{docx,html,folder}.rs`. Modify `Cargo.toml`.
+**Files:** Create `crates/core/src/wiki/import.rs`, `crates/core/src/wiki/import/{docx,html,folder,tests}.rs`. Modify `crates/core/Cargo.toml`, `editor/html.rs`, `editor/paste.rs`, `adf/markdown.rs`. New: `zip` with only deflate, `quick-xml` and `encoding_rs`. The last two were in the lock file.
 
-**Public:** `read(path) -> Result<Vec<Imported { title, doc, files: Vec<(name, bytes)>, children, left_out: Vec<String> }>, ImportError>`.
+**Public:** `read(path) -> Result<Vec<Imported { title, doc, files: Vec<(name, Arc<bytes>)>, children, left_out: Vec<String> }>, ImportError>`, and `read_many(paths)` for at most 30 at once, where a bad file doesn't stop the others.
+
+In `doc` a picture is `media` with `type: file` and its name in `files` as `id`. `edits::new_ids` can put the real ids there after the upload. A picture on the web stays `external`.
 
 **Behaviour**
-- `.docx` with `zip` and `quick-xml`: headings, lists by their numbering, tables with merged cells, bold, italic, underline, strike, colours, links, pictures, line and page breaks, footnotes at the end. Shapes and equations leave a note in the text and a line in `left_out`.
-- HTML through `editor::from_html`, with pictures from its folder. A zip of HTML files gives a page per file, with folders as parents, as Confluence's own export is made.
-- Markdown through `adf::from_markdown`, with the first heading as title, and a folder of files as a tree.
-- Limits from the help: 100 MB per file, 30 files at once. In a zip: at most 10,000 files and 1 GB unpacked, no path outside its folder, no symbolic links. XML without external entities.
+- `.docx` with `zip` and `quick-xml`: headings, lists by their numbering, tables with merged cells, bold, italic, underline, strike, colours, links, pictures, line and page breaks (a rule), footnotes and endnotes at the end. Shapes, charts, diagrams and equations leave a note with their words in the text and a line in `left_out`. It becomes html first, so lists, cells and marks go through the same code as the rest. Styles are found by their name, which is English in every language of Word.
+- Also a line in `left_out`: comments, hidden text, the table of contents, headers and footers, numbers in front of headings, a table in a table (its words stay). Text that was removed with "Track changes" isn't imported.
+- HTML through `editor::from_html_file`, next to `from_html` for pasting: it also takes colours, pictures and the title. Pictures come from its folder, never from outside it. A zip or folder of HTML and Markdown files gives a page per file, with folders as parents. `index` and `readme` are the page of their folder.
+- **Confluence's own export has no folders.** All pages are next to each other, and the breadcrumbs in each name its parent. `index.html` has the order, and isn't a page itself. An export is recognised by `breadcrumbs`, `main-content` and `title-heading` together, because websites have the first two as well. `left_out` names the list that was taken out. Not checked against a real export: the test data is made after its known shape.
+- Markdown through `adf::from_file`, next to `from_markdown` for typing: tables, tasks, pictures, reference links, front matter and html count there, a new line inside a paragraph is a space, and it can be longer than 32,767 characters.
+- The title is that of the file (`<title>`, the style "Title"), or else the heading it starts with, or else its first large heading, or else its name.
+- Limits from the help: 100 MB per file, 30 files at once. In a zip or folder: at most 10,000 files and 1 GB unpacked, no path outside its folder, no symbolic links. XML without external entities. Of the texts and pictures, 150 MB stays in memory, for all files of one `read_many` together. Pictures above that are left out by name. One page has at most 8 MB of HTML or 50 MB of Word's XML.
+- Pictures of a kind that Confluence can't show, such as `.emf`, leave their name in the text.
 
-**Help** (`import-content-into-confluence-cloud`, `import-data-from-html-to-confluence`). Left out: Google Docs, OneDrive and Notion, which need an account there. A Notion export as HTML or Markdown works as such.
+**Help** (`import-content-into-confluence-cloud`, `import-data-from-html-to-confluence`), read on 2026-12-27 in a summary, not word by word. It now names 5 MB per document and 100 MB with attachments, and 50 MB together with 10 MB each for several files. Jirst takes 100 MB per file, because the limit that counts is that of a page. Left out: Google Docs, OneDrive and Notion, which need an account there. A Notion export as HTML or Markdown works as such, also as a zip in a zip. Making a space from a zip is for C46.
+
+Left out: Word files in a zip or folder (they are named), links between the imported pages (counted), the background of cells, and widths.
 
 | Test | Asserts |
 |---|---|
-| `word_file` | a file from Word with everything above, checked in as a test file |
-| `zip_bomb` | stops at the limit with a message, and memory stays below 200 MB |
-| `path_out_of_the_zip` | `../../x` is left out |
+| `word_file` | a file from Word with the parts that people use most, checked in as a test file |
+| `rest_of_word`, `links_in_word` | comments, endnotes, charts, diagrams, highlight, signs of special fonts, numbers in front of headings, rows that start later, long titles, and the part of an address behind `#` |
+| `what_word_hides` | fields, tracked changes, hidden text, styles based on others |
+| `merged_cells` | merged both ways, a row without cells of its own, a table in a table |
+| `zip_bomb` | stops at the limit with a message, also when the zip lies about sizes |
+| `bomb_memory` | memory stays below 200 MB. It measures the whole program, so it's ignored: run it by itself |
+| `path_out_of_the_zip` | `../../x` is left out, also for pictures and links on disk |
 | `broken_file` | an error with words, never a crash. Also a `.doc` renamed to `.docx` |
-| `nested_lists` | three levels, numbers that start at 4 |
+| `nested_lists` | three levels, numbers that start at 4, and that go on after a paragraph |
+| `html_file`, `markdown_file`, `folder_of_files`, `export_of_confluence` | text, pictures, titles, the tree, and what is left out |
+| `folded_lines_and_html_in_markdown`, `tag_in_a_title` | what differs from typed and pasted text, and that pasting stays as it was |
+| `website_with_breadcrumbs`, `parts_of_a_zip` | no page is lost next to an export, and one bad part doesn't stop the others |
+| `picture_ids_can_be_replaced` | `edits::new_ids` finds the pictures |
+| `many_at_once` | 31 are refused, and one bad file doesn't stop the others |
 
 ### Task 11: Databases without a screen (C12)
 

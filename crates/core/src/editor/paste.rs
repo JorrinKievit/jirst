@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Html that is larger than this isn't read. Its text still is.
-const LARGEST: usize = 8 << 20;
+pub(super) const LARGEST: usize = 8 << 20;
 
 /// What goes to the clipboard. The app keeps `nodes` next to it for pasting in Jirst itself.
 #[derive(Clone, Default)]
@@ -52,6 +52,18 @@ pub fn from_html(html: &str) -> serde_json::Value {
     let nodes = in_document(html::read(&html[..html.floor_char_boundary(LARGEST)]));
     let content: Vec<_> = nodes.iter().map(Node::json).collect();
     serde_json::json!({"type": "doc", "version": 1, "content": content})
+}
+
+/// A page from a html file. `None` when it is too large for one.
+pub(crate) fn from_html_file(html: &str) -> Option<html::File> {
+    let mut file = html::read_file(html)?;
+    file.blocks = fit_page(file.blocks);
+    Some(file)
+}
+
+/// Blocks as a page takes them.
+pub(crate) fn fit_page(blocks: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    in_document(blocks).iter().map(Node::json).collect()
 }
 
 /// For a text that goes to another work item: Jira refuses its pictures there. `f` gets the id and

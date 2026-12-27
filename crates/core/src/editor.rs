@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 pub(crate) use self::html::attachments;
 pub use self::paste::from_html;
+pub(crate) use self::paste::{fit_page, from_html_file};
 pub use self::{
     act::web_address,
     line::{ATOM, Atom, Line, Span},

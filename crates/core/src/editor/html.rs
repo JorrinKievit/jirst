@@ -12,6 +12,8 @@ use crate::adf::{self, Inline, Marks};
 
 /// Html that is nested deeper goes on at this level.
 const DEEPEST: usize = 100;
+/// Each can become a block of its own, which takes about a kilobyte of memory.
+const MOST_TAGS: usize = 300_000;
 
 enum Html {
     Text(String),
@@ -51,6 +53,154 @@ pub(super) fn read(html: &str) -> Vec<Value> {
     let mut out = Out::default();
     out.add_all(&tree, &Style::default());
     out.blocks()
+}
+
+/// What a html file has for a page.
+#[derive(Default)]
+pub(crate) struct File {
+    pub title: Option<String>,
+    pub blocks: Vec<Value>,
+    /// Addresses of links to other files, in order.
+    pub links: Vec<String>,
+    /// The file of the page above it, in an export of Confluence.
+    pub above: Option<String>,
+    /// The list of all pages in that export.
+    pub index: Option<String>,
+    /// What has no place in a page, by the name of its tag.
+    pub lost: Vec<String>,
+}
+
+/// Html from a file, with colours, and with pictures by the address they have there.
+/// `None` when there is more in it than fits in a page.
+pub(super) fn read_file(html: &str) -> Option<File> {
+    if html.len() > super::paste::LARGEST || html.matches('<').count() > MOST_TAGS {
+        return None;
+    }
+    let tree = parse(html);
+    let mut file = File::default();
+    let words = |tag: &Tag| {
+        let mut words = String::new();
+        add_words(&tag.children, &mut words);
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    file.title = find(&tree, &|tag| tag.name == "title").map(words);
+    // An export of Confluence has a list of the pages above it, and the text in a part of its own.
+    let main = find(&tree, &|tag| tag.attr("id") == "main-content");
+    let crumbs = find(&tree, &|tag| tag.attr("id") == "breadcrumbs");
+    // Many websites have these two as well, but not this one.
+    let heading = find(&tree, &|tag| tag.attr("id") == "title-heading");
+    let is_export = main.is_some() && heading.is_some();
+    if let Some(crumbs) = crumbs.filter(|_| is_export) {
+        let mut above = Vec::new();
+        add_links(&crumbs.children, &mut above);
+        file.index = above.first().cloned();
+        file.above = above.pop();
+        let space = find(&crumbs.children, &|tag| tag.name == "a").map(words);
+        let title = file.title.as_deref().zip(space.as_deref());
+        let title = title.and_then(|(title, space)| title.strip_prefix(space)?.strip_prefix(" : "));
+        file.title = title.map(str::to_string).or(file.title);
+    }
+    let part = main
+        .filter(|_| is_export)
+        .map_or(&tree, |main| &main.children);
+    add_links(part, &mut file.links);
+    add_lost(part, false, &mut file.lost);
+    let style = Style {
+        file: true,
+        ..Style::default()
+    };
+    let mut out = Out::default();
+    out.add_all(part, &style);
+    file.blocks = out.blocks();
+    Some(file)
+}
+
+/// The first tag like this, from the top.
+fn find<'a>(nodes: &'a [Html], is: &dyn Fn(&Tag) -> bool) -> Option<&'a Tag> {
+    nodes.iter().find_map(|node| match node {
+        Html::Tag(tag) if is(tag) => Some(tag),
+        Html::Tag(tag) => find(&tag.children, is),
+        Html::Text(_) => None,
+    })
+}
+
+fn add_links(nodes: &[Html], out: &mut Vec<String>) {
+    for node in nodes {
+        let Html::Tag(tag) = node else { continue };
+        let to = tag.attr("href").trim();
+        let is_lost = !to.is_empty() && !to.starts_with('#') && web_address(to).is_none();
+        if tag.name == "a" && is_lost {
+            out.push(to.into());
+        }
+        add_links(&tag.children, out);
+    }
+}
+
+fn add_lost(nodes: &[Html], in_table: bool, out: &mut Vec<String>) {
+    for node in nodes {
+        let Html::Tag(tag) = node else { continue };
+        let is_table = tag.name == "table";
+        let is_field = matches!(&*tag.name, "select" | "textarea")
+            || tag.name == "input" && !matches!(tag.attr("type"), "checkbox" | "hidden");
+        let is_whole = matches!(
+            &*tag.name,
+            "svg" | "math" | "object" | "embed" | "iframe" | "video" | "audio" | "canvas"
+        );
+        if is_whole || is_field || is_table && in_table {
+            out.push(tag.name.clone());
+        }
+        // What is in one of these isn't read either.
+        if !is_whole {
+            add_lost(&tag.children, in_table || is_table, out);
+        }
+    }
+}
+
+/// `#rrggbb` for a colour from a style.
+fn colour(css: &str) -> Option<String> {
+    if let Some(hex) = css.strip_prefix('#') {
+        let hex = match hex.len() {
+            3 => hex.chars().flat_map(|c| [c, c]).collect(),
+            6 => hex.to_string(),
+            _ => return None,
+        };
+        let is_hex = hex.bytes().all(|c| c.is_ascii_hexdigit());
+        return is_hex.then(|| format!("#{hex}"));
+    }
+    if let Some(parts) = css.strip_prefix("rgb") {
+        let parts = parts.trim_start_matches('a').trim_matches(['(', ')']);
+        let mut parts = parts.split([',', ' ', '/']).filter(|it| !it.is_empty());
+        let mut part = || parts.next()?.trim().parse::<u8>().ok();
+        let (red, green, blue) = (part()?, part()?, part()?);
+        // Fully see-through.
+        let is_clear = parts.next().is_some_and(|it| it.parse() == Ok(0.0));
+        return (!is_clear).then(|| format!("#{red:02x}{green:02x}{blue:02x}"));
+    }
+    let names = [
+        ("red", "#ff0000"),
+        ("green", "#008000"),
+        ("blue", "#0000ff"),
+        ("yellow", "#ffff00"),
+        ("orange", "#ffa500"),
+        ("purple", "#800080"),
+        ("gray", "#808080"),
+        ("grey", "#808080"),
+        ("silver", "#c0c0c0"),
+        ("maroon", "#800000"),
+        ("navy", "#000080"),
+        ("teal", "#008080"),
+        ("lime", "#00ff00"),
+        ("aqua", "#00ffff"),
+        ("cyan", "#00ffff"),
+        ("fuchsia", "#ff00ff"),
+        ("magenta", "#ff00ff"),
+        ("olive", "#808000"),
+        ("brown", "#a52a2a"),
+        ("pink", "#ffc0cb"),
+        ("white", "#ffffff"),
+    ];
+    let found = names.iter().find(|(name, _)| *name == css);
+    found.map(|(_, hex)| (*hex).into())
 }
 
 /// Ids of the attachments that Jira put in html as a picture or a file, in order.
@@ -109,16 +259,30 @@ fn parse(html: &str) -> Vec<Html> {
         } else if after.starts_with(|c: char| c.is_ascii_alphabetic()) {
             let (tag, closed, next) = read_tag(after);
             rest = next;
+            if tag.name == "title" && closed {
+                continue;
+            }
             if matches!(
                 &*tag.name,
-                "script" | "style" | "title" | "template" | "noscript"
+                "script" | "style" | "template" | "noscript" | "title"
             ) {
                 let ends = |(i, _): &(usize, &str)| {
                     let name = rest.get(i + 2..i + 2 + tag.name.len());
                     name.is_some_and(|name| name.eq_ignore_ascii_case(&tag.name))
                 };
                 let end = rest.match_indices("</").find(ends);
-                rest = end.map_or("", |(i, _)| &rest[i..]);
+                let (inside, after) = rest.split_at(end.map_or(rest.len(), |(i, _)| i));
+                rest = after;
+                if tag.name == "title"
+                    && let Some(last) = open.last_mut()
+                {
+                    // Its words, whatever tags there seem to be in it.
+                    let words = vec![Html::Text(unescape(inside))];
+                    last.children.push(Html::Tag(Tag {
+                        children: words,
+                        ..tag
+                    }));
+                }
                 continue;
             }
             open_tag(&mut open, tag, closed);
@@ -280,6 +444,15 @@ fn is_block(name: &str) -> bool {
     )
 }
 
+/// The names of the characters from U+00A0.
+const LATIN: &str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg \
+    macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 \
+    iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave \
+    Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc \
+    Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc \
+    euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave \
+    uacute ucirc uuml yacute thorn yuml";
+
 fn unescape(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -315,7 +488,10 @@ fn unescape(text: &str) -> String {
                 "copy" => '©',
                 "reg" => '®',
                 "trade" => '™',
-                _ => char::from_u32(number?)?,
+                _ => match LATIN.split(' ').position(|it| it == name) {
+                    Some(at) => char::from_u32(0xa0 + at as u32)?,
+                    None => char::from_u32(number?)?,
+                },
             };
             Some((c, end))
         });
@@ -339,6 +515,8 @@ struct Style {
     marks: Marks,
     /// Spaces and new lines count.
     pre: bool,
+    /// From a file: colours and pictures count.
+    file: bool,
 }
 
 /// The blocks so far, and the line that is still being filled.
@@ -421,6 +599,21 @@ impl Out {
                 Err(_) => weight.starts_with("bold"),
             };
         }
+        if style.file && marks.link.is_none() {
+            // Black is what a text has already, and so is a white background.
+            let old = (tag.name == "font").then(|| tag.attr("color").to_ascii_lowercase());
+            if let Some(it) = tag.style("color").or(old).filter(|it| !it.is_empty()) {
+                marks.colour = colour(&it).filter(|it| it != "#000000");
+            }
+            // That of a whole block is no marker on its words.
+            let is_word = !is_block(&tag.name)
+                && !matches!(&*tag.name, "td" | "th" | "tr" | "tbody" | "thead" | "tfoot");
+            let back = tag.style("background-color").or(tag.style("background"));
+            let back = back.filter(|_| is_word);
+            if let Some(it) = back {
+                marks.background = colour(&it).filter(|it| it != "#ffffff");
+            }
+        }
         if let Some(it) = tag.style("font-style") {
             marks.italic = it == "italic" || it == "oblique";
         }
@@ -444,6 +637,13 @@ impl Out {
         }
         match &*tag.name {
             "br" => self.line.push(Line::plain("\n")),
+            "img" if style.file => self.add_picture(tag, &style),
+            "input" if style.file && tag.attr("type") == "checkbox" => {
+                let is_done = tag.attrs.iter().any(|(name, _)| name == "checked");
+                self.line
+                    .push(Line::plain(if is_done { "☑ " } else { "☐ " }));
+            }
+            "title" => {}
             // Pictures would have to come from another site.
             "img" | "input" | "svg" | "xml" | "object" | "iframe" | "video" | "audio" => {}
             "hr" => {
@@ -510,6 +710,19 @@ impl Out {
         }
     }
 
+    /// The address stays, for whoever has the files. A small face in a text is its character.
+    fn add_picture(&mut self, tag: &Tag, style: &Style) {
+        let name = tag.attr("alt");
+        if tag.attr("class").split(' ').any(|it| it == "emoticon") {
+            let face = tag.attr("data-emoji-fallback");
+            let face = if face.is_empty() { name } else { face };
+            return self.add_text(face, style);
+        }
+        self.end_line();
+        self.done
+            .push(picture(tag.attr("src"), name, style.marks.link.as_deref()));
+    }
+
     /// Word writes a list as paragraphs with their own bullets.
     fn add_word_item(&mut self, tag: &Tag, style: &Style) {
         let list = tag.style("mso-list").unwrap_or_default();
@@ -524,6 +737,16 @@ impl Out {
             json!({"type": "wordItem", "level": level.clamp(1, 6), "ordered": ordered, "content": [block]})
         }));
     }
+}
+
+/// A picture that is still somewhere else, with where a click on it goes.
+pub(crate) fn picture(address: &str, name: &str, link: Option<&str>) -> Value {
+    let attrs = json!({"type": "external", "url": address, "alt": name});
+    let mut media = json!({"type": "media", "attrs": attrs});
+    if let Some(link) = link.and_then(web_address) {
+        media["marks"] = json!([super::act::link_mark(&link)]);
+    }
+    json!({"type": "mediaSingle", "attrs": {"layout": "center"}, "content": [media]})
 }
 
 fn add_marker(nodes: &[Html], out: &mut String) {
@@ -622,6 +845,16 @@ fn list(tag: &Tag, style: &Style) -> Option<Value> {
         if child.name == "li" {
             let mut style = style.clone();
             style.pre = false;
+            if style.file
+                && tag
+                    .attr("class")
+                    .split(' ')
+                    .any(|it| it == "inline-task-list")
+            {
+                let is_done = child.attr("class").split(' ').any(|it| it == "checked");
+                out.line
+                    .push(Line::plain(if is_done { "☑ " } else { "☐ " }));
+            }
             out.add_all(&child.children, &style);
         } else {
             out.add_tag(child, style);

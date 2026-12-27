@@ -12,6 +12,7 @@ chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 dirs = "7"
 emojis = "0.9"
+encoding_rs = "0.8"
 getrandom = { version = "0.4", features = ["std"] }
 icu_normalizer = "2.2"
 imagesize = "0.15"
@@ -25,6 +26,7 @@ thiserror = "2"
 unicode-segmentation = "1.14"
 url = "2.5"
 ureq = { version = "3.6", features = ["json"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }

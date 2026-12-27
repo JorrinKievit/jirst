@@ -1,6 +1,6 @@
 //! Rich text to Markdown and back, for writing in a plain text field.
 
-use std::thread;
+use std::{cell::RefCell, collections::HashMap, thread};
 
 use markdown::{
     Constructs, ParseOptions,
@@ -29,7 +29,7 @@ pub fn to_markdown(document: &Value) -> Option<String> {
         // A `*` right next to a `**` can be read in two ways. Then `_` often works.
         ['*', '_'].into_iter().find_map(|italic| {
             let markdown = Writer { italic }.blocks(content(&document));
-            let back = doc(parse(&markdown, false)?);
+            let back = doc(parse(&markdown, Origin::Typed)?);
             same(&back, &document).then_some(markdown)
         })
     })
@@ -38,14 +38,32 @@ pub fn to_markdown(document: &Value) -> Option<String> {
 /// Every text gives a document that Jira accepts. What isn't Markdown stays text.
 pub fn from_markdown(text: &str) -> Value {
     let source = text.replace("\r\n", "\n").replace('\r', "\n");
-    doc(on_parser(|| parse(&source, false)).unwrap_or_else(|| only_text(&source)))
+    doc(on_parser(|| parse(&source, Origin::Typed)).unwrap_or_else(|| only_text(&source)))
 }
 
 /// The blocks of a text that was pasted. Tables and task lists count here too: nobody types
 /// those by hand without meaning them, and the editor can show them.
 pub(crate) fn from_pasted(text: &str) -> Vec<Value> {
     let source = text.replace("\r\n", "\n").replace('\r', "\n");
-    on_parser(|| parse(&source, true)).unwrap_or_else(|| only_text(&source))
+    on_parser(|| parse(&source, Origin::Pasted)).unwrap_or_else(|| only_text(&source))
+}
+
+/// The blocks of a file with Markdown, where everything counts that a page can show. `None` when it
+/// can't be read as Markdown. Pictures and links keep the address that they have in the file.
+pub(crate) fn from_file(text: &str) -> Option<Parsed> {
+    let source = text.replace("\r\n", "\n").replace('\r', "\n");
+    on_parser(|| read(&source, Origin::File))
+}
+
+pub(crate) fn only_text(source: &str) -> Vec<Value> {
+    let paragraphs = source.split("\n\n").map(|text| text.trim_matches('\n'));
+    let paragraph = |text| {
+        let mut content = Vec::new();
+        add_text(text, &[], &mut content);
+        json!({"type": "paragraph", "content": content})
+    };
+    let filled = paragraphs.filter(|text| !text.is_empty());
+    filled.map(paragraph).collect()
 }
 
 fn doc(blocks: Vec<Value>) -> Value {
@@ -85,20 +103,45 @@ fn is_very_deep(line: &str) -> bool {
     levels > 100
 }
 
-fn only_text(source: &str) -> Vec<Value> {
-    let paragraphs = source.split("\n\n").map(|text| text.trim_matches('\n'));
-    let paragraph = |text| {
-        let mut content = Vec::new();
-        add_text(text, &[], &mut content);
-        json!({"type": "paragraph", "content": content})
-    };
-    let filled = paragraphs.filter(|text| !text.is_empty());
-    filled.map(paragraph).collect()
+/// What was Markdown written for?
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Typed,
+    Pasted,
+    File,
+}
+
+/// Whether marks can be in each other too deep for the parser. A blank line ends them all.
+fn is_too_deep(source: &str) -> bool {
+    source.split("\n\n").any(|part| {
+        let marks = part
+            .bytes()
+            .filter(|c| matches!(c, b'*' | b'_' | b'[' | b'~'));
+        marks.count() > LONGEST
+    })
+}
+
+/// The blocks, and what the html in between them has for whoever reads the file.
+#[derive(Default)]
+pub(crate) struct Parsed {
+    pub blocks: Vec<Value>,
+    /// The names of tags that have no place in a page.
+    pub lost: Vec<String>,
+    pub links: Vec<String>,
+}
+
+fn parse(source: &str, from: Origin) -> Option<Vec<Value>> {
+    read(source, from).map(|it| it.blocks)
 }
 
 /// Only call this through `on_parser`.
-fn parse(source: &str, tables: bool) -> Option<Vec<Value>> {
-    if source.chars().count() > LONGEST || source.lines().any(is_very_deep) {
+fn read(source: &str, from: Origin) -> Option<Parsed> {
+    let (file, tables) = (from == Origin::File, from != Origin::Typed);
+    let is_too_much = match file {
+        true => is_too_deep(source),
+        false => source.chars().count() > LONGEST,
+    };
+    if is_too_much || source.lines().any(is_very_deep) {
         return None;
     }
     let options = ParseOptions {
@@ -107,14 +150,15 @@ fn parse(source: &str, tables: bool) -> Option<Vec<Value>> {
             gfm_strikethrough: true,
             gfm_table: tables,
             gfm_task_list_item: tables,
+            frontmatter: file,
             // Off, because these would hide or change something that was typed.
-            character_reference: false,
-            code_indented: false,
-            definition: false,
-            heading_setext: false,
-            html_flow: false,
-            html_text: false,
-            label_start_image: false,
+            character_reference: file,
+            code_indented: file,
+            definition: file,
+            heading_setext: file,
+            html_flow: file,
+            html_text: file,
+            label_start_image: file,
             ..Constructs::default()
         },
         gfm_strikethrough_single_tilde: false,
@@ -124,8 +168,20 @@ fn parse(source: &str, tables: bool) -> Option<Vec<Value>> {
         return None;
     };
     let mut blocks = Vec::new();
-    Reader { source }.blocks(&root.children, Place::Document, 0, &mut blocks);
-    Some(blocks)
+    let mut addresses = HashMap::new();
+    if file {
+        add_addresses(&root.children, &mut addresses);
+    }
+    let reader = Reader {
+        source,
+        file,
+        addresses,
+        html: RefCell::default(),
+    };
+    reader.blocks(&root.children, Place::Document, 0, &mut blocks);
+    let mut parsed = reader.html.into_inner();
+    parsed.blocks = blocks;
+    Some(parsed)
 }
 
 /// Puts the box back in front of an item that can't be a task.
@@ -150,7 +206,11 @@ fn is_tasks(list: &List) -> bool {
         let Node::ListItem(item) = item else {
             return false;
         };
-        let line = matches!(item.children.first(), None | Some(Node::Paragraph(_)));
+        let line = match item.children.first() {
+            None => true,
+            // A task has only words.
+            Some(line) => matches!(line, Node::Paragraph(_)) && !has_picture(line),
+        };
         let rest = item.children.iter().skip(1);
         let mut below = rest.map(|it| matches!(it, Node::List(list) if is_tasks(list)));
         item.checked.is_some() && line && below.all(|it| it)
@@ -168,21 +228,82 @@ enum Place {
 
 struct Reader<'a> {
     source: &'a str,
+    file: bool,
+    /// Where `[words][name]` goes. The first with a name counts.
+    addresses: HashMap<&'a str, &'a str>,
+    /// What came out of the html, without its blocks.
+    html: RefCell<Parsed>,
+}
+
+fn add_addresses<'a>(nodes: &'a [Node], out: &mut HashMap<&'a str, &'a str>) {
+    for node in nodes {
+        if let Node::Definition(it) = node {
+            out.entry(&it.identifier).or_insert(&it.url);
+        }
+        add_addresses(node.children().map_or(&[][..], Vec::as_slice), out);
+    }
+}
+
+fn has_picture(node: &Node) -> bool {
+    matches!(node, Node::Image(_) | Node::ImageReference(_))
+        || matches!(node, Node::Html(it) if is_tag(&it.value, "img"))
+        || node.children().into_iter().flatten().any(has_picture)
+}
+
+/// A line, with the pictures in it as blocks of their own.
+fn split(line: Value) -> Vec<Value> {
+    if !content(&line).iter().any(|it| kind(it) == "mediaSingle") {
+        return vec![line];
+    }
+    let is_blank = |node: &Value| {
+        kind(node) == "hardBreak" || node["text"].as_str().is_some_and(|it| it.trim().is_empty())
+    };
+    let mut out = Vec::new();
+    let parts = content(&line).chunk_by(|a, b| [a, b].iter().all(|it| kind(it) != "mediaSingle"));
+    for mut part in parts {
+        if let [picture] = part
+            && kind(picture) == "mediaSingle"
+        {
+            out.push(picture.clone());
+            continue;
+        }
+        while let [first, rest @ ..] = part
+            && is_blank(first)
+        {
+            part = rest;
+        }
+        while let [rest @ .., last] = part
+            && is_blank(last)
+        {
+            part = rest;
+        }
+        if !part.is_empty() {
+            let mut line = line.clone();
+            line["content"] = part.into();
+            out.push(line);
+        }
+    }
+    out
 }
 
 impl Reader<'_> {
     fn blocks(&self, nodes: &[Node], place: Place, lists: usize, out: &mut Vec<Value>) {
         for node in nodes {
             match node {
-                Node::Paragraph(it) => out.push(self.line("paragraph", &it.children, &[])),
+                Node::Paragraph(it) => {
+                    let line = self.line("paragraph", &it.children, &[]);
+                    // Only html that has no place in a page.
+                    let is_blank = self.file && content(&line).is_empty();
+                    out.extend((!is_blank).then(|| split(line)).into_iter().flatten());
+                }
                 Node::Heading(it) if place == Place::Document => {
                     let mut heading = self.line("heading", &it.children, &[]);
                     heading["attrs"] = json!({"level": it.depth});
-                    out.push(heading);
+                    out.extend(split(heading));
                 }
                 Node::Heading(it) => {
                     let bold = [json!({"type": "strong"})];
-                    out.push(self.line("paragraph", &it.children, &bold));
+                    out.extend(split(self.line("paragraph", &it.children, &bold)));
                 }
                 Node::ThematicBreak(_) if place == Place::Document => {
                     out.push(json!({"type": "rule"}));
@@ -200,7 +321,7 @@ impl Reader<'_> {
                         let cell = |cell: &Node| {
                             let words = cell.children().map_or(&[][..], Vec::as_slice);
                             let line = self.line("paragraph", words, &[]);
-                            json!({"type": kind, "attrs": {}, "content": [line]})
+                            json!({"type": kind, "attrs": {}, "content": split(line)})
                         };
                         let cells: Vec<_> =
                             row.children().into_iter().flatten().map(cell).collect();
@@ -250,6 +371,14 @@ impl Reader<'_> {
                     }
                     out.push(code);
                 }
+                Node::Definition(_) => {}
+                Node::Yaml(it) => {
+                    let text = [json!({"type": "text", "text": it.value})];
+                    let content = if it.value.is_empty() { &[][..] } else { &text };
+                    let attrs = json!({"language": "yaml"});
+                    out.push(json!({"type": "codeBlock", "attrs": attrs, "content": content}));
+                }
+                Node::Html(it) => self.add_html(&it.value, out),
                 other => {
                     let mut content = Vec::new();
                     add_text(self.typed(other), &[], &mut content);
@@ -309,16 +438,28 @@ impl Reader<'_> {
     }
 
     fn inlines(&self, nodes: &[Node], marks: &[Value], out: &mut Vec<Value>) {
-        let with = |mark: Value| {
-            let mut marks = marks.to_vec();
-            if !marks.contains(&mark) {
-                marks.push(mark);
+        // The html tags that are open here, with the mark of each.
+        let mut tags: Vec<(String, Option<Value>)> = Vec::new();
+        // Until here everything is inside a drawing or video, which has no place in a page.
+        let mut after = 0;
+        for (i, node) in nodes.iter().enumerate() {
+            if i < after {
+                continue;
             }
-            marks
-        };
-        for node in nodes {
+            let more: Vec<_> = tags.iter().filter_map(|(_, mark)| mark.clone()).collect();
+            let marks = &with_all(marks, more)[..];
+            let with = |mark: Value| with_all(marks, vec![mark]);
             match node {
-                Node::Text(it) => add_text(&it.value, marks, out),
+                Node::Text(it) => {
+                    let text = self.unfolded(&it.value);
+                    let starts_line =
+                        |last: &Value| matches!(kind(last), "hardBreak" | "mediaSingle");
+                    let text = match out.last() {
+                        Some(last) if self.file && starts_line(last) => text.trim_start(),
+                        _ => &text,
+                    };
+                    add_text(text, marks, out);
+                }
                 Node::Break(_) => out.push(json!({"type": "hardBreak"})),
                 Node::Strong(it) => {
                     self.inlines(&it.children, &with(json!({"type": "strong"})), out);
@@ -334,7 +475,62 @@ impl Reader<'_> {
                     let mut marks = marks.to_vec();
                     marks.retain(|mark| mark["type"] == "link");
                     marks.push(json!({"type": "code"}));
-                    add_text(&it.value, &marks, out);
+                    add_text(&self.unfolded(&it.value), &marks, out);
+                }
+                Node::Image(it) => out.push(picture(&it.url, &it.alt, marks)),
+                Node::ImageReference(it) if self.addresses.contains_key(&*it.identifier) => {
+                    out.push(picture(self.addresses[&*it.identifier], &it.alt, marks));
+                }
+                Node::Html(it) if it.value.starts_with("<!--") => {}
+                Node::Html(it) if is_tag(&it.value, "br") => out.push(json!({"type": "hardBreak"})),
+                Node::Html(it) if is_tag(&it.value, "img") => {
+                    let from = out.len();
+                    self.add_html(&it.value, out);
+                    out[from..]
+                        .iter_mut()
+                        .for_each(|it| link_picture(it, marks));
+                }
+                Node::Html(it) if it.value.starts_with("</") => {
+                    let name = tag_name(&it.value[2..]);
+                    match tags.iter().rposition(|(tag, _)| *tag == name) {
+                        Some(at) => drop(tags.remove(at)),
+                        None if tag_mark(&name, &it.value).is_some() => {}
+                        None => add_text(&self.unfolded(&it.value), marks, out),
+                    }
+                }
+                Node::Html(it) => {
+                    let name = tag_name(it.value.get(1..).unwrap_or_default());
+                    let is_whole = matches!(
+                        &*name,
+                        "video" | "audio" | "iframe" | "svg" | "math" | "object" | "embed"
+                    );
+                    if is_whole {
+                        self.html.borrow_mut().lost.push(name.clone());
+                        // One that isn't closed doesn't take the text behind it along.
+                        let end = nodes[i + 1..].iter().position(|node| {
+                            let Node::Html(it) = node else { return false };
+                            it.value
+                                .strip_prefix("</")
+                                .is_some_and(|it| tag_name(it) == name)
+                        });
+                        after = end.map_or(after, |end| i + end + 2);
+                    }
+                    match tag_mark(&name, &it.value) {
+                        Some(mark) if !is_whole && !it.value.ends_with("/>") => {
+                            tags.push((name, mark))
+                        }
+                        Some(_) => {}
+                        // Such as `Vec<String>`.
+                        None => add_text(&self.unfolded(&it.value), marks, out),
+                    }
+                }
+                // The address of a link in a file may be another file.
+                Node::Link(it) if self.file && !is_safe_link(&it.url) => {
+                    self.inlines(&it.children, &with_link(marks, &it.url), out);
+                }
+                Node::LinkReference(it) if self.addresses.contains_key(&*it.identifier) => {
+                    let to = self.addresses[&*it.identifier];
+                    self.inlines(&it.children, &with_link(marks, to), out);
                 }
                 Node::Link(it) if !it.children.is_empty() => {
                     let mention = it.url.strip_prefix("mention:").filter(|id| !id.is_empty());
@@ -362,6 +558,26 @@ impl Reader<'_> {
         }
     }
 
+    /// In a file a new line in a text is only where it was folded.
+    fn unfolded(&self, text: &str) -> String {
+        if self.file {
+            text.replace('\n', " ")
+        } else {
+            text.into()
+        }
+    }
+
+    fn add_html(&self, html: &str, out: &mut Vec<Value>) {
+        let Some(file) = crate::editor::from_html_file(html) else {
+            // Too much for blocks, but its words are still there.
+            return out.extend(only_text(html));
+        };
+        out.extend(file.blocks);
+        let mut rest = self.html.borrow_mut();
+        rest.lost.extend(file.lost);
+        rest.links.extend(file.links);
+    }
+
     /// What was typed for this node.
     fn typed(&self, node: &Node) -> &str {
         let position = node.position();
@@ -369,6 +585,81 @@ impl Reader<'_> {
             .and_then(|at| self.source.get(at.start.offset..at.end.offset))
             .unwrap_or_default()
     }
+}
+
+fn picture(address: &str, name: &str, marks: &[Value]) -> Value {
+    let name = name.replace('\n', " ");
+    let mut picture = crate::editor::html::picture(address, &name, None);
+    link_picture(&mut picture, marks);
+    picture
+}
+
+/// A link around a picture. The address may still be another file.
+fn link_picture(picture: &mut Value, marks: &[Value]) {
+    if let Some(link) = marks.iter().find(|mark| kind(mark) == "link") {
+        picture["content"][0]["marks"] = json!([link]);
+    }
+}
+
+fn with_all(marks: &[Value], more: Vec<Value>) -> Vec<Value> {
+    let mut marks = marks.to_vec();
+    for mark in more {
+        if !marks.contains(&mark) {
+            marks.push(mark);
+        }
+    }
+    // Jira allows only a link on code.
+    if marks.iter().any(|mark| kind(mark) == "code") {
+        marks.retain(|mark| matches!(kind(mark), "code" | "link"));
+    }
+    marks
+}
+
+fn tag_name(html: &str) -> String {
+    let end = html.find(|c: char| !c.is_ascii_alphanumeric());
+    html[..end.unwrap_or(html.len())].to_ascii_lowercase()
+}
+
+/// The mark of a tag in a line. `None` when it isn't html that people write in Markdown.
+fn tag_mark(name: &str, html: &str) -> Option<Option<Value>> {
+    let height = |to: &str| json!({"type": "subsup", "attrs": {"type": to}});
+    Some(Some(match name {
+        "sub" => height("sub"),
+        "sup" => height("sup"),
+        "u" | "ins" => json!({"type": "underline"}),
+        "b" | "strong" => json!({"type": "strong"}),
+        "i" | "em" | "cite" => json!({"type": "em"}),
+        "s" | "del" | "strike" => json!({"type": "strike"}),
+        "code" | "kbd" | "samp" | "tt" => json!({"type": "code"}),
+        "a" => {
+            let to = crate::editor::from_html_file(&format!("{html}x</a>"))?;
+            let safe = to.blocks.first().and_then(|block| {
+                let marks = content(block).first()?["marks"].as_array()?;
+                marks.iter().find(|mark| kind(mark) == "link").cloned()
+            });
+            let local = to.links.first();
+            return Some(safe.or(local.map(|to| json!({"type": "link", "attrs": {"href": to}}))));
+        }
+        "span" | "font" | "small" | "big" | "mark" | "abbr" | "center" | "div" | "p" | "wbr"
+        | "picture" | "source" | "video" | "audio" | "iframe" | "svg" | "math" | "object"
+        | "embed" => return Some(None),
+        _ => return None,
+    }))
+}
+
+fn with_link(marks: &[Value], to: &str) -> Vec<Value> {
+    let mut marks = marks.to_vec();
+    if !marks.iter().any(|mark| kind(mark) == "link") {
+        marks.push(json!({"type": "link", "attrs": {"href": to}}));
+    }
+    marks
+}
+
+fn is_tag(html: &str, name: &str) -> bool {
+    let start = html.get(1..1 + name.len());
+    let after = html[..].as_bytes().get(1 + name.len());
+    start.is_some_and(|it| it.eq_ignore_ascii_case(name))
+        && after.is_some_and(|c| !c.is_ascii_alphanumeric())
 }
 
 /// Adds text to a line. A new line in the text field is a new line in Jira.
@@ -665,7 +956,7 @@ fn is_bare_link(node: &Value) -> bool {
     match marks(node) {
         [mark] if mark["attrs"]["href"] == text => {
             let link = json!({"type": "paragraph", "content": [node]});
-            parse(text, false).is_some_and(|blocks| same(&doc(blocks), &doc(vec![link])))
+            parse(text, Origin::Typed).is_some_and(|blocks| same(&doc(blocks), &doc(vec![link])))
         }
         _ => false,
     }
