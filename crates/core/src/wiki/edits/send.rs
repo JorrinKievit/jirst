@@ -6,7 +6,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use ureq::http::Method;
 
-use super::{Arrived, Next, Why, WikiEdit, WikiState, step};
+use super::{Arrived, EMOJI, Next, RESTRICT, Why, WikiEdit, WikiState, step};
 use crate::{
     api::{ApiError, Client, Failed},
     store::StoreError,
@@ -62,9 +62,17 @@ impl WikiSyncer {
             }
             tried.push(edit.id);
             let next = self.send_edit(&edit);
+            let stopped = !matches!(next, Ok(Next::Done));
             let done = self.came_of(&edit, next);
             self.way.tell(WikiEvent::Edits);
             self.way.tell(WikiEvent::Changed(vec![edit.content]));
+            // The tree showed its lock or its emoji before Confluence had it.
+            if stopped
+                && [RESTRICT, EMOJI].contains(&&*edit.step)
+                && let Some(space) = self.store.space_of(edit.content)?
+            {
+                self.way.tell(WikiEvent::Tree(space));
+            }
             done?;
             self.breathe()?;
             // One file at a time.

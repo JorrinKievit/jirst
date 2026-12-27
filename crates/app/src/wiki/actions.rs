@@ -1,0 +1,900 @@
+//! What someone can do with content besides editing its text: one list for the menu of a page, the
+//! menu of a row in the tree and the palette. And how such a change gets in the queue, and what the
+//! page says when Confluence refuses it.
+
+use std::{collections::HashSet, sync::Arc};
+
+use chrono::{DateTime, Utc};
+use gpui_kit::{
+    AnyElement, App, Context, Role, SharedString, Task, WeakEntity, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+        button::{Button, ButtonVariant, ButtonVariants},
+        dialog::{DialogButtonProps, DialogEntrance},
+        h_flex,
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    edits::is_new,
+    store::StoreError,
+    wiki::{
+        Asked, Content, Kind, Life, Limits, Restrictions, Space, Store, WikiAsk, WikiEvent,
+        calls::{
+            classification::{self, Level},
+            people, restrictions,
+            states::{self, Choices},
+            watch,
+        },
+        edits::{NotNow, Undo, Why, WikiEdit, WikiState},
+        macros::Reach,
+    },
+};
+use url::Url;
+
+use super::{
+    edit::NOT_NOW,
+    links::{How, with_shell},
+    owner,
+    page::{PageView, Where, has_text},
+    page_labels, restrict, share, status, title_look, watching,
+};
+use crate::{message::Notification, palette::Command, shell::Shell, theme::ActiveRoles, ui};
+
+/// What only Confluence knows about what is around content. All of it runs on another thread. Tests of
+/// the screens answer it themselves.
+pub trait AskAround: Send + Sync {
+    fn watches(&self, content: u64) -> Result<bool, Asked>;
+    fn watches_space(&self, key: &str) -> Result<bool, Asked>;
+    fn watchers(&self, content: u64) -> Result<Vec<String>, Asked>;
+    fn watchers_of_space(&self, key: &str) -> Result<Vec<String>, Asked>;
+    fn states(&self, content: u64) -> Result<Choices, Asked>;
+    fn restrictions(&self, kind: Kind, content: u64) -> Result<Restrictions, Asked>;
+    fn levels(&self) -> Result<Vec<Level>, Asked>;
+    /// `Gone` without one.
+    fn level(&self, kind: Kind, content: u64) -> Result<Level, Asked>;
+    /// Account ids with their names.
+    fn names(&self, people: &[String]) -> Result<Vec<(String, String)>, Asked>;
+    fn group(&self, id: &str) -> Result<String, Asked>;
+}
+
+impl AskAround for WikiAsk {
+    fn watches(&self, content: u64) -> Result<bool, Asked> {
+        self.ask(|it| watch::content(it, content))
+    }
+
+    fn watches_space(&self, key: &str) -> Result<bool, Asked> {
+        self.ask(|it| watch::space(it, key))
+    }
+
+    fn watchers(&self, content: u64) -> Result<Vec<String>, Asked> {
+        self.ask(|it| watch::watchers(it, content))
+    }
+
+    fn watchers_of_space(&self, key: &str) -> Result<Vec<String>, Asked> {
+        self.ask(|it| watch::watchers_of_space(it, key))
+    }
+
+    fn states(&self, content: u64) -> Result<Choices, Asked> {
+        self.ask(|it| states::choices(it, content))
+    }
+
+    fn restrictions(&self, kind: Kind, content: u64) -> Result<Restrictions, Asked> {
+        self.ask(|it| restrictions::of(it, kind, content))
+    }
+
+    fn levels(&self) -> Result<Vec<Level>, Asked> {
+        self.ask(classification::levels)
+    }
+
+    fn level(&self, kind: Kind, content: u64) -> Result<Level, Asked> {
+        self.ask(|it| classification::of(it, kind, content))
+    }
+
+    fn names(&self, all: &[String]) -> Result<Vec<(String, String)>, Asked> {
+        // Confluence takes no more at once.
+        let mut names = Vec::new();
+        for some in all.chunks(250) {
+            names.extend(self.ask(|it| people::names(it, some))?);
+        }
+        Ok(names)
+    }
+
+    fn group(&self, id: &str) -> Result<String, Asked> {
+        self.ask(|it| people::group(it, id))
+    }
+}
+
+/// The content that an action is about.
+#[derive(Clone)]
+pub struct Target {
+    pub content: Content,
+    pub space: Option<Space>,
+    /// Who may see and edit it and what is above it, from itself up, with the titles. `None` when the
+    /// copy doesn't know.
+    pub limits: Vec<(u64, SharedString, Option<Limits>)>,
+}
+
+const UNSEEN: &str = "something that you can't see";
+
+impl Target {
+    pub fn read(store: &Store, id: u64) -> Result<Option<Target>, StoreError> {
+        let Some(content) = store.content(id)? else {
+            return Ok(None);
+        };
+        let limits = store.restrictions(content.id)?.into_iter();
+        let limits = limits.map(|(id, limits)| {
+            let title = store.content(id)?.map(|it| it.title);
+            let title = title.unwrap_or_else(|| UNSEEN.into());
+            Ok((id, title.into(), limits))
+        });
+        Ok(Some(Target {
+            limits: limits.collect::<Result<_, StoreError>>()?,
+            space: store.space(content.space)?,
+            content,
+        }))
+    }
+
+    /// The same for a draft that goes below `parent`, or in no tree.
+    pub fn read_below(
+        store: &Store,
+        id: u64,
+        parent: Option<u64>,
+    ) -> Result<Option<Target>, StoreError> {
+        let Some(mut it) = Target::read(store, id)? else {
+            return Ok(None);
+        };
+        it.limits.truncate(1);
+        if let Some(above) = parent.map(|id| Target::read(store, id)).transpose()? {
+            match above {
+                Some(above) => it.limits.extend(above.limits),
+                None => it.limits.extend(parent.map(|id| (id, UNSEEN.into(), None))),
+            }
+        }
+        Ok(Some(it))
+    }
+
+    pub fn is_starred(&self) -> bool {
+        self.content.extras.as_ref().is_some_and(|it| it.starred)
+    }
+
+    pub fn is_home(&self) -> bool {
+        let home = self.space.as_ref().and_then(|it| it.home);
+        home == Some(self.content.id)
+    }
+
+    pub fn is_unpublished(&self) -> bool {
+        is_new(self.content.id) || self.content.status == Life::Draft
+    }
+
+    /// Why this person can't change what is around it.
+    pub fn no_change(&self) -> Option<&'static str> {
+        match self.content.status {
+            Life::Trashed => return Some("This is in the trash"),
+            Life::Archived => return Some("This is archived"),
+            Life::Current | Life::Draft => {}
+        }
+        let may = self.content.operations.as_ref();
+        let may = may.is_none_or(|it| it.iter().any(|it| it == "update"));
+        (!may).then_some("You can only look at this")
+    }
+
+    /// The nearest thing above it that only some people can see.
+    pub fn limited_by(&self) -> Option<&(u64, SharedString, Option<Limits>)> {
+        let mut above = self.limits.iter().skip(1);
+        above.find(|it| it.2.as_ref().is_some_and(|it| !it.view.is_everyone()))
+    }
+
+    fn lock(&self) -> (IconName, String) {
+        let own = self.limits.first().and_then(|it| it.2.as_ref());
+        let text = match (own, self.limited_by()) {
+            (Some(own), _) if !own.view.is_everyone() => "Only some people can see this".into(),
+            (_, Some((_, title, _))) => {
+                format!("Limited by “{title}”: only some people can see that and what is below it")
+            }
+            (Some(own), _) if !own.edit.is_everyone() => "Only some people can edit this".into(),
+            (Some(_), _) if self.limits.iter().all(|it| it.2.is_some()) => {
+                return (
+                    IconName::LockOpen,
+                    "Everyone in this space can see this".into(),
+                );
+            }
+            _ => return (IconName::LockOpen, "Who can see and edit this".into()),
+        };
+        (IconName::Lock, text)
+    }
+}
+
+pub struct Action {
+    pub name: fn(&Target) -> &'static str,
+    pub icon: IconName,
+    /// Whether it makes sense for this kind of content.
+    is_there: fn(&Target) -> bool,
+    /// Why it can't be done now. Then it is grey.
+    why_not: fn(&Target) -> Option<&'static str>,
+    pub run: fn(&mut Shell, u64, &mut Window, &mut Context<Shell>),
+}
+
+pub const PUBLISH_FIRST: &str = "Publish this first";
+
+fn has_words(it: &Target) -> bool {
+    has_text(it.content.kind)
+}
+
+/// From top to bottom in the menu.
+pub const ACTIONS: [Action; 11] = [
+    Action {
+        name: |it| match it.is_starred() {
+            true => "Remove star",
+            false => "Star",
+        },
+        icon: IconName::Star,
+        is_there: |_| true,
+        why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        run: |shell, id, _, cx| shell.press_content_star(id, cx),
+    },
+    Action {
+        name: |_| "Watch settings…",
+        icon: IconName::Eye,
+        is_there: |_| true,
+        why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        run: watching::open,
+    },
+    Action {
+        name: |_| "Restrictions…",
+        icon: IconName::Lock,
+        is_there: |_| true,
+        why_not: |it| match it.content.kind {
+            Kind::Link => Some("Only the browser can do this for a smart link"),
+            _ => it.no_change(),
+        },
+        run: restrict::open,
+    },
+    Action {
+        name: |_| "Share by email",
+        icon: IconName::Share2,
+        is_there: |_| true,
+        why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        run: share::by_email,
+    },
+    Action {
+        name: |_| "Page status…",
+        icon: IconName::Flag,
+        is_there: has_words,
+        why_not: Target::no_change,
+        run: status::open,
+    },
+    Action {
+        name: |_| "Labels…",
+        icon: IconName::Tag,
+        is_there: has_words,
+        why_not: Target::no_change,
+        run: page_labels::open,
+    },
+    Action {
+        name: |_| "Change owner…",
+        icon: IconName::User,
+        is_there: has_words,
+        why_not: owner::no_new_owner,
+        run: owner::open,
+    },
+    Action {
+        name: |_| "Classification…",
+        icon: IconName::StickyNote,
+        is_there: has_words,
+        why_not: owner::no_new_level,
+        run: owner::classify,
+    },
+    Action {
+        name: |_| "Emoji in the title…",
+        icon: IconName::FaceSlightlySmiling,
+        is_there: has_words,
+        why_not: Target::no_change,
+        run: title_look::choose_emoji,
+    },
+    Action {
+        name: |_| "Header picture…",
+        icon: IconName::Image,
+        is_there: has_words,
+        why_not: Target::no_change,
+        run: title_look::open_cover,
+    },
+    Action {
+        name: |it| match title_look::is_wide(&it.content) {
+            true => "Text at normal width",
+            false => "Text at full width",
+        },
+        icon: IconName::ChevronsLeftRight,
+        is_there: has_words,
+        why_not: Target::no_change,
+        run: title_look::turn_width,
+    },
+];
+
+/// Adds them to a menu.
+pub fn items(menu: PopupMenu, target: &Target, shell: &WeakEntity<Shell>) -> PopupMenu {
+    let id = target.content.id;
+    let there = ACTIONS.iter().filter(|it| (it.is_there)(target));
+    there.fold(menu, |menu, action| {
+        let name = (action.name)(target);
+        if let Some(why) = (action.why_not)(target) {
+            let item = PopupMenuItem::element(move |_, cx| {
+                let why = div().text_xs().child(why);
+                let lines = v_flex().text_color(cx.roles().text_muted);
+                lines.child(name).child(why)
+            });
+            let item = item.icon(Icon::new(action.icon)).disabled(true);
+            return menu.item(item.accessibility_label(format!("{name}. {why}")));
+        }
+        let (shell, run) = (shell.clone(), action.run);
+        let item = PopupMenuItem::new(name).icon(Icon::new(action.icon));
+        menu.item(item.on_click(move |_, window, cx| {
+            // After the menu gave the keyboard back.
+            with_shell(
+                &shell,
+                move |shell, window, cx| run(shell, id, window, cx),
+                window,
+                cx,
+            );
+        }))
+    })
+}
+
+fn run_at<const AT: usize>(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    if let Some(page) = shell.read_page(window, cx) {
+        let (id, action) = (page.read(cx).id, &ACTIONS[AT]);
+        // It can have changed since the palette opened.
+        let why = page.read(cx).about.as_ref().and_then(|it| {
+            let is_there = (action.is_there)(&it.target);
+            (!is_there)
+                .then_some("This page doesn't have that")
+                .or_else(|| (action.why_not)(&it.target))
+        });
+        match why {
+            Some(why) => shell.say_not_changed(&Refusal::Said(why.into()), cx),
+            None => (action.run)(shell, id, window, cx),
+        }
+    }
+}
+
+type Run = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+
+const RUNS: [Run; ACTIONS.len()] = [
+    run_at::<0>,
+    run_at::<1>,
+    run_at::<2>,
+    run_at::<3>,
+    run_at::<4>,
+    run_at::<5>,
+    run_at::<6>,
+    run_at::<7>,
+    run_at::<8>,
+    run_at::<9>,
+    run_at::<10>,
+];
+
+/// Those that the page someone reads allows. The palette has no grey rows.
+pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
+    let pages: Vec<_> = shell.shown_pages().into_iter().flatten().collect();
+    let read = shell.wiki.palette_page.get();
+    let page = pages.iter().find(|it| Some(it.read(cx).id) == read);
+    let page = page.or(pages.first());
+    let target = page.and_then(|it| it.read(cx).about.as_ref().map(|it| &it.target));
+    let mut all = Vec::new();
+    for (action, run) in ACTIONS.iter().zip(RUNS) {
+        let can = |it: &&Target| (action.is_there)(it) && (action.why_not)(it).is_none();
+        if let Some(target) = target.filter(can) {
+            let name = (action.name)(target).trim_end_matches('…');
+            all.push(Command {
+                name: format!("This page: {name}").into(),
+                icon: action.icon,
+                keys: (action.icon == IconName::Eye).then_some(watching::NAME),
+                run,
+            });
+        }
+    }
+    if page.is_some_and(|it| it.read(cx).heading.is_some()) {
+        all.push(Command {
+            name: "Copy link to this heading".into(),
+            icon: IconName::Link,
+            keys: None,
+            run: |shell, window, cx| {
+                if let Some(page) = shell.read_page(window, cx) {
+                    share::copy_heading(shell, &page, cx);
+                }
+            },
+        });
+    }
+    all
+}
+
+/// Why something didn't get in the queue.
+pub enum Refusal {
+    NotNow(NotNow),
+    Said(String),
+}
+
+impl From<NotNow> for Refusal {
+    fn from(why: NotNow) -> Refusal {
+        Refusal::NotNow(why)
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::NotNow(why) => why.fmt(f),
+            Refusal::Said(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Changes the copy with one of the functions of the store that are about content.
+pub fn plainly<T>(done: Result<Result<T, NotNow>, StoreError>) -> Result<T, Refusal> {
+    match done {
+        Ok(done) => done.map_err(Refusal::from),
+        Err(_) => Err(Refusal::Said(NOT_NOW.into())),
+    }
+}
+
+impl Shell {
+    /// `None` without sync. Then nobody can be asked.
+    pub(super) fn ask_around(&self) -> Option<Arc<dyn AskAround>> {
+        self.wiki.around.clone().or_else(|| {
+            let ask = self.sync.as_ref().and_then(|it| it.wiki())?.ask();
+            Some(Arc::new(ask) as Arc<dyn AskAround>)
+        })
+    }
+
+    pub(super) fn target(&self, id: u64) -> Option<Target> {
+        let read = self.wiki.copy.read(|store| Target::read(store, id));
+        read.ok().flatten().flatten()
+    }
+
+    /// Changes the copy in the background, one after the other, so the last press counts. What is
+    /// done shows everywhere and goes to Confluence.
+    pub(super) fn change_around<T: Send + 'static>(
+        &mut self,
+        id: u64,
+        act: impl FnOnce(&mut Store, DateTime<Utc>) -> Result<T, Refusal> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<T, Refusal>> {
+        let mut away = self.wiki.copy.away();
+        let before = self.wiki.changing.take();
+        let (sender, receiver) = async_channel::bounded(1);
+        self.wiki.changing = Some(cx.background_spawn(async move {
+            if let Some(before) = before {
+                before.await;
+            }
+            let done = away.with(|store| Ok(act(store, Utc::now())));
+            let _ = sender.try_send(done.unwrap_or_else(|_| Err(Refusal::Said(NOT_NOW.into()))));
+        }));
+        cx.spawn(async move |shell, cx| {
+            let done = receiver.recv().await;
+            let done = done.unwrap_or_else(|_| Err(Refusal::Said(NOT_NOW.into())));
+            if done.is_ok() {
+                let _ = shell.update(cx, |shell, cx| shell.changed_around(id, cx));
+            }
+            done
+        })
+    }
+
+    fn changed_around(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.tell_pages(&WikiEvent::Edits, cx);
+        self.tell_refused(cx);
+        // The page itself can be behind another screen.
+        self.read_page_again(id, cx);
+        let space = self.target(id).map(|it| it.content.space);
+        if let Some(space) = space {
+            // Such as its emoji and its lock.
+            self.tell_tree(&WikiEvent::Tree(space), cx);
+        }
+        self.tell_home(&WikiEvent::Changed(vec![id]), cx);
+        self.wiki.finder.update(cx, |finder, cx| {
+            finder.hear(&WikiEvent::Changed(vec![id]), cx);
+        });
+        self.send_wiki_edits(cx);
+    }
+
+    /// The same, with a message that has "Undo" when there is something to say. A refusal is said
+    /// too.
+    pub(super) fn change_content(
+        &mut self,
+        id: u64,
+        said: Option<String>,
+        act: impl FnOnce(&mut Store, DateTime<Utc>) -> Result<Undo, Refusal> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let changing = self.change_around(id, act, cx);
+        cx.spawn(async move |shell, cx| {
+            let done = changing.await;
+            let _ = shell.update(cx, |shell, cx| match done {
+                Ok(undo) => {
+                    if let Some(said) = said {
+                        shell.say_changed(id, said, undo, cx);
+                    }
+                }
+                Err(why) => shell.say_not_changed(&why, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Says it once, and once more after a restart, when Confluence refused a change, because the page can be closed by now, or
+    /// behind an editor. The line above the page stays.
+    pub(super) fn tell_refused(&mut self, cx: &mut Context<Self>) {
+        let read = self.wiki.copy.read(|store| {
+            let mut all = Vec::new();
+            for it in store.edits()?.into_iter().filter(needs_someone) {
+                let title = store.content(it.content)?.map(|it| it.title);
+                let title = match title {
+                    Some(title) => Some(title),
+                    None => store.space(it.content)?.map(|it| it.name),
+                };
+                all.push((it, title));
+            }
+            Ok(all)
+        });
+        let Ok(Some(all)) = read else { return };
+        let told: HashSet<i64> = all.iter().map(|it| it.0.id).collect();
+        // One that goes again and is refused again is said again.
+        let before = std::mem::replace(&mut self.wiki.told, told);
+        for (edit, title) in all.into_iter().filter(|it| !before.contains(&it.0.id)) {
+            struct Refused;
+            let said = Notification::error(words_of(&edit))
+                .title(title.unwrap_or_else(|| "Confluence".into()))
+                .id1::<Refused>(edit.id as u64);
+            let shown = self.shown_pages().into_iter().flatten();
+            let is_shown = shown
+                .into_iter()
+                .any(|it| it.read(cx).refused.iter().any(|it| it.id == edit.id));
+            if is_shown || is_new(edit.content) || SPACE_STEPS.contains(&&*edit.step) {
+                self.notify(said, cx);
+                continue;
+            }
+            let (shell, id) = (cx.weak_entity(), edit.content);
+            let said = said.action(move |_, _, cx| {
+                let shell = shell.clone();
+                Button::new("open-refused")
+                    .label("Open")
+                    .on_click(cx.listener(move |note, _, window, cx| {
+                        note.dismiss(window, cx);
+                        let open =
+                            move |shell: &mut Shell,
+                                  window: &mut Window,
+                                  cx: &mut Context<Shell>| {
+                                shell.open_content(id, None, How::Here, Where::Main, window, cx);
+                            };
+                        with_shell(&shell, open, window, cx);
+                    }))
+            });
+            self.notify(said, cx);
+        }
+    }
+
+    pub(super) fn say_not_changed(&self, why: &Refusal, cx: &mut Context<Self>) {
+        self.notify(
+            Notification::error(why.to_string()).title("Nothing changed"),
+            cx,
+        );
+    }
+
+    pub(super) fn say_changed(
+        &mut self,
+        id: u64,
+        said: String,
+        undo: Undo,
+        cx: &mut Context<Self>,
+    ) {
+        if undo.is_empty() {
+            // The copy didn't know how it was.
+            return self.say(said, cx);
+        }
+        let back = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+            let undo = undo.clone();
+            // Confluence is asked again about what the copy doesn't have.
+            shell.wiki.details.forget(id);
+            let act = move |store: &mut Store, now| plainly(store.undo(&undo, now));
+            shell.change_content(id, None, act, cx);
+        };
+        let time = std::time::Duration::from_secs(10);
+        self.say_with_undo_for((time, id), "undo-around", said, back, cx);
+    }
+
+    pub(super) fn press_content_star(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(target) = self.target(id) else {
+            return;
+        };
+        // A star shows itself.
+        let on = !target.is_starred();
+        self.change_content(
+            id,
+            None,
+            move |store, now| plainly(store.star(id, on, now)),
+            cx,
+        );
+    }
+}
+
+/// A question before something that can't simply be taken back.
+pub fn ask(
+    title: String,
+    description: &'static str,
+    yes: &'static str,
+    act: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (title, act) = (SharedString::from(title), std::rc::Rc::new(act));
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let act = act.clone();
+        let buttons = DialogButtonProps::default();
+        let buttons = buttons.ok_text(yes).cancel_text("Cancel");
+        dialog
+            .bg(cx.roles().menu)
+            .entrance(DialogEntrance::None)
+            .title(title.clone())
+            .description(description)
+            .button_props(buttons.ok_variant(ButtonVariant::Danger))
+            .show_cancel(true)
+            .on_ok(move |_, window, cx| {
+                // After the dialog gave the keyboard back.
+                let act = act.clone();
+                window.defer(cx, move |window, cx| act(window, cx));
+                true
+            })
+    });
+}
+
+// In the row above a page.
+
+/// Only when there is room. The menu has it too.
+pub fn star(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let target = &page.about.as_ref()?.target;
+    if page.is_narrow() || target.is_unpublished() || target.content.extras.is_none() {
+        return None;
+    }
+    let id = page.id;
+    let what = page.kind().to_lowercase();
+    let button = ui::star(
+        "star-page".into(),
+        &what,
+        &target.content.title,
+        target.is_starred(),
+        cx,
+    );
+    let button = button.on_click(cx.listener(move |page, _, window, cx| {
+        page.with_shell(
+            move |shell, _, cx| shell.press_content_star(id, cx),
+            window,
+            cx,
+        );
+    }));
+    Some(button.into_any_element())
+}
+
+/// Says whether everyone can see it, also when there is little room and it is limited.
+pub fn lock(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let target = &page.about.as_ref()?.target;
+    let (icon, text) = target.lock();
+    if page.is_narrow() && icon == IconName::LockOpen {
+        return None;
+    }
+    let button = Button::new("page-lock")
+        .ghost()
+        .small()
+        .icon(icon)
+        .accessibility_label(format!("Restrictions. {text}"))
+        .tooltip(text)
+        .disabled(target.content.kind == Kind::Link)
+        .on_click(run_on_page(restrict::open, cx));
+    Some(button.into_any_element())
+}
+
+type OnPage = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
+
+/// What a button on the page does with that page.
+pub fn run_on_page(
+    run: OnPage,
+    cx: &Context<PageView>,
+) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |page, _, window, cx| {
+        let id = page.id;
+        page.with_shell(
+            move |shell, window, cx| run(shell, id, window, cx),
+            window,
+            cx,
+        );
+    })
+}
+
+/// What has a button of its own where there is room.
+fn link_items(menu: PopupMenu, url: &Url, shell: &WeakEntity<Shell>) -> PopupMenu {
+    let (copied, opened, shell) = (url.to_string(), url.clone(), shell.clone());
+    let copy = PopupMenuItem::new("Copy link").icon(IconName::Link);
+    let copy = copy.on_click(move |_, window, cx| {
+        let url = copied.clone();
+        let copy = move |shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+            shell.copy_text(url, "Copied the link".into(), cx);
+        };
+        with_shell(&shell, copy, window, cx);
+    });
+    let open = PopupMenuItem::new("Open in browser").icon(IconName::ExternalLink);
+    let open = open.on_click(move |_, _, cx| cx.open_url(opened.as_str()));
+    menu.item(copy).item(open).separator()
+}
+
+/// "More actions", also while someone edits the page.
+pub fn more(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let target = page.about.as_ref()?.target.clone();
+    let shell = page.shell.clone();
+    let this = cx.weak_entity();
+    let url = page.url().filter(|_| page.is_tight());
+    let has_heading = page.heading.is_some() && page.editor.is_none();
+    let button = Button::new("page-actions")
+        .ghost()
+        .small()
+        // An editor has a menu with dots of its own.
+        .icon(match page.editor {
+            Some(_) => IconName::SlidersHorizontal,
+            None => IconName::Ellipsis,
+        })
+        .tooltip("More actions for this page")
+        .accessibility_label("More actions for this page")
+        .dropdown_menu(move |menu: PopupMenu, window, _| {
+            let room = window.viewport_size().height * 0.8;
+            let menu = menu.min_w(px(220.)).max_h(room).scrollable(true);
+            let menu = match &url {
+                Some(url) => link_items(menu, url, &shell),
+                None => menu,
+            };
+            let menu = items(menu, &target, &shell);
+            if !has_heading {
+                return menu;
+            }
+            let (this, shell) = (this.clone(), shell.clone());
+            let item = PopupMenuItem::new("Copy link to this heading").icon(IconName::Link);
+            menu.item(item.on_click(move |_, window, cx| {
+                let this = this.clone();
+                let copy = move |shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+                    if let Some(page) = this.upgrade() {
+                        share::copy_heading(shell, &page, cx);
+                    }
+                };
+                with_shell(&shell, copy, window, cx);
+            }))
+        });
+    Some(button.into_any_element())
+}
+
+// What Confluence refused.
+
+/// What a change is about, for those that this file and its neighbours make.
+fn what(edit: &WikiEdit) -> Option<String> {
+    let to = &edit.data["to"];
+    Some(match &*edit.step {
+        "label" if *to == true => format!("The label “{}”", edit.about),
+        "label" => format!("Removing the label “{}”", edit.about),
+        "star" => "Your star".into(),
+        "watch" => "Watching this".into(),
+        "watch space" => "Watching this space".into(),
+        "watcher" => "The change of who watches".into(),
+        "status" => "The new page status".into(),
+        "owner" => "The new owner".into(),
+        "emoji" => "The new emoji".into(),
+        "width" => "The new width".into(),
+        "cover" => "The new header picture".into(),
+        "file" if edit.data["cover"] == true => "The new header picture".into(),
+        "restrict" => "The change of who can see and edit this".into(),
+        "classification" => "The new classification".into(),
+        _ => return None,
+    })
+}
+
+/// Those of a page that wait for this person.
+pub fn refused(all: &[WikiEdit], content: u64, space: u64) -> Vec<WikiEdit> {
+    let is_here = |it: &&WikiEdit| {
+        it.content == content || it.content == space && SPACE_STEPS.contains(&&*it.step)
+    };
+    let all = all.iter().filter(is_here);
+    all.filter(|it| needs_someone(it)).cloned().collect()
+}
+
+/// Those that are about a space, and show on its pages.
+const SPACE_STEPS: [&str; 2] = ["watch space", "watcher"];
+
+fn needs_someone(it: &WikiEdit) -> bool {
+    matches!(it.state, WikiState::Refused(_) | WikiState::Unsure) && what(it).is_some()
+}
+
+fn words_of(edit: &WikiEdit) -> String {
+    let what = what(edit).unwrap_or_default();
+    match &edit.state {
+        WikiState::Refused(why) => format!("{what} didn't arrive: {why}"),
+        _ => format!("Confluence didn't say whether it got this: {what}"),
+    }
+}
+
+/// A line above the page for each, with what to do. It stays until someone did that.
+pub fn refusals(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    if page.refused.is_empty() {
+        return None;
+    }
+    let roles = cx.roles();
+    let lines = page.refused.iter().map(|edit| {
+        let id = edit.id;
+        let what = what(edit).unwrap_or_default();
+        let text = words_of(edit);
+        let again = match &edit.state {
+            WikiState::Refused(Why::LocksYouOut) => "Do it anyway",
+            WikiState::Refused(_) => "Try again",
+            _ => "Look again",
+        };
+        let is_lockout = edit.state == WikiState::Refused(Why::LocksYouOut);
+        let on = |act: fn(&mut Store, i64) -> Result<(), Refusal>| {
+            cx.listener(move |page: &mut PageView, _, window, cx| {
+                let content = page.id;
+                // The buttons go with the line.
+                page.focus(cx).focus(window, cx);
+                page.with_shell(
+                    move |shell, _, cx| {
+                        shell.wiki.details.forget(content);
+                        let done = shell.change_around(content, move |it, _| act(it, id), cx);
+                        cx.spawn(async move |shell, cx| {
+                            if let Err(why) = done.await {
+                                let _ = shell.update(cx, |it, cx| it.say_not_changed(&why, cx));
+                            }
+                        })
+                        .detach();
+                    },
+                    window,
+                    cx,
+                );
+            })
+        };
+        let again = Button::new(("change-again", id as u64))
+            .small()
+            .label(again)
+            .accessibility_label(format!("{again}: {what}"))
+            .on_click(on(match is_lockout {
+                true => |it, id| plainly(it.restrict_anyway(id).map(Ok)),
+                false => |it, id| plainly(it.retry(id).map(Ok)),
+            }));
+        let undo = Button::new(("change-back", id as u64))
+            .ghost()
+            .small()
+            .label("Undo")
+            .accessibility_label(format!("Undo: {what}"))
+            .on_click(on(|it, id| plainly(it.drop_edit(id))));
+        h_flex()
+            .id(("refused", id as u64))
+            .role(Role::Note)
+            .aria_label(text.clone())
+            .test_support()
+            .pl_3()
+            .pr_1p5()
+            .py_1p5()
+            .gap_2()
+            .flex_wrap()
+            .rounded(cx.theme().radius)
+            .bg(roles.warning_tint)
+            .text_sm()
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size_4()
+                    .flex_shrink_0()
+                    .text_color(roles.warning),
+            )
+            .child(div().flex_1().min_w(px(200.)).child(text))
+            .child(h_flex().gap_2().child(undo).child(again))
+    });
+    let lines: Vec<_> = lines.collect();
+    let all = v_flex().pt_4().gap_2().children(lines);
+    Some(all.into_any_element())
+}

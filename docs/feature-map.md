@@ -301,8 +301,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F250 | Links to pages and headings, and pages that do not exist yet | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/insert-and-manage-links-on-your-pages/) |
 | F251 | Insert and set up macros | 7 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/what-are-macros/) |
 | F252 | Find and replace | 7 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
-| F253 | Emoji, header image and width of a page | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/make-your-page-and-its-title-more-memorable/) |
-| F254 | Page status | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-a-status-to-your-page-or-blog/) |
+| F253 | Emoji, header image and width of a page | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/make-your-page-and-its-title-more-memorable/) |
+| F254 | Page status | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-a-status-to-your-page-or-blog/) |
 | F255 | Action items and your tasks | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-action-items-and-mentions/) |
 | F256 | Live docs | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-and-collaborate-in-real-time-with-live-docs/) |
 
@@ -313,12 +313,12 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F257 | Footer comments | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/comment-on-pages-and-blog-posts/) |
 | F258 | Inline comments | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/comment-on-pages-and-blog-posts/) |
 | F259 | Likes | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-a-reaction-to-any-content/) |
-| F260 | Watch and star | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/watch-pages-spaces-and-blogs/) |
-| F261 | Restrictions | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-or-remove-page-restrictions/) |
-| F262 | Owner and classification | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/transfer-ownership-of-your-content-item/) |
-| F263 | Copy a link, or share it by email | 7 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/share-confluence-content/) |
+| F260 | Watch and star | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/watch-pages-spaces-and-blogs/) |
+| F261 | Restrictions | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-or-remove-page-restrictions/) |
+| F262 | Owner and classification | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/transfer-ownership-of-your-content-item/) |
+| F263 | Copy a link, or share it by email | 7 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/share-confluence-content/) |
 | F264 | Files of a page, with their versions | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/manage-uploaded-files/) |
-| F265 | Labels | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/use-labels-to-organize-your-content/) |
+| F265 | Labels | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-labels-to-organize-your-content/) |
 
 ## Confluence: organising
 

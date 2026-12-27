@@ -205,7 +205,7 @@ impl Letters {
 pub struct EditPage {
     pub id: u64,
     pub page: WeakEntity<PageView>,
-    shell: WeakEntity<Shell>,
+    pub(super) shell: WeakEntity<Shell>,
     pub(super) copy: WikiCopy,
     /// Where it goes, for a page that is only here until it is published.
     pub first: Option<DraftPlace>,
@@ -248,6 +248,8 @@ pub struct EditPage {
     /// It isn't in Confluence any more, as far as this person can see.
     pub is_gone: bool,
     pub shows: Shows,
+    /// Of the lines of the page.
+    width: adf::Width,
     /// There is little room for the buttons.
     pub is_tight: bool,
     /// Something that this person published is on its way.
@@ -286,6 +288,7 @@ impl EditPage {
             no_files: true,
             item: Some(format!("page {}", page.id)),
             page: true,
+            width: page.text_width(),
             ..editor::About::default()
         };
         let text = cx.new(|cx| TextEditor::new(Some(&opened.text.doc), about, window, cx));
@@ -352,6 +355,7 @@ impl EditPage {
             problem: None,
             is_gone: false,
             shows: Shows::Editor,
+            width: page.text_width(),
             is_tight: false,
             is_going: false,
             worked: None,
@@ -707,6 +711,8 @@ impl EditPage {
     pub fn hear(&mut self, page: &PageView, cx: &mut Context<Self>) {
         self.is_gone &= page.about.is_none();
         self.knows(page);
+        self.width = page.text_width();
+        self.text.update(cx, |it, cx| it.set_width(self.width, cx));
         if let Some(about) = &page.about
             && let Some(version) = about.content.version
             && self.seen.is_none_or(|seen| seen < version.at)
@@ -1525,7 +1531,15 @@ impl PageView {
         let head = reader
             .bounds_for_item(1)
             .map(|it| it.top() - reader.viewport_bounds().top());
-        let has_note = self.draft.is_some() || !self.remarks.is_empty();
+        let content = self.about.as_ref().map(|it| &it.content);
+        let has_cover = content.is_some_and(|it| {
+            let extras = it.extras.as_ref();
+            extras.is_some_and(|it| it.cover.is_some())
+        });
+        let has_note = self.draft.is_some()
+            || !self.remarks.is_empty()
+            || !self.refused.is_empty()
+            || has_cover;
         let least = head.map_or(px(0.), |it| (it - TOOLS).max(px(0.)));
         let (text, title) = {
             let it = editor.read(cx);
@@ -1542,7 +1556,7 @@ impl PageView {
                 // Below the title of other pages is room already, where the page says who wrote it.
                 let is_new = editor.is_some_and(|it| it.first.is_some());
                 let head = v_flex().pt_3().pb_4().min_h(least);
-                // The room of a note stays above it.
+                // The room of a note or a header picture stays above it.
                 let head = head.when(has_note, |it| it.justify_end());
                 let problem = editor.and_then(|it| it.problem.clone());
                 let problem = problem.map(|it| edit_bar::title_problem(it, cx));
@@ -1950,7 +1964,7 @@ impl Render for EditPage {
                 let around = self.page.upgrade().map(|it| it.read(cx).around.clone());
                 let title = Some(self.title.read(cx).line().to_string());
                 let text = RichText::page("page-preview", reader, around.unwrap_or_default(), cx);
-                let text = text.above(edit_bar::above_preview(title));
+                let text = text.above(edit_bar::above_preview(title)).width(self.width);
                 text.into_any_element()
             }
         };

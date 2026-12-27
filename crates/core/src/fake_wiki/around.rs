@@ -654,6 +654,10 @@ impl State {
                 .ok()
                 .and_then(|it| self.contents.get(&it))
                 .map(|it| it.space),
+            "space" => {
+                let mut all = self.spaces.iter();
+                all.find(|(_, it)| it.key == target).map(|it| *it.0)
+            }
             _ => None,
         };
         // For someone else.

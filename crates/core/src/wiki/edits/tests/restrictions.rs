@@ -1,7 +1,10 @@
 use super::*;
 use crate::{
     fake_wiki::OTHER_ID,
-    wiki::{Access, Allowed, Kind, Lock, Principal, Restrictions, calls::restrictions::of},
+    wiki::{
+        Access, Allowed, Kind, Lock, Principal, Restrictions, calls::restrictions::of,
+        sync::WikiEvent,
+    },
 };
 
 fn person(id: &str, may_edit: bool) -> Allowed {
@@ -421,8 +424,13 @@ fn free_plan() {
     let mut p = page(&["a"]);
     p.it.only(Part::Extras);
     let _ = p.restrict(&only(Access::OnlySee, &[me(true)])).unwrap();
+    p.it.events();
     p.send();
     assert_eq!(p.states(), [WikiState::Refused(Why::CantRestrict)]);
+    let id = p.id;
+    let space = p.store().content(id).unwrap().unwrap().space;
+    let told = p.it.events().contains(&WikiEvent::Tree(space));
+    assert!(told, "the tree still shows the lock");
     assert!(Why::CantRestrict.to_string().contains("paid plan"));
     assert_eq!(p.lock(), Lock::Open, "nothing changed");
     // A page that is really gone says so.

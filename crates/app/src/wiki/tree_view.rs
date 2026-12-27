@@ -35,6 +35,7 @@ use jirst_core::{
 };
 
 use super::{
+    actions::{self, Target},
     copy::WikiCopy,
     create::{self, Below, What},
     drafts::untitled,
@@ -422,6 +423,11 @@ impl TreeView {
     /// Whether it is in the tree of this space.
     pub fn has_content(&self, id: u64) -> bool {
         self.tree.node(id).is_some()
+    }
+
+    #[cfg(test)]
+    pub fn emoji_of(&self, id: u64) -> Option<String> {
+        self.tree.node(id)?.emoji.clone()
     }
 
     pub fn order(&self) -> Order {
@@ -812,6 +818,15 @@ impl TreeView {
             _ => false,
         };
         if is_news {
+            // Its star can be another one.
+            if let Some(card) = &mut self.card {
+                let id = card.about.id();
+                let about = self.copy.read(|store| About::read(store, id));
+                if let Ok(Some(Some(about))) = about {
+                    card.about = about;
+                    cx.notify();
+                }
+            }
             self.read_again(cx);
         }
     }
@@ -1250,16 +1265,24 @@ impl TreeView {
         let label = format!("Actions for {}", self.name_of(key));
         let actions = ROW_ACTIONS.iter().filter(|it| (it.is_there)(self, node));
         let actions: Vec<&RowAction> = actions.collect();
-        let this = cx.weak_entity();
+        let (this, shell) = (cx.weak_entity(), self.shell.clone());
+        let target = self.copy.read(|store| Target::read(store, id));
+        let target = target.ok().flatten().flatten();
+        let room = window.viewport_size().height * 0.8;
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             let menu = menu.accessibility_label(label).min_w(px(180.));
-            actions.into_iter().fold(menu, |menu, action| {
+            let menu = menu.max_h(room).scrollable(true);
+            let menu = actions.into_iter().fold(menu, |menu, action| {
                 let this = this.clone();
                 let item = PopupMenuItem::new(action.name).icon(action.icon);
                 menu.item(item.on_click(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| (action.run)(this, id, window, cx));
                 }))
-            })
+            });
+            match &target {
+                Some(target) => actions::items(menu.separator(), target, &shell),
+                None => menu,
+            }
         });
         self.in_shell(window, cx, move |shell, window, cx| {
             shell.open_menu_at(at, menu, window, cx);
@@ -1836,6 +1859,24 @@ impl Render for TreeView {
                     .label("Edit")
                     .on_click(cx.listener(move |this, _, window, cx| this.edit(id, window, cx)))
             });
+            let star = card.about.is_starred().map(|is_starred| {
+                let kind = self.tree.node(id).map(|it| look_of(it.kind, it.live).1);
+                let kind = kind.unwrap_or("Page").to_lowercase();
+                let star = ui::star(
+                    "card-star".into(),
+                    &kind,
+                    card.about.title(),
+                    is_starred,
+                    cx,
+                );
+                star.xsmall()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.in_shell(window, cx, move |shell, _, cx| {
+                            shell.press_content_star(id, cx);
+                        });
+                    }))
+            });
+            let buttons = edit.into_iter().chain(star).collect();
             let place = anchored()
                 .position(card.at)
                 .snap_to_window_with_margin(px(8.))
@@ -1845,7 +1886,7 @@ impl Render for TreeView {
                         // Here and not on the card, or the card keeps the pointer from this.
                         .occlude()
                         .on_hover(over)
-                        .child(hover::card(&card.about, edit, cx)),
+                        .child(hover::card(&card.about, buttons, cx)),
                 );
             deferred(place).with_priority(POPUP_PRIORITY)
         });

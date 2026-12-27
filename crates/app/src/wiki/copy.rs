@@ -244,6 +244,9 @@ impl Shell {
         }
         self.tell_pages(&event, cx);
         self.tell_tree(&event, cx);
+        if event == WikiEvent::Edits {
+            self.tell_refused(cx);
+        }
         self.wiki
             .finder
             .update(cx, |finder, cx| finder.hear(&event, cx));

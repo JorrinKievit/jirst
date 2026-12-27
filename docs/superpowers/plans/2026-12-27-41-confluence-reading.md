@@ -29,7 +29,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - Right opens or goes in, Left closes or goes to the parent, letters jump to a title, Home and End.
 - The orders "My visits", "Last updated" and "Title, A to Z" are flat lists. Numbers and signs come first in the last one. The choice is remembered per space.
 - "Search by title" filters while you type, with the words joined by OR as in Confluence, and with the parents of each hit in grey. The syntax of the search box works here too (`words` of C08).
-- After half a second on a row: title, who changed it and when, owner, and "Edit". **With C34:** "Star". A setting turns it off.
+- After half a second on a row: title, who changed it and when, owner, "Edit" and "Star". A setting turns it off.
 - Archived content is behind "Archived" at the bottom. What is in the trash isn't in the tree: it has the screen `Trash`.
 - The menu of a row has what a later block adds through `row_actions`, a list with one line per feature. This block has "Open", "Open in side panel", "Open behind side panel", "Copy link" and "Open in browser". Alt and Ctrl with a click or Enter do the same as on a link.
 
@@ -51,9 +51,9 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | "Search by title", words joined by OR, and the syntax of the search | Built |
 | The views Tree, My visits, Last updated and Title, remembered | Built, per space |
 | The card with when it was updated and the owner, and turning it off | Built, with who updated it. "Share" and "watch" aren't on the card in Confluence either |
-| Edit and star from the card | "Edit" is built. The star comes with C34 |
+| Edit and star from the card | Built |
 | "More actions" on a row: copy link | Built, with "Open" and "Open in browser" |
-| Edit, rename, star, add to shortcuts, copy, move, archive and delete there | "Edit" is built. The others come with C35, C34 and C21 |
+| Edit, rename, star, add to shortcuts, copy, move, archive and delete there | Editing, starring and shortcuts are built. The others come with C35 |
 | Dragging, only in the order Tree | C35 |
 
 | Test | Asserts |
@@ -102,7 +102,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - Sync keeps one page fresh, the one at the side. A main page without anything to read goes first, and one that didn't come gets its turn when the other works again.
 - The menu of a breadcrumb or a row in a folder copies the address of its own kind. `viewpage.action` gives 403 for a folder and a smart link.
 - A link to Confluence in a work item, on a dashboard or pasted in the palette opens here too, when the site has Confluence. The web links in the list of a work item still open the browser.
-- The header picture comes with C34.
+- The header picture is above the title, as wide as the text (C34).
 
 **Help** (`view-a-page`, `get-to-know-the-new-and-simplified-content-layout`, `view-content-in-a-side-panel`, `insert-links-and-anchors`). Read as summaries on 2026-12-27.
 
@@ -116,7 +116,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Read time, views, classification | Built in task 10 |
 | Likes | Built in C31. Other reactions are for the browser (F290) |
 | History | Built with C33 |
-| Star, watch, copy, move, presenting | C34, C35 and C47 |
+| Star, watch, copy, move, presenting | Star and watch are built. The others: C35 and C47 |
 | Who else is reading, names at the pointer | Left out, no API |
 
 | Test | Asserts |
@@ -175,7 +175,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Filter on what a comment or file says | Built through Confluence |
 | An answer from Rovo, and results from other products | Left out: no API |
 | `confluence-search-syntax`: quotes, `AND`, `OR` and `NOT` in capitals, brackets, `?` and `*` inside or at the end of a word, signs that are ignored | Built, in the palette only quotes. For fuzzy, near and range searches the copy has only the words, and Confluence answers the rest below them |
-| `use-labels-to-organize-your-content`: a click on a label shows what has it, all labels of a space or the site, popular labels by size, several labels together | Built. Adding and removing labels is C34 |
+| `use-labels-to-organize-your-content`: a click on a label shows what has it, all labels of a space or the site, popular labels by size, several labels together | Built. Adding and removing them too (C34) |
 | `find-content-in-confluence-cloud`: recent, starred, the tree, search | Search is this block, the others are C21 and C16 |
 | `insert-the-labels-list-macro`, `insert-the-popular-labels-macro`, `insert-the-related-labels-macro` | The page has all three: by name, by size, and "Related labels". The macros themselves are C50 |
 | `insert-the-recently-used-labels-macro`: the labels that were added last, by whom and where | Left out here: the copy doesn't know when a label was added. The macro is C50 |
@@ -403,14 +403,14 @@ Left out, because the text of the page has another way to show it: first line an
 | "+" next to "Blog" for a new post | Built with C29, under the pointer |
 | Your personal space, from the menu of your profile | In the palette and under "Personal spaces". Making one is for C44 |
 | Description, categories, home page, name, archiving and deleting, in the space settings | C44, with the edits of C52 |
-| Header picture of the overview | C34 |
+| Header picture of the overview | Built, as on every page (C34) |
 | What shows in the sidebar of a space, for everyone | Left out: no API |
 | Shortcuts of a space | C21, your own |
 | Reordering what is below the overview | C35 |
 | Macros on an overview, and the list of spaces as a macro | C19, C20, C24 and C50 |
-| Watching a space, and who watches it | C34 |
+| Watching a space, and who watches it | Built, in "Watch settings" of anything in the space (C34) |
 | Templates and blueprints | C43 |
-| Permissions and restrictions | C34 and C44 |
+| Permissions and restrictions | Restrictions are built (C34). Permissions: C44 |
 | Export of a page or a space | C46 |
 | The picture that someone chose for a space | Left out for now: a team space has its first letter. The address of the picture is in `GET /spaces?include-icon=true`, and it is a file of a page that has no other use, so it needs the downloads of C23 |
 
@@ -555,7 +555,7 @@ Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in
 - Views, versions and classification are asked when the panel opens and kept for an hour, or until the page has a new version. That is asked for a minute after the last question at the earliest, because a live doc has one with every save. When a part of an answer has trouble, the rest shows, that part stays as it was, the panel says why, and it asks again after one minute, then two, up to an hour. A refusal hides that part, except that the views say so. Without a connection the panel says so in the place of the views, with "Try again", and asks by itself when the connection is back.
 - Links to this page are found in the texts of the copy, also those by include and excerpt. The table `link` gets its rows when a text is stored. A copy from before that asks for all texts again, once. Until every text is read the list says that there can be more.
 - **Related pages** below the text: up to five, by shared labels, links between them, the same parent and rare words that both have, with the reason. A setting turns it off. Nothing for a page without words of its own.
-- **With C34:** the sections can be changed.
+- Owner, status, labels and classification have a button to change them (C34).
 - Views over the last eight weeks as a small chart, asked with a start date per week, only when someone opens it.
 
 **Decided**
@@ -570,13 +570,13 @@ Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in
 
 | In Confluence | Here |
 |---|---|
-| `get-to-know-the-new-and-simplified-content-layout`: Details with owner, views, length and read time, contributors, who made it and when, status, classification, labels, files and links | Built. Changing them comes with C34 |
+| `get-to-know-the-new-and-simplified-content-layout`: Details with owner, views, length and read time, contributors, who made it and when, status, classification, labels, files and links | Built, with changing owner, status, labels and classification |
 | Read time and views in the byline, the year in a date of an earlier year | Built. Every date of more than a week ago has its year |
 | Who changed it last, at the date | In the byline itself |
 | The bar at the bottom right with comments, details and reactions | "Details" is in the row above the page. So are comments (C31). Other reactions are for the browser (F290) |
 | Breadcrumbs that hide while you type | Left out: they have a row of their own here |
 | Loom, Atlassian Intelligence, buttons of apps | Left out, no API |
-| Fixed or inline toolbar, selecting blocks, "More actions" | C49, C34 and C35 |
+| Fixed or inline toolbar, selecting blocks, "More actions" | "More actions" is built (C34), with more to come in C35. The rest: C49 |
 | `view-insights-on-pages`: total views and different viewers, of people and agents together, and a chart | Built: totals, and views per week. Different viewers per week would need Confluence to give periods, and it only counts up to now |
 | Only people or only agents, who looked, engagement, mentions, clicks on links | Left out: paid, and the API has none of it |
 | `discover-relevant-content-with-related-pages`: at the end of the page and before the comments, with the reason, not on a page with only macros, only pages that you may see | Built, from what is in the pages instead of who reads what, because the API doesn't tell that. So it also works before several people read a page |

@@ -41,6 +41,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::{
+    actions::{self, Target},
     comments::{self, Talks},
     copy::WikiCopy,
     details::{self, Details},
@@ -55,7 +56,7 @@ use super::{
     page_files::{DROP, NOT_ALLOWED, may_add},
     related,
     screens::WikiScreen,
-    side_panel,
+    side_panel, title_look,
     versions::{self, Asks, History},
 };
 use crate::{
@@ -63,7 +64,7 @@ use crate::{
     new_files,
     palette::Command,
     panel::{
-        rich_text::{Around, Open, Reader, RichText, Title},
+        rich_text::{Around, Open, Picture, Reader, RichText, Title},
         title_of_item,
     },
     screens::Screen,
@@ -76,6 +77,8 @@ pub type Slot = fn(&PageView, &mut Window, &mut Context<PageView>) -> Option<Any
 
 /// Above the text, and scrolls with it.
 const HEADER: &[Slot] = &[
+    title_look::cover,
+    actions::refusals,
     header::life,
     edit_bar::draft,
     edit_bar::remarks,
@@ -92,9 +95,12 @@ const ACTIONS: &[Slot] = &[
     inline::button,
     details::button,
     versions::button,
+    actions::lock,
+    actions::star,
     header::copy_link,
     header::in_browser,
     edit_bar::edit,
+    actions::more,
     side_panel::buttons,
 ];
 /// Below the text.
@@ -155,6 +161,8 @@ pub struct About {
     pub content: Content,
     /// For a draft that is only here.
     first: Option<DraftPlace>,
+    /// What the actions of a page look at.
+    pub target: Target,
     pub space: Option<Space>,
     /// The parents, the highest first, without the overview of the space.
     pub above: Vec<(u64, SharedString)>,
@@ -169,6 +177,8 @@ pub struct About {
     pub changed_by: Option<SharedString>,
     pub owner: Option<SharedString>,
     pub made_by: Option<SharedString>,
+    /// The classification that waits to go: the id of a level, or `None` for that of the space.
+    pub new_level: Option<Option<String>>,
     /// The names of the files, by what the text calls them.
     files: HashMap<String, SharedString>,
 }
@@ -231,8 +241,13 @@ impl About {
         };
         let files = store.files(id)?.into_iter();
         let files = files.map(|it| (it.media, it.name.into()));
+        let Some(target) = Target::read(store, id)? else {
+            return Ok(None);
+        };
         Ok(Some(About {
             first,
+            new_level: store.classification(id)?,
+            target,
             space,
             above,
             has_hidden_parent,
@@ -312,6 +327,10 @@ pub struct PageView {
     /// What isn't in Confluence yet of what they published.
     pub publish: Option<WikiEdit>,
     pub remarks: Vec<Remark>,
+    /// What Confluence didn't take of what is around it, such as a label.
+    pub refused: Vec<WikiEdit>,
+    /// A header picture that isn't in Confluence yet, by its temporary id.
+    pub new_cover: Option<(String, Picture)>,
     /// Someone changed it while this person was reading.
     newer: Option<Text>,
     pub reader: Entity<Reader>,
@@ -470,6 +489,8 @@ impl PageView {
                 draft: None,
                 publish: None,
                 remarks: Vec::new(),
+                refused: Vec::new(),
+                new_cover: None,
                 newer: None,
                 reader,
                 around: Rc::new(around),
@@ -635,6 +656,20 @@ impl PageView {
         link_to(&self.site, &space.key, &about.content, anchor, None)
     }
 
+    pub fn text_width(&self) -> adf::Width {
+        let content = self.about.as_ref().map(|it| &it.content);
+        match content.is_some_and(title_look::is_wide) {
+            true => adf::Width::Full,
+            false => adf::Width::Text,
+        }
+    }
+
+    /// To the heading that someone is at.
+    pub fn link_to_heading(&self, cx: &App) -> Option<Url> {
+        let headings = self.reader.read(cx).headings();
+        self.link(Some(&headings.get(self.heading?)?.name))
+    }
+
     pub fn is_wide(&self) -> bool {
         self.place == Where::Main && self.width.get() >= ROOM_FOR_SIDE
     }
@@ -691,7 +726,10 @@ impl PageView {
                 },
                 _ => None,
             };
-            let edits = store.edits()?.into_iter().filter(|it| it.content == id);
+            let edits = store.edits()?;
+            let space = about.as_ref().map_or(0, |it| it.content.space);
+            let refused = actions::refused(&edits, id, space);
+            let edits = edits.into_iter().filter(|it| it.content == id);
             let steps = [RESTORE_VERSION, DELETE_VERSION];
             let (versions, edits): (Vec<_>, Vec<_>) =
                 edits.partition(|it| steps.contains(&&*it.step));
@@ -705,7 +743,8 @@ impl PageView {
                 Some(at) => Some(edits.swap_remove(at)),
                 None => edits.pop(),
             };
-            let own = (store.draft_of(id)?, publish, store.remarks(id)?, versions);
+            let remarks = store.remarks(id)?;
+            let own = (store.draft_of(id)?, publish, remarks, versions, refused);
             let talks = match &about {
                 Some(it) if has_text(it.content.kind) => {
                     Some(comments::Known::read(store, id, &asks)?)
@@ -721,13 +760,20 @@ impl PageView {
             return;
         };
         self.titles.borrow_mut().clear();
+        let mut level_went = false;
         match read {
             // It waits for someone to agree with a new copy.
             None if self.copy.is_shut() => self.trouble = Some(Trouble::Unread),
             None => {}
             Some((about, text, own, talks)) => {
                 let was_restoring = self.is_restoring();
-                (self.draft, self.publish, self.remarks, self.version_edits) = own;
+                (
+                    self.draft,
+                    self.publish,
+                    self.remarks,
+                    self.version_edits,
+                    self.refused,
+                ) = own;
                 // What was restored can come together with the news that it is done.
                 let mut left = self.version_edits.iter();
                 let is_restored = was_restoring && left.all(|it| it.step != RESTORE_VERSION);
@@ -739,6 +785,8 @@ impl PageView {
                     Some(about) => {
                         self.is_gone = false;
                         self.first = about.first;
+                        let had = self.about.as_ref().is_some_and(|it| it.new_level.is_some());
+                        level_went = had && about.new_level.is_none();
                         *self.files.borrow_mut() = about.files.clone();
                         self.media.update(cx, |media, cx| media.refresh(cx));
                         self.take_rows(&about.below, cx);
@@ -753,6 +801,11 @@ impl PageView {
                 }
             }
         }
+        if level_went {
+            // It arrived, was refused or was taken back.
+            self.ask_details_now(cx);
+        }
+        self.load_new_cover(cx);
         self.ask_address(cx);
         self.go_to_goal(cx);
     }
@@ -800,6 +853,12 @@ impl PageView {
             return self.show_text(text, cx);
         };
         if old.version == text.version && old.doc == text.doc && old.title == text.title {
+            self.newer = None;
+            return;
+        }
+        if old.doc == text.doc && old.title == text.title {
+            // Such as another status or owner, which makes a version too.
+            self.text = Some(text);
             self.newer = None;
             return;
         }
@@ -1429,6 +1488,7 @@ impl Render for PageView {
                     let drawn = edit::BAR.iter().filter_map(|slot| slot(editor, window, cx));
                     drawn.collect::<Vec<_>>()
                 });
+                bar.extend(actions::more(self, window, cx));
                 bar.extend(side_panel::buttons(self, window, cx));
                 bar
             }
@@ -1480,6 +1540,7 @@ impl Render for PageView {
         let id = SharedString::from(format!("content-{}", self.id));
         let text = RichText::page(id, &self.reader, self.around.clone(), cx);
         let text = text.above(part(HEADER)).below(part(BELOW));
+        let text = text.width(self.text_width());
         let named = self.shown_title();
         let text = text.label(named.unwrap_or_else(|| self.kind().into()));
         let text = match (&self.editor, &self.history) {
@@ -1495,6 +1556,11 @@ impl Render for PageView {
             };
             new_files::drop_hint("drop-on-page", text, cx)
         });
+        // An editor has no header, and someone has to see this.
+        let refused = self
+            .editor
+            .as_ref()
+            .and_then(|_| actions::refusals(self, window, cx));
         let (width, this) = (self.width.clone(), cx.weak_entity());
         let title = self.shown_title();
         let label = match (self.place, title) {
@@ -1552,6 +1618,7 @@ impl Render for PageView {
                     .overflow_hidden(),
             )
             .child(top)
+            .children(refused.map(|it| div().px_3().pb_2().child(it)))
             .child(
                 h_flex()
                     .relative()

@@ -25,6 +25,7 @@ use jirst_core::{
 };
 
 use super::{
+    actions::run_on_page,
     links::{How, Link, LinkMenu, OpenAtSide, OpenBehind, look_of},
     page::{PageView, Trouble, Where, has_text},
     rows::{EDGE, row},
@@ -362,7 +363,7 @@ pub fn byline(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Op
         .gap_y_1()
         .text_sm()
         .text_color(roles.text_muted)
-        .children(status.map(|it| status_mark(it, cx)))
+        .children(status.map(|it| status_button(page, it, cx)))
         .children(first.map(|text| {
             let picture = person(who.clone(), cx).tiny().of(account.clone());
             h_flex()
@@ -387,6 +388,28 @@ pub fn byline(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Op
             row.child(h_flex().gap_1().child(icon).child("Live doc"))
         });
     Some(row.into_any_element())
+}
+
+/// The same, to press.
+pub(super) fn status_button(
+    page: &PageView,
+    status: &PageStatus,
+    cx: &Context<PageView>,
+) -> AnyElement {
+    let mark = status_mark(status, cx);
+    let target = page.about.as_ref().map(|it| &it.target);
+    if target.is_none_or(|it| it.no_change().is_some()) {
+        return mark;
+    }
+    Button::new("change-status")
+        .ghost()
+        .xsmall()
+        .px_0()
+        .tooltip("Change page status")
+        .accessibility_label(format!("Change page status, now {}", status.name))
+        .on_click(run_on_page(super::status::open, cx))
+        .child(mark)
+        .into_any_element()
 }
 
 /// Its colour is one that people chose, so it is a square beside the name.
@@ -631,11 +654,8 @@ pub fn copy_link(
     _: &mut Window,
     cx: &mut Context<PageView>,
 ) -> Option<AnyElement> {
-    // The palette has it too.
-    if page.is_tight() {
-        return None;
-    }
-    let url = page.url()?;
+    // Then it is in "More actions".
+    let url = page.url().filter(|_| !page.is_tight())?;
     let button = Button::new("copy-page-link")
         .ghost()
         .small()
@@ -658,7 +678,7 @@ pub fn in_browser(
     _: &mut Window,
     _: &mut Context<PageView>,
 ) -> Option<AnyElement> {
-    let url = page.url()?;
+    let url = page.url().filter(|_| !page.is_tight())?;
     let button = Button::new("page-in-browser")
         .ghost()
         .small()

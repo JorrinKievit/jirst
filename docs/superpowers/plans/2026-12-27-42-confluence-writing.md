@@ -208,7 +208,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - "Create" on the Confluence side: page, live doc, blog post, folder, smart link, **with C44** a space, and in the browser database, whiteboard and slides. `C`, the `+` in the tree, the menu of a row, the palette and a link to a page that doesn't exist.
 - A page starts at once as a draft below the open page or in the open space, "Untitled", with the cursor in the title. An empty draft that you leave goes away by itself.
 - A new page can still become a live doc or blog post until it is published for the first time, because until then it is only here ("Publish as").
-- First publishing asks where, who may see it, and for a comment. The place is filled in. **With C34:** restrictions.
+- First publishing asks where, who may see it, and for a comment. The place is filled in.
 - A blog post has no place in the tree. A live doc is made in Confluence when it has a title. Without one it stays a draft here, and says so.
 - **Drafts:** a list with title, place, changed and how many words, for new pages and unpublished changes. Open, publish, delete with undo.
 - Without a title, or with one that exists: the field says so before you publish, from the copy.
@@ -226,7 +226,8 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The API has no word for who may make a folder or a smart link in a space, so those are there when someone may make pages.
 - Whiteboards, databases and slides open the space in the browser. Atlassian documents no address that opens their "Create".
 - A link to a page that doesn't exist only offers to make it when the whole space is copied, or the page can still come.
-- `restrictions` before the first publish come with C34. The queue sends them before the text (C15), and `bring_back` keeps them.
+- "Who can see it" in that dialog says who can see it in the place that is chosen, and "Change" opens the restrictions of C34. "Save" there puts them on the draft at once, so they stay after "Cancel". The queue sends them before the text (C15), and `bring_back` keeps them. When Confluence refuses them, the text stays here.
+- A live doc is there for a moment with only its title before its restrictions arrive, because it can't be a draft in Confluence. It goes without the dialog, so its restrictions are in "More actions" of the editor.
 
 **Help** (`create-and-edit-content`, `create-edit-and-publish-a-page`), read on 2026-12-27.
 
@@ -241,14 +242,14 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Only you see a draft | Built. It is on this computer until you publish |
 | "Delete unpublished page", in the menu of the editor and of the tree | Built as "Delete draft", with an undo |
 | A page without a title is "Untitled" | Built. Publishing asks for a title |
-| "Publish…" asks for the location, the access and a comment | Built. Restrictions are for C34 |
+| "Publish…" asks for the location, the access and a comment | Built |
 | Publish as a page or a blog post, and live docs | Built |
 | Every space has a blog, also a personal one | Built |
 | Live docs have no drafts, and everyone sees each change | Said in the dialog. Editing one is for C39 |
 | Whiteboards, databases and slides | In the browser |
 | Smart links and folders | Built |
 | Templates while you create | C43 |
-| An emoji and a picture above the title | C34 |
+| An emoji and a picture above the title | Built in C34, in "More actions" of the editor |
 | Drag a page to its place | C35 |
 | Typing together, avatars and inviting | Left out, no API |
 | Scheduling a publish | Left out, no API |
@@ -465,20 +466,52 @@ Tests: `restore_while_someone_publishes`, `restore_lost_answer`, `delete_renumbe
 
 ### Task 9: Actions of a page (C34)
 
-**Files:** Create `crates/app/src/wiki/{actions,status,restrictions,share,title_look}.rs`.
+**Files:** Create `crates/app/src/wiki/{actions,status,page_labels,owner,watching,restrict,share,title_look,pick}.rs`. Modify `crates/core/src/wiki/edits/{files,around,watch}.rs`.
+
+**Public:** `actions::ACTIONS` is the one list for the menu of a page, the menu of a row in the tree and the palette. `Shell::change_content` changes something around content, says it with "Undo" and sends it. `pick::open` is a dialog with a list to search and choose from. `Store::set_new_cover` puts a file on a page and makes it the header picture.
 
 **Behaviour**
-- In the header, the menu and, **with C25**, the details: page status with the suggested ones and your own (20 letters, five colours), labels with suggestions, star, watch (this page, the space), owner, classification.
-- **Restrictions:** the lock shows open, limited here, or limited by a parent, and which one. Everyone may edit, may only look, or only these people, with people and groups. It warns that someone on the list can't see a parent.
-- **Share:** "Copy link", "Copy link to this heading", and "Send by email", which opens your own mail program with title and link. No text of the page goes along.
+- In the header, the menu "More actions" and the details: page status with the suggested ones and your own (20 letters, five colours), labels with suggestions, star, watch (this page, the space), owner, classification.
+- **Restrictions:** the lock shows open, limited here, or limited by a parent, and which one. Everyone may edit, may only look, or only these people, with people and groups. It warns that someone on the list can't see a parent, and has a way to the list of that parent.
+- **Share:** "Copy link", "Copy link to this heading", and "Share by email", which opens your own mail program with title and link. No text of the page goes along.
 - **Title:** emoji, header picture (from this computer, moved up and down) and width.
-- **With C16:** `row_actions` of the tree get the same actions from here, through one list.
 - **Watchers:** the list with who watches, and for administrators of the space adding and removing people.
 - Everything that isn't allowed is grey with the reason.
+- The card of a row in the tree has the star.
+- What Confluence refuses, or doesn't answer about, is a line above the page with the reason, "Try again" and "Undo", also above the editor. A message says it once, with "Open" when that page isn't on the screen. After a restart it says once more what still waits for an answer.
 
-**Help** (`add-a-status-to-your-page-or-blog`, `use-labels-to-organize-your-content`, `watch-pages-spaces-and-blogs`, `manage-watchers`, `add-or-remove-page-restrictions`, `transfer-ownership-of-your-content-item`, `classify-a-page-or-blogpost`, `share-confluence-content`, `make-your-page-and-its-title-more-memorable`). Left out: Unsplash, watching the pages below or only new blog posts (no API), sharing with a message and notifying people (no API), access links.
+**Decided**
+- The palette leaves out what isn't allowed, because it has no grey rows. The menu has the reason. With a page at the side, it is about the one that had the keyboard.
+- The lock is never grey, except for a smart link: who can only look at a page can see its list, without the controls.
+- A header picture always goes behind its file, also after "Undo". Its file stays here for a while when nobody wants it any more, so "Undo" can bring it back.
+- The details lay the classification that waits over what Confluence said, and ask again once it is gone from the queue.
+- The preview of a header picture has one shape. A page at full width or in a narrow window can show a little more or less of it.
+- While the restrictions are being stored, nothing in that dialog changes and it can't be closed. So the answer, such as that you lock yourself out, is always seen.
+- An editor shows no emoji, status or header picture. The menu there does change them, and the message says so.
+- `W` opens the dialog of watching, as in Confluence. The other shortcuts are for C59.
+- A header picture shows before Confluence has it. Its file goes first, and the picture gets its real id when that arrived. Taking either back takes both.
+- An address of another site as header picture isn't fetched: that would tell that site who reads the page. A line says so.
+- Changing the owner asks first, because Confluence doesn't let you take it back. So it has no "Undo".
+- Who closes a page is put on its list. Taking your own right to edit away asks first.
+- Whether someone is in a group isn't known, so the warning about a parent says "Unless they are in one of the groups there."
+- Another status or owner makes a version in Confluence. When title and text are the same, nobody is told that the page changed.
+- Tried with the fake only: restrictions, classification and watchers of others. The test site has a free plan and one person.
 
-Tests: `status_in_another_language`, `restricted_parent`, `mail_program_gets_no_text`, `watch_and_below`, `cover_upload_fails`, `emoji_in_the_tree`, `not_allowed`, `keyboard`.
+**Help** (read sentence by sentence on 2026-12-27)
+
+| Page | Built | Left out, and why |
+|---|---|---|
+| `add-a-status-to-your-page-or-blog` | Suggested, own and new ones in five colours, at most 20 letters, also on a draft, changing and removing | Turning statuses off and choosing what a space suggests: C44. The status of a version in its history: C33 |
+| `use-labels-to-organize-your-content` | Adding and removing while reading and editing, suggestions of the space and the site, hyphens and small letters, several after each other | Labels of files: C32. Labels of templates: C43. Browsing labels is built in C17, the macros in C19 and C20 |
+| `watch-pages-spaces-and-blogs` | Watching a page, blog post, whiteboard, slides or a whole space, and stopping | Only new blog posts, the pages below, the whole site, following people, autowatch, the daily email and the list of all that you watch: no API |
+| `manage-watchers` | Both lists, adding by name, removing, only for administrators | Nothing |
+| `add-or-remove-page-restrictions`, `troubleshoot-access-problems-to-content`, `manage-permissions-on-the-page-level` | The three states, people and groups who may see or edit, what a parent limits and the way there, the warning about a parent | Requests for access, the admin key and "inspect permissions": no API. Warning about rights of the space: who is in a group isn't known. Teams: Confluence can't either. Rights of the space: C44 |
+| `transfer-ownership-of-your-content-item`, `transfer-content-item-ownership-from-one-user-to-another` | Finding someone by name or email, the question, no change for an overview or blog post, from the menu and the details | Pressing the owner below the title: it is in the details and the menu. Whiteboards, databases and smart links: no API |
+| `classify-a-page-or-blogpost` | Choosing a level with its description, changing it, the level of the space | A badge below the title: the level is only asked when the details open |
+| `share-confluence-content` | Copying the link, the mail program with the link | Sharing with a message, notifying people, Slack, inviting people, access links and public links: no API |
+| `make-your-page-and-its-title-more-memorable` | Adding, changing and removing an emoji and a header picture, moving it, "Apply" and "Cancel", the advice of 1,100 pixels, also while reading | Unsplash and emoji of the site itself: no API |
+
+Tests: `status_in_another_language`, `labels`, `restricted_parent`, `locks_you_out`, `mail_program_gets_no_text`, `link_to_this_heading`, `watch_and_below`, `cover_upload_fails`, `emoji_in_the_tree`, `wide`, `owner`, `classification`, `not_allowed`, `keyboard`, `from_the_tree`, `version_without_new_words`, `classification_in_the_details`, `refused_behind_your_back`, `labels_keep_their_place`, `palette_of_the_page_at_the_side`, `restricting_slowly`, all in `crates/app/src/wiki/action_tests.rs`. For the first publish: `restricted_from_the_start` and `limited_by_its_new_place` in `create_tests.rs`. In the core: `watcher_of_a_space`, `new_header_picture`, `header_picture_and_undo`, `header_picture_after_a_refused_one`, `header_picture_that_is_gone`, `header_picture_taken_back`, `chosen_people_before_its_text`.
 
 ### Task 10: Order in the tree (C35)
 

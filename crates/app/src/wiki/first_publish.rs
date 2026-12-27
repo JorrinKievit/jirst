@@ -1,5 +1,5 @@
-//! The questions before a page is published for the first time: as what, where it goes and a comment
-//! for the version. Everything is filled in, so Enter is enough.
+//! The questions before a page is published for the first time: as what, where it goes, who can
+//! see it and a comment for the version. Everything is filled in, so Enter is enough.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, IndexPath, Sizable, WindowExt,
+        ActiveTheme, Disableable, Icon, IndexPath, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         dialog::DialogEntrance,
         h_flex,
@@ -31,12 +31,14 @@ use jirst_core::{
 };
 
 use super::{
+    actions::Target,
     copy::WikiCopy,
     drafts::{LOST, untitled},
     edit::{EditPage, How},
     edit_bar::MAKES,
     finder::Finder,
     links::look_of,
+    restrict,
 };
 use crate::{
     theme::ActiveRoles,
@@ -256,8 +258,11 @@ pub struct FirstPublish {
     change: FocusHandle,
     comment: Entity<InputState>,
     problem: Option<SharedString>,
+    /// With who can see it where it goes. `None` when the copy can't be read.
+    target: Option<Target>,
+    me: String,
     stays: bool,
-    _hears: [Subscription; 2],
+    _hears: [Subscription; 3],
 }
 
 /// Opens it for the draft in this editor, which has a title.
@@ -319,10 +324,17 @@ pub fn open(
                 }
             },
         );
-        let (id, copy) = {
+        let (id, copy, page, shell) = {
             let editor = editor.read(cx);
-            (editor.id, editor.copy.clone())
+            let (page, shell) = (editor.page.clone(), editor.shell.clone());
+            (editor.id, editor.copy.clone(), page, shell)
         };
+        // It reads again after each change, also of what is above it.
+        let changed = match page.upgrade() {
+            Some(page) => cx.observe(&page, |this: &mut FirstPublish, _, cx| this.look_who(cx)),
+            None => Subscription::new(|| {}),
+        };
+        let me = shell.read_with(cx, |it, _| it.session().account.account_id.clone());
         let mut form = FirstPublish {
             editor,
             copy,
@@ -337,8 +349,10 @@ pub fn open(
             change: cx.focus_handle(),
             comment,
             problem: None,
+            target: None,
+            me: me.unwrap_or_default(),
             stays,
-            _hears: [typing, news],
+            _hears: [typing, news, changed],
         };
         form.look(cx);
         form
@@ -385,7 +399,33 @@ impl FirstPublish {
                 }
             }
         };
+        self.look_who(cx);
+    }
+
+    /// Who can see it there.
+    fn look_who(&mut self, cx: &mut Context<Self>) {
+        let (id, parent) = (self.id, self.spot().and_then(|it| it.parent));
+        let read = self
+            .copy
+            .read(|store| Target::read_below(store, id, parent));
+        self.target = read.ok().flatten().flatten();
+        if let Some(target) = &mut self.target {
+            // The copy can be some letters behind.
+            target.content.title = self.title.clone();
+        }
         cx.notify();
+    }
+
+    fn restrict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        let shell = self.editor.read(cx).shell.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                restrict::open_for(shell, target, window, cx)
+            });
+        });
     }
 
     fn choose_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,16 +498,43 @@ impl FirstPublish {
         });
     }
 
-    /// Who sees it there. What something above it restricts counts too.
-    fn audience(&self) -> SharedString {
+    /// Who sees it there, and whether only some people do. What something above it restricts counts
+    /// too.
+    fn audience(&self) -> (SharedString, bool) {
+        let Some(target) = &self.target else {
+            return ("Jirst can't read who can see it".into(), false);
+        };
+        let own = target.limits.first().and_then(|it| it.2.as_ref());
+        let above = target.limited_by();
+        if let Some(view) = own.map(|it| &it.view).filter(|it| !it.is_everyone()) {
+            let is_on = view.people.contains(&self.me);
+            let others = view.people.len() + view.groups.len() - usize::from(is_on);
+            let who = match (is_on, others) {
+                (true, 0) => "Only you can see it".into(),
+                (true, 1) => "Only you and one other on its list can see it".into(),
+                (true, _) => format!("Only you and {others} others on its list can see it"),
+                (false, _) => "Only the people on its list can see it".to_string(),
+            };
+            let also = above.filter(|_| others > 0);
+            let also = also.map(|(_, title, _)| format!(", if they can see “{title}”"));
+            return (format!("{who}{}", also.unwrap_or_default()).into(), true);
+        }
         let space = self.space.as_ref().map_or("this space", |it| &it.name);
-        match (&self.parent, self.make) {
+        let who = match (above, &self.parent, self.make) {
+            (Some((_, title, _)), ..) => format!("Only people who can see “{title}” can see it"),
             // Its name is right above this, and can be long.
-            (Some(_), MakeAs::Page | MakeAs::LiveDoc) => {
+            (_, Some(_), MakeAs::Page | MakeAs::LiveDoc) => {
                 "Everyone who can see the page above it can see it".into()
             }
-            _ => format!("Everyone who can see the space {space} can see it").into(),
-        }
+            _ => format!("Everyone who can see the space {space} can see it"),
+        };
+        let is_open = own.is_none_or(|it| it.edit.is_everyone());
+        let edit = if is_open {
+            ""
+        } else {
+            ", and only some people can edit it"
+        };
+        (format!("{who}{edit}").into(), above.is_some() || !is_open)
     }
 }
 
@@ -567,6 +634,35 @@ impl Render for FirstPublish {
                         .p_1(),
                 )
         });
+        let (audience, is_limited) = self.audience();
+        let audience = format!("{audience}.");
+        let icon = match is_limited {
+            true => IconName::Lock,
+            false => IconName::LockOpen,
+        };
+        let who = h_flex()
+            .id("seen-by")
+            // The dialog keeps its height with a short sentence.
+            .min_h(px(60.))
+            .role(Role::Label)
+            .aria_label(audience.clone())
+            .test_support()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .bg(sunken)
+            .text_sm()
+            .child(Icon::new(icon).small().flex_shrink_0().text_color(muted))
+            .child(div().flex_1().min_w_0().child(audience))
+            .child(
+                Button::new("change-seen-by")
+                    .small()
+                    .label("Change")
+                    .accessibility_label("Change who can see it")
+                    .disabled(self.target.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.restrict(window, cx))),
+            );
         let is_lost = self.is_lost && self.make != MakeAs::BlogPost;
         let lost = is_lost.then(|| {
             let line = div().id("lost-place").test_support();
@@ -600,9 +696,9 @@ impl Render for FirstPublish {
                     .child(label("Where"))
                     .child(place)
                     .children(places)
-                    .children(lost)
-                    .child(small(format!("{}.", self.audience()).into())),
+                    .children(lost),
             )
+            .child(v_flex().gap_1().child(label("Who can see it")).child(who))
             .child(
                 v_flex()
                     .gap_1()

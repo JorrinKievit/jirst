@@ -7,8 +7,9 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use ureq::http::Method;
 
-use super::{COVER, EMOJI, Next, NotNow, Step, Undo, WIDTH, WikiEdit, around::Set, refuse};
+use super::{COVER, EMOJI, Next, NotNow, Step, Undo, WIDTH, Why, WikiEdit, around::Set, refuse};
 use crate::{
+    edits::mark_in,
     store::StoreError,
     wiki::{
         Asked, Content, Cover, Extras, Life, Store,
@@ -41,7 +42,8 @@ impl Store {
         self.set_extra(content, (WIDTH, wide.into()), |it| json!(it.wide), now)
     }
 
-    /// The header picture. Its file has to be on the page already.
+    /// The header picture. Its file is on the page already, or it is a new one that is
+    /// still here.
     pub fn set_cover(
         &mut self,
         content: u64,
@@ -88,11 +90,15 @@ pub(super) struct TitleExtra(pub &'static str);
 
 impl Step for TitleExtra {
     fn send(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
+        // Its file always goes first. For everyone else this would be a picture that isn't there.
+        if edit.to()["id"].as_str().and_then(mark_in).is_some() {
+            return Ok(refuse(Why::FileChanged));
+        }
         let Some((page, _)) = to.look_anywhere(edit.content)? else {
             return Ok(refuse(to.why_not(edit.content)?));
         };
         let Some(kind) = plural(page.kind) else {
-            return Ok(refuse(super::Why::NotAllowed));
+            return Ok(refuse(Why::NotAllowed));
         };
         let path = format!("{V2}/{kind}/{}/properties", page.id);
         let (name, value) = property_of(self.0);

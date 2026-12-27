@@ -876,6 +876,38 @@ fn restricted_before_its_text() {
     assert_made(&mut page);
 }
 
+/// Who may see it was chosen before the first publish. Without the plan for it, the text stays.
+#[test]
+fn chosen_people_before_its_text() {
+    for make in [MakeAs::Page, MakeAs::LiveDoc, MakeAs::BlogPost] {
+        for plan in [Plan::Paid, Plan::Free] {
+            let mut page = draft("New", doc(&["secret"]));
+            page.it.wiki.plan(plan);
+            let _ = restrict(&mut page);
+            create(&mut page, make);
+            page.finish();
+            if plan == Plan::Paid {
+                assert_made_as(&mut page, make);
+                let there = of(&page.it.wiki.client(), make.kind().0, page.id);
+                assert_eq!(there.unwrap(), only_me(), "{make:?}");
+                continue;
+            }
+            let refused = WikiState::Refused(Why::CantRestrict);
+            assert_eq!(page.states(), [refused, WikiState::Waiting], "{make:?}");
+            let was = page.id;
+            let id = page.store().real_id(was).unwrap();
+            // Confluence has no title for the draft yet, and here it has one.
+            assert_eq!(page.store().content(id).unwrap().unwrap().title, "New");
+            let space = page.it.space;
+            let tree = page.store().tree(space).unwrap();
+            let row = tree.rows.iter().find(|it| it.id == id);
+            assert!(make == MakeAs::BlogPost || row.unwrap().title == "New");
+            let there = page.it.wiki.text(id).to_string();
+            assert!(!there.contains("secret"), "{make:?}: {there}");
+        }
+    }
+}
+
 #[test]
 fn picture_that_was_cut() {
     let mut page = page(&["a"]);

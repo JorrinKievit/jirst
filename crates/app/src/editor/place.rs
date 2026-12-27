@@ -7,7 +7,10 @@ use gpui_kit::{
     AnyElement, Bounds, Context, FocusHandle, ListOffset, ListState, MouseButton, Pixels, Window,
     div, prelude::*, px,
 };
-use jirst_core::editor::{Node, Selection, Spot};
+use jirst_core::{
+    adf::Width,
+    editor::{Node, Selection, Spot},
+};
 
 use super::{RichText, add_leaves, look};
 use crate::panel::rich_text::{EdgeFn, Widths};
@@ -178,6 +181,20 @@ impl RichText {
         }
     }
 
+    #[cfg(test)]
+    pub fn page_width(&self) -> Width {
+        self.about.width
+    }
+
+    /// How wide the lines of the page are from now on.
+    pub fn set_width(&mut self, width: Width, cx: &mut Context<Self>) {
+        if self.about.width != width {
+            self.about.width = width;
+            self.list.remeasure();
+            cx.notify();
+        }
+    }
+
     /// So that the first frame has the right width.
     pub fn set_room(&mut self, room: Pixels) {
         self.room.set(room);
@@ -193,7 +210,7 @@ impl RichText {
         let widths = self
             .about
             .page
-            .then(|| Widths::new(self.room.get(), Default::default()));
+            .then(|| Widths::new(self.room.get(), self.about.width));
         let centred = |width: Pixels, inside: AnyElement| {
             let inside = div().w(width).flex_none().child(inside);
             let row = div().w_full().flex().justify_center().child(inside);

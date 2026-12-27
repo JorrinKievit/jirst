@@ -4,6 +4,7 @@
 //! [`keys::KEYS`] for its shortcuts and to [`commands::COMMANDS`] for the palette. The main window
 //! asks the functions below for everything else, so it doesn't change with a new feature.
 
+mod actions;
 mod ask;
 pub mod blog;
 pub mod commands;
@@ -31,23 +32,33 @@ pub mod links;
 mod macros;
 mod media;
 mod outline;
+mod owner;
 pub mod page;
 pub mod page_files;
+mod page_labels;
+mod pick;
 mod related;
+mod restrict;
 pub mod results;
 mod rows;
 pub mod screens;
 pub mod search;
 mod search_filters;
+mod share;
 pub mod side;
 pub mod side_panel;
 pub mod space;
 mod space_shortcuts;
 pub mod spaces;
+mod status;
+mod title_look;
 pub mod tree;
 pub mod tree_view;
 mod versions;
+mod watching;
 
+#[cfg(test)]
+mod action_tests;
 #[cfg(test)]
 mod comments_tests;
 #[cfg(test)]
@@ -73,7 +84,7 @@ mod tree_tests;
 #[cfg(test)]
 mod versions_tests;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     AnyElement, App, Context, Entity, ListOffset, Role, SharedString, Task, Window,
@@ -125,6 +136,14 @@ pub(crate) struct Wiki {
     pub details: details::Common,
     /// Asks Confluence about the versions of a page. `None` without a way to it.
     pub versions: Rc<RefCell<Option<versions::Asks>>>,
+    /// Answers in the place of Confluence, in tests.
+    pub around: Option<Arc<dyn actions::AskAround>>,
+    /// The last change of what is around content. The next one waits for it.
+    pub changing: Option<Task<()>>,
+    /// The page that had the keyboard when the palette opened.
+    pub palette_page: std::cell::Cell<Option<u64>>,
+    /// The edits that someone was told of because Confluence refused them.
+    pub told: std::collections::HashSet<i64>,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -149,6 +168,10 @@ impl Wiki {
             macros: macros::Common::default(),
             details: details::Common::default(),
             versions: Rc::default(),
+            around: None,
+            changing: None,
+            palette_page: Default::default(),
+            told: Default::default(),
         }
     }
 }

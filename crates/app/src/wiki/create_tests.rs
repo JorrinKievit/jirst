@@ -215,6 +215,61 @@ fn title_taken(cx: &mut TestAppContext) {
     );
 }
 
+/// Who may see a new page is chosen before it goes, and waits in front of it.
+#[gpui_kit::test]
+fn restricted_from_the_start(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    go(&mut app, 2);
+    let id = create(&mut app, "Page");
+    type_text(&mut app, "Roof");
+    stored(&mut app);
+    press(&mut app, "secondary-enter");
+    settle(&mut app);
+    let everyone = "Everyone who can see the page above it can see it.";
+    assert_eq!(label(&mut app, "seen-by"), everyone);
+    click_id(&mut app, "change-seen-by");
+    settle(&mut app);
+    click_id(&mut app, "nothing");
+    click_id(&mut app, "save-restrictions");
+    stored(&mut app);
+    // Back in the questions, which know it.
+    assert!(!is_on_screen(&mut app, "restrictions"));
+    assert_eq!(label(&mut app, "seen-by"), "Only you can see it.");
+    assert_eq!(steps(&mut app), ["restrict"]);
+    click_id(&mut app, "publish-now");
+    settle(&mut app);
+    assert_eq!(steps(&mut app), ["restrict", "create", "publish"]);
+    let limits = row(&mut app, id).unwrap().limits.unwrap();
+    assert_eq!(limits.view.people.len(), 1);
+}
+
+/// What limits it is what is above it where it goes.
+#[gpui_kit::test]
+fn limited_by_its_new_place(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    wiki(&mut app, |store| {
+        let mut above = store.content(2).unwrap().unwrap();
+        let mut limits = jirst_core::wiki::Limits::default();
+        limits.view.people = vec!["kim".into()];
+        above.limits = Some(limits);
+        store.put_content(&[above]).unwrap();
+    });
+    go(&mut app, 2);
+    create(&mut app, "Page");
+    type_text(&mut app, "Roof");
+    stored(&mut app);
+    press(&mut app, "secondary-enter");
+    settle(&mut app);
+    assert!(label(&mut app, "seen-by").starts_with("Only people who can see “"));
+    // A blog post is below nothing.
+    click_id(&mut app, "as-blog-post");
+    settle(&mut app);
+    assert!(label(&mut app, "seen-by").starts_with("Everyone who can see the space"));
+    click_id(&mut app, "change-seen-by");
+    settle(&mut app);
+    assert!(!is_on_screen(&mut app, "limited-by"));
+}
+
 #[gpui_kit::test]
 fn parent_in_the_trash(cx: &mut TestAppContext) {
     let mut app = open(cx);
@@ -369,7 +424,8 @@ fn keyboard(cx: &mut TestAppContext) {
     type_text(&mut app, "Roof");
     press(&mut app, "secondary-enter");
     settle(&mut app);
-    // From the comment back to "Change", and there to another page.
+    // From the comment back past who can see it to where it goes, and there to another page.
+    press(&mut app, "shift-tab");
     press(&mut app, "shift-tab");
     press(&mut app, "enter");
     settle(&mut app);
@@ -389,6 +445,7 @@ fn keyboard(cx: &mut TestAppContext) {
     settle(&mut app);
     assert!(label(&mut app, "goes-to").contains("Below Links"));
     assert!(!is_on_screen(&mut app, "places"));
+    press(&mut app, "tab");
     press(&mut app, "tab");
     press(&mut app, "enter");
     settle(&mut app);

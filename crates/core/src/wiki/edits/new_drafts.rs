@@ -471,17 +471,35 @@ pub(super) fn children(db: &Connection, id: u64) -> Result<Vec<u64>, StoreError>
     Ok(all.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Confluence gets a draft without its title when something goes before its text, such as who may see
+/// it. Here it has the one that waits.
+pub(in crate::wiki) fn name_draft(
+    db: &Connection,
+    (id, status): (u64, Life),
+    title: &mut String,
+) -> Result<(), StoreError> {
+    if status == Life::Draft
+        && title.trim().is_empty()
+        && let Some(own) = own_title(db, id)?
+    {
+        *title = own.trim().into();
+    }
+    Ok(())
+}
+
+fn own_title(db: &Connection, id: u64) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT title FROM layer WHERE content = ?1 ORDER BY place DESC LIMIT 1";
+    let mut query = db.prepare_cached(sql)?;
+    Ok(query.query_row([id as i64], |row| row.get(0)).optional()?)
+}
+
 /// The tree shows a new page with the title that its draft has.
 pub(in crate::wiki) fn name_new(change: &Transaction, id: u64) -> Result<(), StoreError> {
     let sql = format!(
         "UPDATE content SET title = ?2 WHERE id = ?1
              AND NOT EXISTS (SELECT 1 FROM edit WHERE content = ?1 AND {IS_MADE})"
     );
-    let title = "SELECT title FROM layer WHERE content = ?1 ORDER BY place DESC LIMIT 1";
-    let title: Option<String> = change
-        .query_row(title, [id as i64], |row| row.get(0))
-        .optional()?;
-    if let Some(title) = title {
+    if let Some(title) = own_title(change, id)? {
         change.execute(&sql, params![id as i64, title.trim()])?;
     }
     Ok(())

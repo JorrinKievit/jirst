@@ -39,7 +39,7 @@ use gpui_kit::{
     },
     div, img, point,
     prelude::*,
-    px, relative, rems,
+    px, relative, rems, size,
 };
 use jirst_core::{
     adf::{self, Align, Block, Cell, Inline, Macro, Marks, Media, PanelKind, Task, Width},
@@ -292,7 +292,36 @@ fn gif_frames(bytes: &[u8]) -> Vec<usize> {
 
 /// Draws a picture in the room it gets. Only while it is near the screen: decoded pictures are large.
 pub fn picture(image: &Arc<Image>, fit: ObjectFit, cx: &App) -> impl IntoElement + use<> {
-    let (roles, radius) = (cx.roles(), cx.theme().radius);
+    drawn(image, fit, cx.theme().radius, Box::new(|room| room), cx)
+}
+
+/// A strip of a picture as wide as its room. `position` says how far down the strip is, from 0 to 100.
+/// What draws this has to hide what is outside of it.
+pub fn strip(
+    image: &Arc<Image>,
+    (wide, high): (f32, f32),
+    position: f64,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let place = move |room: Bounds<Pixels>| {
+        let scale = (room.size.width / px(wide)).max(room.size.height / px(high));
+        let whole = size(px(wide) * scale, px(high) * scale);
+        let hidden = whole.height - room.size.height;
+        let left = room.left() - (whole.width - room.size.width) / 2.;
+        let top = room.top() - hidden * (position as f32 / 100.);
+        Bounds::new(point(left, top), whole)
+    };
+    drawn(image, ObjectFit::Fill, px(0.), Box::new(place), cx)
+}
+
+fn drawn(
+    image: &Arc<Image>,
+    fit: ObjectFit,
+    radius: Pixels,
+    place: Box<dyn Fn(Bounds<Pixels>) -> Bounds<Pixels>>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let roles = cx.roles();
     let damaged = move || {
         h_flex()
             .size_full()
@@ -314,6 +343,7 @@ pub fn picture(image: &Arc<Image>, fit: ObjectFit, cx: &App) -> impl IntoElement
             if !near.intersects(&bounds) {
                 return None;
             }
+            let bounds = place(bounds);
             let kept = image.clone();
             window.use_keyed_state(("decoded", image.id()), cx, move |_, cx| {
                 kept.claim_asset(cx);

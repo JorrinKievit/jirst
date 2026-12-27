@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     store::StoreError,
-    wiki::{Content, Store},
+    wiki::{Content, Life, Store},
 };
 
 use crate::{
@@ -54,6 +54,17 @@ impl About {
         self.content.id
     }
 
+    /// `None` when Jirst doesn't know yet, and for what Confluence doesn't have.
+    pub fn is_starred(&self) -> Option<bool> {
+        let extras = self.content.extras.as_ref();
+        let extras = extras.filter(|_| self.content.status == Life::Current);
+        extras.map(|it| it.starred)
+    }
+
+    pub fn title(&self) -> &str {
+        &self.content.title
+    }
+
     pub fn read(store: &Store, id: u64) -> Result<Option<About>, StoreError> {
         let Some(content) = store.content(id)? else {
             return Ok(None);
@@ -87,8 +98,8 @@ impl About {
     }
 }
 
-/// The card itself, without its place. `edit` is its button.
-pub fn card(about: &About, edit: Option<Button>, cx: &App) -> impl IntoElement + use<> {
+/// The card itself, without its place, with its buttons.
+pub fn card(about: &About, buttons: Vec<Button>, cx: &App) -> impl IntoElement + use<> {
     let roles = cx.roles();
     let content = &about.content;
     let (icon, kind) = look_of(content.kind, content.live);
@@ -134,7 +145,9 @@ pub fn card(about: &About, edit: Option<Button>, cx: &App) -> impl IntoElement +
         )
         .children(lines)
         .children(exact.map(|it| div().text_xs().text_color(roles.text_muted).child(it)))
-        .children(edit.map(|it| h_flex().child(it)))
+        .when(!buttons.is_empty(), |it| {
+            it.child(h_flex().justify_between().children(buttons))
+        })
 }
 
 impl Settings {

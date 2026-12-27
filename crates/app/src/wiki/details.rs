@@ -38,6 +38,7 @@ use jirst_core::{
 };
 
 use super::{
+    actions::run_on_page,
     header,
     links::{Link, look_of},
     page::{PageView, has_text},
@@ -219,6 +220,7 @@ pub struct Common {
     /// `None` without a way to Confluence.
     pub asks: Rc<RefCell<Option<Asks>>>,
     kept: Rc<RefCell<HashMap<u64, Kept>>>,
+    levels: Rc<RefCell<Vec<Level>>>,
 }
 
 impl Common {
@@ -230,6 +232,16 @@ impl Common {
                 weeks: Arc::new(move |id, from| weeks.ask(|it| views::between(it, id, from))),
             }
         });
+    }
+
+    /// All levels of the site, to show one that isn't on the page yet.
+    pub fn know_levels(&self, all: &[Level]) {
+        *self.levels.borrow_mut() = all.to_vec();
+    }
+
+    /// What Confluence said can be different by now.
+    pub fn forget(&self, id: u64) {
+        self.kept.borrow_mut().remove(&id);
     }
 
     pub fn views(&self, id: u64) -> Option<u64> {
@@ -473,6 +485,8 @@ impl PageView {
             return;
         };
         let (id, kind) = (self.id, about.content.kind);
+        // What it says about a classification that is on its way is old soon.
+        let has_new_level = about.new_level.is_some();
         let version = about.content.version.map(|it| it.at);
         // Confluence doesn't know it yet, or nobody could look at it.
         if is_new(id) || about.content.status == Life::Draft || details.asking.is_some() {
@@ -522,7 +536,7 @@ impl PageView {
                 let tries = common.kept.borrow().get(&id).map_or(0, |it| it.tries);
                 let kept = Kept {
                     at: Utc::now(),
-                    version,
+                    version: version.filter(|_| !has_new_level),
                     said: Rc::new(match &details.said {
                         Some(old) => said.over(old),
                         None => said,
@@ -553,9 +567,20 @@ impl PageView {
     }
 
     /// Without waiting until what is kept is old enough.
-    fn ask_details_now(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ask_details_now(&mut self, cx: &mut Context<Self>) {
         self.common_details.kept.borrow_mut().remove(&self.id);
+        if let Some(details) = &mut self.details {
+            // An answer that is on its way can be from before.
+            details.asking = None;
+        }
         self.ask_details(cx);
+    }
+
+    /// As if Confluence is slow.
+    #[cfg(test)]
+    pub(super) fn hold_question(&mut self, cx: &mut Context<Self>) {
+        let slow = cx.spawn(async |_, _| std::future::pending().await);
+        self.details.as_mut().unwrap().asking = Some(slow);
     }
 
     /// Something changed, here or elsewhere.
@@ -912,6 +937,16 @@ fn people(page: &PageView, _: &Details, cx: &mut Context<PageView>) -> Option<An
             cx,
         )
     });
+    let can_change = super::owner::no_new_owner(&about.target).is_none();
+    let owner = owner.map(|owner| {
+        let row = h_flex().items_start().gap_2();
+        let button = can_change.then(|| {
+            let button = change("change-owner", "Change").accessibility_label("Change owner");
+            button.on_click(run_on_page(super::owner::open, cx))
+        });
+        let row = row.child(div().flex_1().min_w_0().child(owner));
+        row.children(button).into_any_element()
+    });
     let made = content.made.map(|at| {
         let what = format!("Made it on {}", date_text(at));
         let by = content.made_by.as_deref();
@@ -933,15 +968,42 @@ fn people(page: &PageView, _: &Details, cx: &mut Context<PageView>) -> Option<An
     (!all.is_empty()).then(|| v_flex().gap_1p5().children(all).into_any_element())
 }
 
+fn change(id: &'static str, label: &'static str) -> Button {
+    // Without the pencil it looks like one of the values.
+    let button = Button::new(id).ghost().xsmall().label(label);
+    button.icon(IconName::Pencil)
+}
+
 fn status(page: &PageView, _: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {
     let extras = page.about.as_ref()?.content.extras.as_ref()?;
-    let mark = header::status_mark(extras.status.as_ref()?, cx);
-    Some(h_flex().child(mark).into_any_element())
+    let can_change = page.about.as_ref()?.target.no_change().is_none();
+    let inside = match &extras.status {
+        Some(status) => header::status_button(page, status, cx),
+        // Its words stand below those of the heading.
+        None if can_change => div()
+            .ml_neg_1()
+            .child(
+                change("set-status", "Set status").on_click(run_on_page(super::status::open, cx)),
+            )
+            .into_any_element(),
+        None => return None,
+    };
+    Some(h_flex().child(inside).into_any_element())
 }
 
 fn labels(page: &PageView, _: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let target = &page.about.as_ref()?.target;
+    let can_change = target.content.extras.is_some() && target.no_change().is_none();
     let chips = header::label_chips(page, cx);
-    let row = h_flex().gap_1p5().flex_wrap().children(chips?);
+    let add = can_change.then(|| {
+        let add = change("change-labels", "Change labels");
+        add.on_click(run_on_page(super::page_labels::open, cx))
+    });
+    if chips.is_none() && add.is_none() {
+        return None;
+    }
+    let row = h_flex().gap_1p5().flex_wrap();
+    let row = row.children(chips.into_iter().flatten()).children(add);
     Some(row.into_any_element())
 }
 
@@ -1226,20 +1288,40 @@ fn files(page: &PageView, details: &Details, cx: &mut Context<PageView>) -> Opti
     Some(list.child(buttons).into_any_element())
 }
 
-fn level(_: &PageView, details: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {
-    let level = details.said.as_ref()?.level.as_ref().ok()?;
-    let about = [&level.description, &level.guideline];
-    let about = about.into_iter().filter(|it| !it.is_empty());
+fn level(page: &PageView, details: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let known = page.common_details.levels.borrow();
+    let said = || details.said.as_ref()?.level.as_ref().ok();
+    let (name, level) = match &page.about.as_ref()?.new_level {
+        None => {
+            let level = said()?;
+            (level.name.clone(), Some(level))
+        }
+        Some(None) => ("The level of the space".into(), None),
+        Some(Some(id)) => {
+            let mut all = known.iter().chain(said());
+            let level = all.find(|it| it.id == *id);
+            // After a restart nobody asked for their names yet.
+            let name = level.map_or("Another level, on its way".into(), |it| it.name.clone());
+            (name, level)
+        }
+    };
+    let about = level.map(|it| [&it.description, &it.guideline]);
+    let about = about.into_iter().flatten().filter(|it| !it.is_empty());
     let about = about.enumerate();
     let about = about.map(|(at, it)| note(("details-level-about", at), it.clone(), cx));
-    let name = said("details-level", level.name.clone());
-    Some(
-        v_flex()
-            .gap_1()
-            .child(name)
-            .children(about)
-            .into_any_element(),
-    )
+    let name = self::said("details-level", name);
+    let target = &page.about.as_ref()?.target;
+    let button = super::owner::no_new_level(target).is_none().then(|| {
+        let button = change("change-level", "Change").accessibility_label("Change classification");
+        button.on_click(run_on_page(super::owner::classify, cx))
+    });
+    let name = h_flex()
+        .justify_between()
+        .gap_2()
+        .child(name)
+        .children(button);
+    let all = v_flex().gap_1().child(name).children(about);
+    Some(all.into_any_element())
 }
 
 fn contributors(_: &PageView, details: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {

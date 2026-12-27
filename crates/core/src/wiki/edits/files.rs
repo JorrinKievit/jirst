@@ -17,17 +17,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Arrived, CHANGE_FILE, COMMENT_FILE, FILE, Next, PAGE_FILE, Place, Step, Why, WikiEdit,
+    Arrived, CHANGE_FILE, COMMENT_FILE, COVER, FILE, Next, NotNow, PAGE_FILE, Place, Step, Undo,
+    Why, WikiEdit,
+    around::Set,
     comments::marks_of,
     page_files::{CALLED, is_waiting},
     send::write_once,
 };
 use crate::{
     api::Client,
-    edits::{FileFrom, Outgoing, Real, change_pictures, mark_of, name_in_jira, name_of, new_mark},
+    edits::{
+        FileFrom, Outgoing, Real, change_pictures, mark_in, mark_of, name_in_jira, name_of,
+        new_mark, waiting_id,
+    },
     store::StoreError,
     wiki::{
-        Asked, FileOf, LayerKind, Life, Store,
+        Asked, Cover, FileOf, LayerKind, Life, Store,
         calls::{files, id_in},
         store::{
             change_texts, copy_file, drop_file,
@@ -483,6 +488,13 @@ fn put_name(
 
 /// Before the edit of a file goes, because the person took it back.
 pub(super) fn take_back(change: &Transaction, edit: &WikiEdit) -> Result<(), StoreError> {
+    if edit.data["cover"] == true {
+        // Without its file there is no header picture either.
+        for it in covers_with(change, edit.content, &edit.about)? {
+            rows::remove(change, it.id)?;
+        }
+        return drop_file(change, &edit.about);
+    }
     // Of one that can't be read nobody knows it, and a picture can't stay without its file.
     match edit.data["picture"] == true || edit.is_unreadable() {
         true => put_name(
@@ -495,7 +507,90 @@ pub(super) fn take_back(change: &Transaction, edit: &WikiEdit) -> Result<(), Sto
     }
 }
 
+/// The changes that make this file the header picture.
+fn covers_with(
+    change: &Transaction,
+    content: u64,
+    mark: &str,
+) -> Result<Vec<WikiEdit>, StoreError> {
+    let id = waiting_id(mark);
+    let mut all = rows::edits_of(change, content)?;
+    all.retain(|it| it.step == COVER && it.to()["id"] == *id);
+    Ok(all)
+}
+
+/// The file is there, so the changes that wait for it get its real id.
+fn fill_in_covers(change: &Transaction, file: &WikiEdit, media: &str) -> Result<(), StoreError> {
+    let waiting = waiting_id(&file.about);
+    for mut it in rows::edits_of(change, file.content)? {
+        if it.step != COVER {
+            continue;
+        }
+        for side in ["from", "to"] {
+            if it.data[side]["id"] == *waiting {
+                it.data[side]["id"] = media.into();
+            }
+        }
+        rows::set_data(change, it.id, &it.data)?;
+    }
+    Ok(())
+}
+
+/// Has the file of a new header picture go before it, also when an undo brings that one back.
+/// `false` when the file isn't here any more.
+pub(super) fn send_cover(
+    change: &Transaction,
+    set: &Set,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let Some(mark) = set.data["to"]["id"].as_str().and_then(mark_in) else {
+        return Ok(true);
+    };
+    let Some(file) = new_file(change, mark)? else {
+        return Ok(false);
+    };
+    let mut all = rows::edits_of(change, set.content)?.into_iter();
+    if !all.any(|it| it.step == FILE && it.about == mark) {
+        goes_to(change, mark, set.content)?;
+        let data = json!({"name": file.name, "cover": true});
+        rows::insert(change, set.content, (FILE, mark), &data, now)?;
+    }
+    Ok(true)
+}
+
+/// A header picture that nobody wants any more doesn't go out. An undo can still want its file, so
+/// that stays until [`Store::forget_new_files`].
+pub(super) fn drop_unused_covers(change: &Transaction, content: u64) -> Result<(), StoreError> {
+    for it in rows::edits_of(change, content)? {
+        let is_unused = it.step == FILE
+            && it.data["cover"] == true
+            && it.is_here()
+            && covers_with(change, content, &it.about)?.is_empty();
+        if is_unused {
+            rows::remove(change, it.id)?;
+        }
+    }
+    Ok(())
+}
+
 impl Store {
+    /// Adds a picture to a page and makes it the header picture, once Confluence has it. Until
+    /// then the cover has a [`waiting_id`]. Reads the file, so not for the thread of the screen.
+    pub fn set_new_cover(
+        &mut self,
+        content: u64,
+        (name, from): (&str, FileBytes),
+        position: f64,
+        now: DateTime<Utc>,
+    ) -> Result<Result<Undo, NotNow>, FileError> {
+        let mark = self.keep_file(name, from, now)?;
+        let cover = Cover {
+            id: waiting_id(&mark),
+            position,
+        };
+        Ok(self.set_cover(content, Some(&cover), now)?)
+    }
+
     /// Keeps a file for a text that isn't published yet, and gives its mark. A picture with
     /// [`waiting_id`](crate::edits::waiting_id) of that as its id is that file. It goes to
     /// Confluence with the publish of a text that has it. Reads the file, so not for the thread
@@ -591,8 +686,10 @@ impl Store {
                 )?;
             }
         }
-        if edit.data["picture"] != true {
-            drop_file(&change, &edit.about)?;
+        match edit.data["cover"] == true {
+            true => fill_in_covers(&change, edit, &file.media)?,
+            false if edit.data["picture"] == true => {}
+            false => drop_file(&change, &edit.about)?,
         }
         rows::remove(&change, edit.id)?;
         Ok(change.commit()?)

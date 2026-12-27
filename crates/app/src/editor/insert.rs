@@ -424,6 +424,12 @@ fn inserts(typed: &str, text: &RichText, cx: &App) -> Vec<Choice> {
 }
 
 fn emoji(typed: &str, cx: &App) -> Vec<Choice> {
+    let found = find_emoji(typed, cx).into_iter();
+    found.map(Choice::Emoji).collect()
+}
+
+/// Emoji with this in their name, those that were used last first.
+pub fn find_emoji(typed: &str, cx: &App) -> Vec<&'static Emoji> {
     let typed = typed.to_lowercase();
     let used = cx.try_global::<Used>();
     let used: Vec<&'static Emoji> = used
@@ -450,7 +456,7 @@ fn emoji(typed: &str, cx: &App) -> Vec<Choice> {
         .collect();
     found.sort_by_key(|(rank, _)| *rank);
     found.truncate(MOST);
-    found.into_iter().map(|(_, it)| Choice::Emoji(it)).collect()
+    found.into_iter().map(|(_, it)| it).collect()
 }
 
 fn people(found: Vec<Person>) -> Vec<Choice> {

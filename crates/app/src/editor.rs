@@ -262,6 +262,8 @@ pub struct About {
     pub grows: bool,
     /// A page of Confluence: as wide as in the reading view, without a box around it.
     pub page: bool,
+    /// How wide the lines of that page are.
+    pub width: adf::Width,
 }
 
 #[derive(Clone, PartialEq, Debug)]

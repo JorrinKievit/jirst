@@ -652,6 +652,7 @@ impl FieldEditor {
                     item: place.item.clone(),
                     grows: false,
                     page: false,
+                    width: Default::default(),
                 };
                 let document = Some(value).filter(|it| !it.is_null());
                 let text = cx.new(|cx| RichText::new(document, about, window, cx));

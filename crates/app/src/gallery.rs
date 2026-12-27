@@ -217,6 +217,7 @@ impl Gallery {
                     item: None,
                     grows: false,
                     page: false,
+                    width: Default::default(),
                 };
                 editor::RichText::new(document.as_ref(), about, window, cx)
             }),

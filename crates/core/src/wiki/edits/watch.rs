@@ -49,8 +49,8 @@ impl Store {
         Ok(waiting.map(|it| it == true))
     }
 
-    /// Has someone else watch a page or not, which only an administrator of its space can. See
-    /// [`Space::may_administer`](crate::wiki::Space::may_administer).
+    /// Has someone else watch a content or a space or not, which only an administrator of the space
+    /// can. See [`Space::may_administer`](crate::wiki::Space::may_administer).
     pub fn set_watcher(
         &mut self,
         content: u64,
@@ -61,7 +61,7 @@ impl Store {
         self.set(&[Set::switch(content, WATCHER, on).about(person)], now)
     }
 
-    /// Who watches a page: what the site said, with what waits. `me` is this person.
+    /// Who watches a content or a space: what the site said, with what waits. `me` is this person.
     pub fn watchers(
         &self,
         content: u64,
@@ -71,7 +71,7 @@ impl Store {
         let mut all = asked.to_vec();
         for edit in super::rows::edits_of(&self.db, content)? {
             let who = match &*edit.step {
-                WATCH => me,
+                WATCH | WATCH_SPACE => me,
                 WATCHER => &edit.about,
                 _ => continue,
             };
@@ -88,7 +88,10 @@ impl Store {
 fn path(to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Result<String, Why>, Halt> {
     Ok(Ok(match &*edit.step {
         WATCH => watch::path("content", &edit.content.to_string(), None),
-        WATCHER => watch::path("content", &edit.content.to_string(), Some(&edit.about)),
+        WATCHER => match to.store.space(edit.content)? {
+            Some(space) => watch::path("space", &space.key, Some(&edit.about)),
+            None => watch::path("content", &edit.content.to_string(), Some(&edit.about)),
+        },
         WATCH_LABEL => watch::path("label", &edit.about, None),
         _ => match to.key_of(edit.content)? {
             Some(key) => watch::path("space", &key, None),

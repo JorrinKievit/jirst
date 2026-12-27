@@ -578,6 +578,145 @@ fn watcher_added() {
 }
 
 #[test]
+fn watcher_of_a_space() {
+    let mut p = page(&["a"]);
+    let space = p.it.space;
+    let key = p.it.store().space(space).unwrap().unwrap().key;
+    let asked =
+        |p: &Page| crate::wiki::calls::watch::watchers_of_space(&p.it.wiki.client(), &key).unwrap();
+    let before = asked(&p);
+    let undo = p.change(|store, _, now| store.set_watcher(space, OTHER_ID, true, now));
+    let shown = p.store().watchers(space, &before, ACCOUNT_ID).unwrap();
+    assert!(shown.contains(&OTHER_ID.to_string()));
+    p.send();
+    assert_eq!((p.states(), asked(&p).len()), (vec![], before.len() + 1));
+    let _ = p.undo(&undo);
+    p.send();
+    assert_eq!(asked(&p), before);
+}
+
+fn new_cover(p: &mut Page) -> Undo {
+    let (id, now) = (p.id, p.now());
+    let file = (
+        "header.png",
+        crate::wiki::edits::FileBytes::Here(b"picture"),
+    );
+    let done = p.store().set_new_cover(id, file, 30., now);
+    done.unwrap().unwrap()
+}
+
+#[test]
+fn new_header_picture() {
+    let mut p = page(&["a"]);
+    p.it.look_open(p.id);
+    let undo = new_cover(&mut p);
+    let waiting = p.extras().cover.unwrap();
+    assert!(crate::edits::mark_in(&waiting.id).is_some());
+    // Moved while it waits.
+    let moved = Cover {
+        position: 60.,
+        ..waiting.clone()
+    };
+    let _ = p.change(|store, id, now| store.set_cover(id, Some(&moved), now));
+    p.send();
+    assert_eq!(p.states(), []);
+    let id = p.id;
+    let file = p.store().files(id).unwrap().remove(0);
+    let there = p.property("cover-picture-id-published").unwrap();
+    let there: Value = serde_json::from_str(there.as_str().unwrap()).unwrap();
+    assert_eq!(there, json!({"id": file.media, "position": 60.0}));
+    // A dialog that was open all the time still has the temporary id.
+    let _ = p.change(|store, id, now| store.set_cover(id, Some(&waiting), now));
+    p.send();
+    let there = p.property("cover-picture-id-published").unwrap();
+    assert!(there.as_str().unwrap().contains(&file.media));
+    let _ = p.undo(&undo);
+    p.send();
+    assert_eq!(p.property("cover-picture-id-published"), None);
+}
+
+/// Neither the picture nor its place goes out.
+#[test]
+fn header_picture_taken_back() {
+    let mut p = page(&["a"]);
+    p.it.look_open(p.id);
+    let undo = new_cover(&mut p);
+    let _ = p.undo(&undo);
+    assert_eq!(p.states(), []);
+    // The same by "Undo" on the file that was refused.
+    let _ = new_cover(&mut p);
+    let file = p.store().edits().unwrap().remove(0);
+    assert_eq!(file.step, "file");
+    p.store().drop_edit(file.id).unwrap().unwrap();
+    assert_eq!((p.states(), p.extras().cover), (vec![], None));
+    p.send();
+    let id = p.id;
+    assert!(p.store().files(id).unwrap().is_empty());
+}
+
+/// Whether everyone sees a file that is on the page.
+fn shows_a_real_cover(p: &mut Page) -> bool {
+    let id = p.id;
+    let files = p.store().files(id).unwrap();
+    let there = p.property("cover-picture-id-published").unwrap();
+    let there: Value = serde_json::from_str(there.as_str().unwrap()).unwrap();
+    files.iter().any(|it| there["id"] == *it.media)
+}
+
+/// "Undo" brings back a picture whose file was on its way out of the queue.
+#[test]
+fn header_picture_and_undo() {
+    for by_another in [false, true] {
+        let mut p = page(&["a"]);
+        p.it.look_open(p.id);
+        let _ = new_cover(&mut p);
+        let undo = match by_another {
+            true => new_cover(&mut p),
+            false => p.change(|store, id, now| store.set_cover(id, None, now)),
+        };
+        let _ = p.undo(&undo);
+        p.send();
+        assert_eq!(p.states(), []);
+        assert!(shows_a_real_cover(&mut p), "{by_another}");
+        let id = p.id;
+        assert_eq!(p.store().files(id).unwrap().len(), 1);
+    }
+}
+
+/// The new one goes behind its own file, wherever the old one stopped.
+#[test]
+fn header_picture_after_a_refused_one() {
+    for step in ["cover", "file"] {
+        let mut p = page(&["a"]);
+        p.it.look_open(p.id);
+        let _ = new_cover(&mut p);
+        let all = p.store().edits().unwrap();
+        let stopped = all.iter().find(|it| it.step == step).unwrap();
+        let refused = WikiState::Refused(Why::NotAllowed);
+        p.store().stop_edit(stopped.id, &refused).unwrap();
+        // The file of a refused cover arrives.
+        p.send();
+        assert_eq!(p.states()[0], refused);
+        let _ = new_cover(&mut p);
+        p.send();
+        assert_eq!(p.states(), [], "{step}");
+        assert!(shows_a_real_cover(&mut p), "{step}");
+    }
+}
+
+#[test]
+fn header_picture_that_is_gone() {
+    let mut p = page(&["a"]);
+    p.it.look_open(p.id);
+    let _ = new_cover(&mut p);
+    let undo = p.change(|store, id, now| store.set_cover(id, None, now));
+    p.store().db.execute("DELETE FROM new_file", []).unwrap();
+    let now = p.now();
+    assert!(p.store().undo(&undo, now).unwrap() == Err(NotNow::NoPicture));
+    assert_eq!(p.states(), []);
+}
+
+#[test]
 fn level_of_a_page() {
     let mut p = page(&["a"]);
     let id = p.id;

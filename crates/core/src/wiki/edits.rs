@@ -60,6 +60,7 @@ pub(super) use self::{
     around::{lay, lay_space, lay_these},
     files::{Upload, send_pictures},
     lost::is_made_of,
+    new_drafts::name_draft,
     send::Place,
 };
 use super::{
@@ -578,6 +579,8 @@ pub enum NotNow {
     InKey(char),
     #[error("Publish this page first")]
     NotPublished,
+    #[error("Jirst doesn't have this picture any more. Choose it again")]
+    NoPicture,
     #[error("This space is being deleted")]
     BeingDeleted,
     #[error("{LAST_ADMINISTRATOR}")]

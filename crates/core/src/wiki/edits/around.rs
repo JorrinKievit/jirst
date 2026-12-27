@@ -9,15 +9,21 @@ use ureq::http::Method;
 use super::{
     ADD_ENTRIES, CATEGORY, CHANGE_ENTRIES, CHANGE_FILE, COMMENT, COMMENT_FILE, COVER, DELETE_SPACE,
     EDIT_COMMENT, EMOJI, FILE, LABEL, LIKE, NotNow, PAGE_FILE, PUBLISH, RENAME, RESTRICT, ROLE,
-    SPACE, STAR, STAR_SPACE, STATUS, WIDTH, Why, WikiEdit, WikiState, refuse,
-    restrictions::shows_more, rows, space_people::opens_up, step,
+    SPACE, STAR, STAR_SPACE, STATUS, WIDTH, Why, WikiEdit, WikiState,
+    files::{drop_unused_covers, send_cover},
+    refuse,
+    restrictions::shows_more,
+    rows,
+    space_people::opens_up,
+    step,
 };
 use crate::{
+    edits::mark_in,
     store::StoreError,
     wiki::{
         Asked, Content, Kind, Life, Space, Store, Text,
         edits::Next,
-        store::{put_content, read_content, read_space, real_id},
+        store::{new_file, put_content, read_content, read_space, real_id},
         sync::{Halt, WikiEvent, WikiSyncer},
     },
 };
@@ -109,15 +115,25 @@ impl Store {
         let mut undo = Vec::new();
         for set in all {
             // Confluence can have made the page since the screen or an undo took its id.
-            let set = &Set {
+            let mut set = Set {
                 content: real_id(&change, set.content)?,
                 ..set.clone()
             };
+            if set.step == COVER {
+                real_covers(&change, &mut set)?;
+            }
+            let set = &set;
             let is_known = is_known(&change, set)?;
+            if set.step == COVER && !send_cover(&change, set, now)? {
+                return Ok(Err(NotNow::NoPicture));
+            }
             match put(&change, set, now)? {
                 Ok(true) if is_known => undo.insert(0, set.back()),
                 Ok(_) => {}
                 Err(why) => return Ok(Err(why)),
+            }
+            if set.step == COVER {
+                drop_unused_covers(&change, set.content)?;
             }
         }
         change.commit()?;
@@ -168,6 +184,18 @@ impl Store {
     }
 }
 
+/// A screen or an undo can still have the temporary id of a picture that Confluence has by now.
+fn real_covers(change: &Transaction, set: &mut Set) -> Result<(), StoreError> {
+    for side in ["from", "to"] {
+        let mark = set.data[side]["id"].as_str().and_then(mark_in);
+        let file = mark.map(|it| new_file(change, it)).transpose()?.flatten();
+        if let Some(media) = file.and_then(|it| it.media) {
+            set.data[side]["id"] = media.into();
+        }
+    }
+    Ok(())
+}
+
 /// `false` when nothing changes by it.
 fn put(
     change: &Transaction,
@@ -198,15 +226,18 @@ fn put(
     // what waits behind it was made for after it. A restriction that lets fewer people in than the
     // new one has nothing like that behind it any more.
     let to = &set.data["to"];
-    let is_free =
-        |it: &WikiEdit| it.state != WikiState::Waiting || Some(it.id) == last || loosens(it, to);
+    let is_free = |it: &WikiEdit| {
+        it.state != WikiState::Waiting || Some(it.id) == last || it.step == COVER || loosens(it, to)
+    };
     let old: Vec<WikiEdit> = same.skip_while(|it| !is_free(it)).collect();
     let mut data = set.data.clone();
     for it in old.iter().rev() {
         kind.replace(&it.data, &mut data);
     }
     let place = old.first();
-    let place = place.filter(|it| it.state != WikiState::Waiting || Some(it.id) != last);
+    // A header picture goes behind its file, and nothing waits for it.
+    let place = place
+        .filter(|it| set.step != COVER && (it.state != WikiState::Waiting || Some(it.id) != last));
     for it in &old[usize::from(place.is_some())..] {
         rows::remove(change, it.id)?;
     }

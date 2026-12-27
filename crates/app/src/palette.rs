@@ -428,6 +428,9 @@ impl Palette {
             false => shell.actions_of_several(&several, cx),
         };
         let (copy, board_area) = (shell.copy.clone(), shell.board_area.clone());
+        // The keyboard is still in the page that the commands are about.
+        let read = shell.read_page(window, cx).map(|it| it.read(cx).id);
+        shell.wiki.palette_page.set(read);
         let (site, places) = (shell.session().credentials.site.clone(), shell.places(cx));
         let places = Places {
             // The keyboard is still where someone was. In a work item, the keys are those of Jira.
