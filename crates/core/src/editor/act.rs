@@ -6,9 +6,10 @@ use serde_json::{Value, json};
 
 use super::{
     Act, By, Editor, Mark, NewBlock, Spot,
+    comments::without_comments,
     line::{ATOM, Line, MarkList},
     lists::MAX_DEPTH,
-    tree::{self, Holder, Node, Path, Place, TextKind, fit},
+    tree::{self, Holder, Node, Path, Place, TextKind, TextNode, fit, has_macro, keeps_all},
 };
 use crate::adf::{self, Inline, Marks};
 
@@ -40,13 +41,16 @@ impl Editor {
             Act::Link(url) => self.link(url.as_deref()),
             Act::Kind(kind) => self.set_kind(&kind),
             Act::Wrap(holder) => self.wrap(holder),
-            Act::Indent => self.indent(),
+            Act::Indent => self.indent_items(),
             Act::Outdent => self.outdent(),
             Act::ClearFormatting => self.clear_formatting(),
             Act::Insert(inline) => self.insert(inline),
             Act::Change(at, inline) => self.change_inline(at, &inline),
             Act::InsertBlock(block) => self.insert_block(block),
-            Act::Paste(nodes) => self.paste(nodes),
+            Act::Paste(nodes) => {
+                let nodes = self.with_own_comments(&nodes);
+                self.paste(nodes);
+            }
             Act::PastePlain(text) => self.paste_plain(&text),
             Act::Check(key) => {
                 if let Some(path) = self.path(key)
@@ -70,10 +74,14 @@ impl Editor {
             Act::Unsync { node, content } => self.unsync(node, &content),
             Act::Remove(key) => {
                 let path = self.path(key);
-                // Rows and columns go with `TableAct`, so a table keeps its shape.
+                // Rows and columns go with `TableAct` or `remove_column`, so what they are in keeps
+                // its shape.
                 if let Some(path) = path.filter(|path| {
                     let kind = self.node(path).and_then(Node::kind);
-                    !matches!(kind, Some(Holder::Row | Holder::Cell { .. }))
+                    !matches!(
+                        kind,
+                        Some(Holder::Row | Holder::Cell { .. } | Holder::Column { .. })
+                    )
                 }) {
                     self.remove_block(&path);
                 }
@@ -124,7 +132,7 @@ impl Editor {
             text.line = text.line.slice(end..text.line.text.len());
         }
         let whole = end == length;
-        let gone = whole.then(|| self.expand_ending_at(&from, &to)).flatten();
+        let gone = whole.then(|| self.block_ending_at(&from, &to)).flatten();
         cut(&mut self.nodes, Some(&from), Some(&to));
         self.put_caret(keys[0], start);
         if let Some(path) = gone.and_then(|key| self.path(key)) {
@@ -142,7 +150,7 @@ impl Editor {
         }
         if !is_text[0] && start == 0 {
             if let (Some(a), Some(b)) = (self.path(keys[0]), self.path(keys[1])) {
-                if is_text[1] && self.cell_around(&a) == self.cell_around(&b) {
+                if is_text[1] && self.wall_around(&a) == self.wall_around(&b) {
                     self.take(&a);
                     self.put_caret(keys[1], 0);
                 } else {
@@ -156,11 +164,12 @@ impl Editor {
         self.join(keys[0], keys[1]);
     }
 
-    /// The outer expand that is selected as a whole: from before it up to the end of its last text.
-    fn expand_ending_at(&self, from: &[usize], to: &[usize]) -> Option<u64> {
+    /// The outer expand, macro or layout that is selected as a whole: from before it up to the end
+    /// of its last text.
+    fn block_ending_at(&self, from: &[usize], to: &[usize]) -> Option<u64> {
         let is_whole = |path: &&[usize]| {
             matches!(self.node(path), Some(Node::Holder(it))
-                if matches!(it.kind, Holder::Expand { .. })
+                if matches!(it.kind, Holder::Expand { .. } | Holder::Macro(_) | Holder::Layout)
                     && !from.starts_with(path)
                     && tree::end_leaf(&it.children, true).as_deref() == Some(&to[path.len()..]))
         };
@@ -188,25 +197,26 @@ impl Editor {
         (*last < children.len()).then(|| children.remove(*last))
     }
 
-    /// The path of the table cell that something is in.
-    pub(super) fn cell_around(&self, path: &[usize]) -> Option<Path> {
+    /// The path of the table cell, column or macro that something is in. Text doesn't join the
+    /// text outside it.
+    pub(super) fn wall_around(&self, path: &[usize]) -> Option<Path> {
         let parents = (1..path.len()).rev().map(|depth| &path[..depth]);
-        let is_cell = |path: &&[usize]| {
+        let is_wall = |path: &&[usize]| {
             matches!(
                 self.node(path).and_then(Node::kind),
-                Some(Holder::Cell { .. })
+                Some(Holder::Cell { .. } | Holder::Column { .. } | Holder::Macro(_))
             )
         };
-        parents.into_iter().find(is_cell).map(<[usize]>::to_vec)
+        parents.into_iter().find(is_wall).map(<[usize]>::to_vec)
     }
 
-    /// Adds the second text to the end of the first, unless they are in different table cells.
+    /// Adds the second text to the end of the first, unless there is a wall between them.
     /// Says whether it did.
     pub(super) fn join(&mut self, first: u64, second: u64) -> bool {
         let (Some(a), Some(b)) = (self.path(first), self.path(second)) else {
             return false;
         };
-        if a == b || self.cell_around(&a) != self.cell_around(&b) {
+        if a == b || self.wall_around(&a) != self.wall_around(&b) {
             return false;
         }
         let (Some(to), Some(from)) = (self.text_at(&a), self.text_at(&b)) else {
@@ -320,6 +330,16 @@ impl Editor {
                 {
                     self.replace_whole(parent);
                 }
+                Some(Holder::Macro(_)) if blank && self.children(parent).len() == 1 => {
+                    self.replace_whole(parent);
+                }
+                Some(Holder::Column { .. }) => {
+                    let layout = &parent[..parent.len() - 1];
+                    let columns = self.children(layout).iter();
+                    if columns.flat_map(Node::children).all(Node::is_blank) {
+                        self.replace_whole(layout);
+                    }
+                }
                 _ => {}
             }
             return;
@@ -336,13 +356,18 @@ impl Editor {
         };
         let end = before_text.line.text.len();
         let previous = [parent, &[last - 1]].concat();
-        let closed = |kind: &Holder| matches!(kind, Holder::Table | Holder::Expand { .. });
+        let closed = |kind: &Holder| {
+            matches!(
+                kind,
+                Holder::Table | Holder::Expand { .. } | Holder::Layout | Holder::Macro(_)
+            )
+        };
         if self
             .node(&previous)
             .and_then(Node::kind)
             .is_some_and(closed)
         {
-            // Into the last cell, without its text joining what is there.
+            // Into the last cell or column, without its text joining what is there.
             if blank {
                 self.take(path);
             }
@@ -369,7 +394,7 @@ impl Editor {
         };
         let next_key = node.key();
         let is_text = matches!(node, Node::Text(_));
-        if self.cell_around(path) != self.cell_around(&next) {
+        if self.wall_around(path) != self.wall_around(&next) {
             // Out of a cell, or into a table. An empty line above a table can go.
             if blank && !alone && next.len() > path.len() {
                 self.take(path);
@@ -514,13 +539,14 @@ impl Editor {
                 _ => {}
             }
         }
+        let place = self.place(parent).unwrap_or(Place::Item);
         let Some(text) = self.text_mut(&path) else {
             return;
         };
         let mut after = text.split_off(head.at);
         match kind {
-            TextKind::Heading(_) if head.at == end => after.set_kind(TextKind::Paragraph),
-            TextKind::Heading(_) if head.at == 0 => text.set_kind(TextKind::Paragraph),
+            TextKind::Heading(_) if head.at == end => after.turn(TextKind::Paragraph, place),
+            TextKind::Heading(_) if head.at == 0 => text.turn(TextKind::Paragraph, place),
             TextKind::Task { .. } => after.set_kind(TextKind::Task { done: false }),
             _ => {}
         }
@@ -689,6 +715,8 @@ impl Editor {
         }
         self.selection = selection;
         let keys = keys(self);
+        let was_code = |key: &u64| self.text_with(*key).is_some_and(TextNode::is_code);
+        let were_code: Vec<u64> = keys.iter().copied().filter(was_code).collect();
         for key in &keys {
             if let Some(path) = self.path(*key) {
                 self.change_kind(&path, kind);
@@ -697,8 +725,11 @@ impl Editor {
         if !matches!(kind, TextKind::Code { .. }) || keys.len() < 2 {
             return;
         }
-        // Lines of code after each other are one block.
+        // Lines of code after each other are one block, but not with code from before.
         for pair in keys.windows(2).rev() {
+            if pair.iter().any(|key| were_code.contains(key)) {
+                continue;
+            }
             let [Some(a), Some(b)] = [pair[0], pair[1]].map(|key| self.path(key)) else {
                 continue;
             };
@@ -738,9 +769,9 @@ impl Editor {
             _ => "paragraph",
         };
         let place = path.split_last().and_then(|(_, parent)| self.place(parent));
-        if !place.is_some_and(|place| place.takes(name)) {
+        let Some(place) = place.filter(|place| place.takes(name)) else {
             return;
-        }
+        };
         let Some(text) = self.text_at(path).filter(|text| text.kind != *kind) else {
             return;
         };
@@ -761,7 +792,7 @@ impl Editor {
         }
         if let Some(text) = self.text_mut(path) {
             text.line = code.unwrap_or_else(|| std::mem::take(&mut text.line));
-            text.set_kind(kind.clone());
+            text.turn(kind.clone(), place);
         }
     }
 
@@ -806,7 +837,7 @@ impl Editor {
 
     fn wrap(&mut self, holder: Option<Holder>) {
         let Some(holder) = holder else {
-            return self.unwrap();
+            return self.unwrap_around();
         };
         match &holder {
             kind if kind.is_list() => return self.make_list(&holder),
@@ -837,8 +868,8 @@ impl Editor {
             _ => "expand",
         };
         while !self.place(&parent).is_some_and(|place| place.takes(name)) {
-            // Not out of a table cell.
-            if self.place(&parent) == Some(Place::Cell) {
+            // Not out of a table cell or a column.
+            if self.place(&parent).is_some_and(Place::is_closed) {
                 return;
             }
             let Some(last) = parent.pop() else {
@@ -853,21 +884,16 @@ impl Editor {
             return;
         };
         let nodes = self.children(&parent)[range.clone()].to_vec();
-        let stays = |node: &Node| inside.takes(node.name()) || matches!(node, Node::Text(_));
-        if !nodes.iter().all(stays) {
-            return;
-        }
-        let mut left = Vec::new();
-        let wrapped = fit(vec![Node::holder(holder, nodes)], place, &mut left);
-        if left.is_empty()
+        if nodes.iter().all(|node| fits_in(node, inside))
+            && let Some(wrapped) = fit_whole(Node::holder(holder, nodes), place)
             && let Some(children) = self.children_mut(&parent)
         {
-            children.splice(range, wrapped);
+            children.splice(range, [wrapped]);
         }
     }
 
     /// Takes the selected blocks out of the innermost holder that isn't a table.
-    fn unwrap(&mut self) {
+    fn unwrap_around(&mut self) {
         let Some((mut path, _)) = self.blocks() else {
             return;
         };
@@ -877,13 +903,14 @@ impl Editor {
                 Some(Holder::Quote | Holder::Panel(_) | Holder::Expand { .. }) => {
                     return self.unwrap_at(&path);
                 }
-                Some(Holder::Cell { .. }) => return,
+                Some(Holder::Cell { .. } | Holder::Column { .. } | Holder::Macro(_)) => return,
                 _ => path.pop(),
             };
         }
     }
 
     fn unsync(&mut self, key: u64, content: &[Node]) {
+        let content = without_comments(content, &|_| true);
         let Some(path) = self.path(key) else { return };
         let Some((last, outer)) = path.split_last() else {
             return;
@@ -911,13 +938,16 @@ impl Editor {
         self.put_caret(first, 0);
     }
 
-    fn unwrap_at(&mut self, path: &[usize]) {
+    pub(super) fn unwrap_at(&mut self, path: &[usize]) {
         let Some((last, outer)) = path.split_last() else {
             return;
         };
         let (Some(place), Some(holder)) = (self.place(outer), self.holder_at(path)) else {
             return;
         };
+        if !holder.children.iter().all(|node| fits_in(node, place)) {
+            return;
+        }
         let mut nodes = Vec::new();
         if let Holder::Expand { title } = &holder.kind
             && !title.is_empty()
@@ -982,51 +1012,14 @@ impl Editor {
         }
     }
 
+    /// Whether a new block can come where the caret is.
+    pub fn can_insert(&self, block: NewBlock) -> bool {
+        new_block(block).is_some_and(|node| self.can_put(node.name()))
+    }
+
     fn insert_block(&mut self, block: NewBlock) {
-        let paragraph = || vec![Node::blank()];
-        let node = match block {
-            NewBlock::Table { rows, columns } => {
-                let row = |header| {
-                    let cell = Holder::Cell {
-                        header,
-                        columns: 1,
-                        rows: 1,
-                    };
-                    let cells =
-                        (0..columns.clamp(1, 100)).map(|_| Node::holder(cell.clone(), paragraph()));
-                    Node::holder(Holder::Row, cells.collect())
-                };
-                let rows = (0..rows.clamp(1, 1000)).map(|i| row(i == 0));
-                Node::holder(Holder::Table, rows.collect())
-            }
-            NewBlock::Panel(kind) => Node::holder(Holder::Panel(kind), paragraph()),
-            NewBlock::Expand => {
-                let title = String::new();
-                Node::holder(Holder::Expand { title }, paragraph())
-            }
-            NewBlock::Rule => Node::whole(json!({"type": "rule"})),
-            NewBlock::Code => Node::text(TextKind::Code { language: None }, Line::default()),
-            NewBlock::Picture {
-                media,
-                name,
-                width,
-                height,
-            } => {
-                let mut attrs = json!({"type": "file", "id": media, "collection": ""});
-                if !name.is_empty() {
-                    attrs["alt"] = name.into();
-                }
-                if width > 0 && height > 0 {
-                    attrs["width"] = width.into();
-                    attrs["height"] = height.into();
-                }
-                picture(attrs)
-            }
-            NewBlock::File { media, name } => {
-                let attrs = json!({"type": "file", "id": media, "collection": "", "alt": name});
-                let media = json!({"type": "media", "attrs": attrs});
-                Node::whole(json!({"type": "mediaGroup", "content": [media]}))
-            }
+        let Some(node) = new_block(block) else {
+            return;
         };
         if !self.can_put(node.name()) {
             return;
@@ -1035,9 +1028,10 @@ impl Editor {
         self.put_block(node);
     }
 
-    /// Whether there is a place for a block here. Out of a table cell doesn't count: Jira has no
-    /// tables in tables, and nobody expects a new one somewhere else.
-    fn can_put(&self, name: &str) -> bool {
+    /// Whether there is a place for a block here, by Atlassian's name for it. Out of a table cell,
+    /// column or macro doesn't count: Jira has no tables in tables, and nobody expects a new one
+    /// somewhere else.
+    pub fn can_put(&self, name: &str) -> bool {
         // A selection is deleted first, and then the caret is where it started.
         let Some([(path, _), _]) = self.ends() else {
             return false;
@@ -1045,7 +1039,7 @@ impl Editor {
         for depth in (0..path.len()).rev() {
             match self.place(&path[..depth]) {
                 Some(place) if place.takes(name) => return true,
-                Some(Place::Cell) => return false,
+                Some(place) if place.is_closed() => return false,
                 _ => {}
             }
         }
@@ -1088,29 +1082,89 @@ impl Editor {
         let mut depth = path.len() - 1;
         loop {
             if let Some(place) = self.place(&path[..depth])
-                && (place == Place::Cell || nodes.iter().all(|node| place.takes(node.name())))
+                && (place.is_closed() || nodes.iter().all(|node| place.takes(node.name())))
             {
                 break;
             }
             depth = depth.checked_sub(1)?;
         }
         let place = self.place(&path[..depth])?;
-        let mut left = Vec::new();
+        // A table can have a macro in a cell.
+        let in_macro = self.is_in_macro(&path[..depth]);
+        let (mut left, nodes): (Vec<_>, _) = nodes
+            .into_iter()
+            .partition(|node| in_macro && has_macro(node));
         let nodes = fit(nodes, place, &mut left);
         let children = self.children_mut(&path[..depth])?;
         let (after, tail) = split(children, &path[depth..], head.at);
         children.extend(nodes);
         children.extend(after);
-        // A table cell doesn't take everything. The rest comes below the table.
+        // A table cell or column doesn't take everything. The rest comes below the whole block.
         if !left.is_empty() {
+            let mut rest = Vec::new();
+            let mut left = fit(left, Place::Document, &mut rest);
+            left.append(&mut rest);
             self.nodes.splice(path[0] + 1..path[0] + 1, left);
         }
         tail
     }
 }
 
-/// Removes everything between two leaves, but not the leaves themselves. Of a table that one of
-/// them is in, only the text of the cells goes.
+fn new_block(block: NewBlock) -> Option<Node> {
+    let paragraph = || vec![Node::blank()];
+    Some(match block {
+        NewBlock::Table { rows, columns } => {
+            let row = |header| {
+                let cell = Holder::Cell {
+                    header,
+                    columns: 1,
+                    rows: 1,
+                };
+                let cells =
+                    (0..columns.clamp(1, 100)).map(|_| Node::holder(cell.clone(), paragraph()));
+                Node::holder(Holder::Row, cells.collect())
+            };
+            let rows = (0..rows.clamp(1, 1000)).map(|i| row(i == 0));
+            Node::holder(Holder::Table, rows.collect())
+        }
+        NewBlock::Panel(kind) => Node::holder(Holder::Panel(kind), paragraph()),
+        NewBlock::Expand => {
+            let title = String::new();
+            Node::holder(Holder::Expand { title }, paragraph())
+        }
+        NewBlock::Rule => Node::whole(json!({"type": "rule"})),
+        NewBlock::Code => Node::text(TextKind::Code { language: None }, Line::default()),
+        NewBlock::Picture {
+            media,
+            name,
+            width,
+            height,
+        } => {
+            let mut attrs = json!({"type": "file", "id": media, "collection": ""});
+            if !name.is_empty() {
+                attrs["alt"] = name.into();
+            }
+            if width > 0 && height > 0 {
+                attrs["width"] = width.into();
+                attrs["height"] = height.into();
+            }
+            picture(attrs)
+        }
+        NewBlock::File { media, name } => {
+            let attrs = json!({"type": "file", "id": media, "collection": "", "alt": name});
+            let media = json!({"type": "media", "attrs": attrs});
+            Node::whole(json!({"type": "mediaGroup", "content": [media]}))
+        }
+        NewBlock::Layout(widths) => super::layouts::new_layout(&widths)?,
+        NewBlock::Macro { attrs, body } => match body {
+            true => Node::Holder(super::HolderNode::of_macro(attrs, paragraph()).into()),
+            false => Node::whole(json!({"type": "extension", "attrs": attrs})),
+        },
+    })
+}
+
+/// Removes everything between two leaves, but not the leaves themselves. Of a table or layout that
+/// one of them is in, only the text of the cells and columns goes.
 fn cut(nodes: &mut Vec<Node>, from: Option<&[usize]>, to: Option<&[usize]>) {
     let first = from.map(|path| path[0]);
     let last = to.map(|path| path[0]);
@@ -1139,7 +1193,6 @@ fn cut(nodes: &mut Vec<Node>, from: Option<&[usize]>, to: Option<&[usize]>) {
     }
     let start = first.map_or(0, |i| i + 1);
     let end = last.unwrap_or(nodes.len());
-    let is_part = |node: &Node| matches!(node.kind(), Some(Holder::Row | Holder::Cell { .. }));
     if nodes[start..end].iter().any(is_part) {
         nodes[start..end].iter_mut().for_each(empty_cells);
     } else {
@@ -1147,10 +1200,18 @@ fn cut(nodes: &mut Vec<Node>, from: Option<&[usize]>, to: Option<&[usize]>) {
     }
 }
 
+/// Part of a table or layout, which keeps its shape without it.
+pub(super) fn is_part(node: &Node) -> bool {
+    matches!(
+        node.kind(),
+        Some(Holder::Row | Holder::Cell { .. } | Holder::Column { .. })
+    )
+}
+
 pub(super) fn empty_cells(node: &mut Node) {
     if let Node::Holder(it) = node {
         let it = std::sync::Arc::make_mut(it);
-        if let Holder::Cell { .. } = it.kind {
+        if let Holder::Cell { .. } | Holder::Column { .. } = it.kind {
             it.children = vec![Node::blank()];
         } else {
             it.children.iter_mut().for_each(empty_cells);
@@ -1215,6 +1276,21 @@ fn split(nodes: &mut Vec<Node>, path: &[usize], at: usize) -> (Vec<Node>, Option
         node => nodes.extend(node),
     }
     (after, tail)
+}
+
+/// Whether a block can go in a holder with all that is in it. Text becomes a paragraph there if
+/// it has to.
+pub(super) fn fits_in(node: &Node, inside: Place) -> bool {
+    matches!(node, Node::Text(_)) || inside.takes(node.name()) && keeps_all(node, inside)
+}
+
+/// A block as one that a place takes, when nothing of it has to stay behind.
+pub(super) fn fit_whole(node: Node, place: Place) -> Option<Node> {
+    let mut left = Vec::new();
+    let mut nodes = fit(vec![node], place, &mut left);
+    (left.is_empty() && nodes.len() == 1)
+        .then(|| nodes.pop())
+        .flatten()
 }
 
 /// How deep the lists in a node go.

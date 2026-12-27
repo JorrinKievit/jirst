@@ -120,7 +120,9 @@ impl Editor {
         let Some(step) = self.history.undo.pop_back() else {
             return false;
         };
+        let before = self.nodes.clone();
         step.undo(&mut self.nodes);
+        self.note_comments(&before);
         self.after_step(step.before);
         self.history.redo.push(step);
         true
@@ -130,8 +132,10 @@ impl Editor {
         let Some(step) = self.history.redo.pop() else {
             return false;
         };
+        let before = self.nodes.clone();
         let old = step.at..step.at + step.old.len();
         self.nodes.splice(old, step.new.iter().cloned());
+        self.note_comments(&before);
         self.after_step(step.after);
         self.history.undo.push_back(step);
         true
@@ -173,6 +177,7 @@ impl Editor {
             anchor: self.fix(self.selection.anchor),
             head: self.fix(self.selection.head),
         };
+        self.note_comments(before);
     }
 }
 
@@ -232,7 +237,9 @@ fn settled(node: Node, odd: &[(u64, Odd)]) -> Option<Node> {
         .filter_map(|child| settled(child, odd))
         .collect();
     match &holder.kind {
-        Holder::Cell { .. } if holder.children.is_empty() => {
+        Holder::Cell { .. } | Holder::Column { .. } | Holder::Macro(_)
+            if holder.children.is_empty() =>
+        {
             holder.children.push(Node::blank());
         }
         // Someone wrote that title.

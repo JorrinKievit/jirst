@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{super::*, schema};
+use crate::adf::{Align, Width};
 
 /// Always the same numbers for the same seed.
 pub struct Random(u64);
@@ -92,8 +93,13 @@ fn block(random: &mut Random, place: Place, depth: usize, odd: bool) -> Value {
     } else {
         random.pick(&SIMPLE)
     };
-    if place == Place::Document && random.one_in(15) {
-        kind = random.pick(&["syncBlock", "layoutSection", "bodiedExtension"]);
+    if matches!(place, Place::Document | Place::Column) && random.one_in(8) {
+        kind = random.pick(&[
+            "syncBlock",
+            "layoutSection",
+            "layoutSection",
+            "bodiedExtension",
+        ]);
     }
     if !place.takes(kind) {
         kind = "paragraph";
@@ -118,10 +124,15 @@ fn block(random: &mut Random, place: Place, depth: usize, odd: bool) -> Value {
         }
         "bodiedExtension" => json!({"type": kind,
             "attrs": {"extensionKey": id, "extensionType": "com.example"},
-            "content": [{"type": "paragraph"}]}),
+            "content": blocks(random, Place::Macro, depth + 1, odd)}),
         "layoutSection" => {
-            let column = json!({"type": "layoutColumn", "attrs": {"width": 50}, "content": [{"type": "paragraph"}]});
-            json!({"type": kind, "content": [column, column]})
+            let columns: Vec<_> = (0..random.below(5) + 1)
+                .map(|_| {
+                    let content = blocks(random, Place::Column, depth + 2, odd);
+                    json!({"type": "layoutColumn", "attrs": {"width": 20}, "content": content})
+                })
+                .collect();
+            json!({"type": kind, "content": columns})
         }
         "bulletList" | "orderedList" => {
             let items: Vec<_> = (0..random.below(3) + 1)
@@ -255,6 +266,11 @@ fn inline(random: &mut Random, odd: bool) -> Value {
                 2 => json!([{"type": "link", "attrs": {"href": "https://example.com"}}]),
                 3 => json!([{"type": "textColor", "attrs": {"color": "#ff5630"}}]),
                 4 if odd => json!([{"type": "sparkle"}]),
+                4 | 5 => {
+                    let id = random.below(4).to_string();
+                    json!([{"type": "annotation",
+                        "attrs": {"id": id, "annotationType": "inlineComment"}}])
+                }
                 _ => return json!({"type": "text", "text": text}),
             };
             json!({"type": "text", "text": text, "marks": marks})
@@ -345,7 +361,7 @@ fn act(random: &mut Random, editor: &Editor) -> Act {
                 url: "https://example.com".into(),
             },
         ])),
-        25 => Act::InsertBlock(match random.below(6) {
+        25 => Act::InsertBlock(match random.below(8) {
             0 => NewBlock::Table {
                 rows: 2,
                 columns: 2,
@@ -358,6 +374,11 @@ fn act(random: &mut Random, editor: &Editor) -> Act {
                 name: "a.png".into(),
                 width: 40,
                 height: 30,
+            },
+            5 => NewBlock::Layout(vec![100. / 3.; random.below(5) + 1]),
+            6 => NewBlock::Macro {
+                attrs: json!({"extensionType": "com.example", "extensionKey": "new"}),
+                body: random.one_in(2),
             },
             _ => NewBlock::Code,
         }),
@@ -374,6 +395,141 @@ fn act(random: &mut Random, editor: &Editor) -> Act {
             below: random.one_in(2),
         },
     }
+}
+
+/// The keys of a block and maybe the ones after it.
+fn some_blocks(random: &mut Random, editor: &Editor) -> Vec<u64> {
+    let mut nodes = editor.nodes();
+    loop {
+        let at = random.below(nodes.len());
+        let node = &nodes[at];
+        if node.children().is_empty() || random.one_in(3) {
+            let end = (at + 1 + random.below(3)).min(nodes.len());
+            return nodes[at..end].iter().map(Node::key).collect();
+        }
+        nodes = node.children();
+    }
+}
+
+fn tables(nodes: &[Node]) -> usize {
+    let one = |node: &Node| usize::from(node.name() == "table") + tables(node.children());
+    nodes.iter().map(one).sum()
+}
+
+fn macros(nodes: &[Node]) -> Vec<u64> {
+    let of_node = |node: &Node| {
+        let is_macro = matches!(node.name(), "extension" | "bodiedExtension");
+        let mut out = macros(node.children());
+        out.extend(is_macro.then(|| node.key()));
+        out
+    };
+    nodes.iter().flat_map(of_node).collect()
+}
+
+/// What isn't an act. Gives its name, and whether every letter has to be there after it.
+fn change(random: &mut Random, editor: &mut Editor) -> (String, bool, Result<(), Refused>) {
+    let blocks = some_blocks(random, editor);
+    let near = some_blocks(random, editor)[0];
+    let widths = vec![100. / 3.; random.below(5) + 1];
+    let on = random.one_in(2);
+    let find = Find {
+        words: random.pick(&["o", "TWO", "-", "\u{301}"]).into(),
+        ..Find::default()
+    };
+    let to = [
+        To::Up,
+        To::Down,
+        To::Before(near),
+        To::After(near),
+        To::LeftOf(near),
+        To::RightOf(near),
+    ];
+    let turns = [
+        Turn::Text(TextKind::Paragraph),
+        Turn::Text(TextKind::Heading(3)),
+        Turn::Text(TextKind::Code { language: None }),
+        Turn::Into(Holder::Bullets),
+        Turn::Into(Holder::Numbers { first: 1 }),
+        Turn::Into(Holder::Tasks),
+        Turn::Into(Holder::Decisions),
+        Turn::Into(Holder::Quote),
+        Turn::Into(Holder::Panel(PanelKind::Note)),
+        Turn::Into(Holder::Expand {
+            title: String::new(),
+        }),
+    ];
+    let excerpt = json!({"extensionType": "com.example", "extensionKey": "excerpt"});
+    let columns = editor.nodes().iter().find_map(|node| match node {
+        Node::Holder(it) if it.kind == Holder::Table => Some((it.key, Grid::of(it).columns)),
+        _ => None,
+    });
+    let (name, keeps, result) = match random.below(22) {
+        0 | 1 => ("set_layout", true, editor.set_layout(&widths)),
+        2 => ("add_column", true, editor.add_column(on)),
+        3 => ("remove_column", true, editor.remove_column()),
+        4 => {
+            let align = random.pick(&[Align::Start, Align::Center, Align::End]);
+            ("set_align", true, editor.set_align(align))
+        }
+        5 | 6 => ("indent", true, editor.indent(on)),
+        7 => ("set_small", true, editor.set_small(on)),
+        8 => {
+            let width = random.pick(&[Width::Text, Width::Wide, Width::Full]);
+            ("set_width", true, editor.set_width(near, width, None))
+        }
+        9 => ("wrap_in_macro", true, editor.wrap_in_macro(excerpt)),
+        10 => ("unwrap", true, editor.unwrap(near)),
+        11 | 12 => {
+            let to = random.pick(&to);
+            ("move_block", true, editor.move_block(&blocks, to))
+        }
+        13 => ("copy_block", false, editor.copy_block(&blocks)),
+        14 | 15 => {
+            let turn = random.pick(&turns);
+            // A title goes when an expand gets another one.
+            let keeps = !matches!(turn, Turn::Into(Holder::Expand { .. }));
+            ("turn_into", keeps, editor.turn_into(&blocks, turn))
+        }
+        16 => {
+            editor.replace_all(&find, random.pick(&["", "x", "日本"]));
+            ("replace_all", false, Ok(()))
+        }
+        17 => match random.below(3) {
+            0 => ("merge_cells", true, editor.merge_cells()),
+            1 => ("split_cell", true, editor.split_cell()),
+            _ => ("sort_rows", true, editor.sort_rows(on)),
+        },
+        18 => {
+            let hit = editor.find(&find).into_iter().next();
+            let result =
+                hit.map(|hit| editor.replace(&hit, &find, random.pick(&["", "x", "日本"])));
+            ("replace", false, result.unwrap_or(Ok(())))
+        }
+        19 => {
+            let macros = macros(editor.nodes());
+            let at = Spot {
+                text: if macros.is_empty() {
+                    near
+                } else {
+                    random.pick(&macros)
+                },
+                at: 0,
+            };
+            let result = editor.set_macro(at, json!({"depth": random.below(9)}));
+            ("set_macro", true, result)
+        }
+        20 => (
+            "set_cell_colour",
+            true,
+            editor.set_cell_colour(on.then_some("#deebff")),
+        ),
+        _ => {
+            let (key, columns) = columns.unwrap_or((near, 1));
+            let widths: Vec<f32> = (0..columns).map(|at| at as f32 * 40.).collect();
+            ("set_widths", true, editor.set_widths(key, &widths))
+        }
+    };
+    (name.into(), keeps, result)
 }
 
 fn spot(random: &mut Random, editor: &Editor) -> Spot {
@@ -458,6 +614,8 @@ pub fn many_acts(seed: u64, acts: usize) {
             let steps = editor.history_len();
             let name = act_name(&act);
             let shown = super::show(&editor);
+            let tables_before = tables(&editor.nodes);
+            let mut keeps_tables = matches!(act, Act::Wrap(_) | Act::Kind(_));
             let words_before = words(&json!({"content": json(&editor.nodes)}));
             let is_caret = editor.selection.anchor == editor.selection.head;
             let keeps = match &act {
@@ -474,11 +632,29 @@ pub fn many_acts(seed: u64, acts: usize) {
                 Act::Enter | Act::LineBreak | Act::InsertBlock(_) => is_caret,
                 _ => false,
             };
-            let is_typing = matches!(act, Act::Type(_) | Act::Compose { .. });
-            editor.act(act, now);
+            let mut is_typing = matches!(act, Act::Type(_) | Act::Compose { .. });
+            let (mut name, mut keeps) = (name, keeps);
+            // Some of these put blocks in another order.
+            let mut in_order = true;
+            if random.one_in(3) {
+                let result;
+                (name, keeps, result) = change(&mut random, &mut editor);
+                (is_typing, in_order) = (false, false);
+                keeps_tables = name != "copy_block";
+                if result.is_err() {
+                    assert_eq!(json(&editor.nodes), json(&before.0), "{name}");
+                    assert_eq!((editor.selection, editor.history_len()), (before.1, steps));
+                }
+            } else {
+                editor.act(act, now);
+            }
             done += 1;
             let after = editor.as_document(&editor.nodes);
-            schema::check(&after);
+            assert!(
+                schema::is_fine(&after),
+                "{name}\n{shown}\n{}",
+                super::show(&editor)
+            );
             let is_known = |block: &adf::Block| !matches!(block, adf::Block::Unknown { .. });
             assert!(adf::read(&after).iter().all(is_known), "{after:#}");
             for spot in [editor.selection.anchor, editor.selection.head] {
@@ -496,7 +672,19 @@ pub fn many_acts(seed: u64, acts: usize) {
                 editor.redo();
                 assert_eq!(editor.as_document(&editor.nodes), after);
             }
-            let words = words(&after);
+            assert!(
+                !keeps_tables || tables(&editor.nodes) == tables_before,
+                "{name}: a table fell apart\n{shown}\n{}",
+                super::show(&editor)
+            );
+            let letters = |words: String| {
+                let mut all: Vec<char> = words.chars().collect();
+                if !in_order {
+                    all.sort();
+                }
+                all.into_iter().collect::<String>()
+            };
+            let (words_before, words) = (letters(words_before), letters(words(&after)));
             assert!(
                 !keeps || words == words_before,
                 "{name}\n{words_before}\n{words}\n{shown}\n{}",
@@ -505,6 +693,7 @@ pub fn many_acts(seed: u64, acts: usize) {
         }
         while editor.undo() {}
         assert!(!editor.changed());
+        assert_eq!(editor.take_lost(), None);
         assert_eq!(editor.as_document(&editor.nodes), document);
     }
 }

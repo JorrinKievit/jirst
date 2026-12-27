@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
-    Pixels, Role, SharedString, Window,
+    Pixels, Role, SharedString, Stateful, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
@@ -12,6 +12,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         scroll::Scrollbar,
+        tooltip::Tooltip,
         v_flex,
     },
     div, fill,
@@ -29,7 +30,7 @@ use super::{
 use crate::{
     panel::rich_text::{self, DEEPEST, ITEM_GAP, code, indent, marker, panel, quote},
     theme::{ActiveRoles, selection},
-    ui::{READING, title},
+    ui::{LONG_NAME, READING, title},
 };
 
 /// The height of a line of text.
@@ -207,9 +208,61 @@ impl RichText {
             }
             Holder::Expand { title } => self.expand(node, title, inside, window, cx),
             Holder::Table => self.table(node, inside, window, cx),
-            Holder::Item | Holder::Decisions | Holder::Row | Holder::Cell { .. } => {
-                self.blocks(nodes, inside, window, cx).into_any_element()
+            Holder::Macro(_) => {
+                let name = SharedString::from(macro_name(node.attrs()));
+                let words = div().min_w_0().truncate().child(name.clone());
+                let words = with_whole_name(words.id(("macro-name", node.key)), &name);
+                let title = text_style(&TextKind::Paragraph, h_flex(), cx)
+                    .gap_2()
+                    .text_color(cx.roles().text_muted)
+                    .child(Icon::new(IconName::Puzzle).size_4().flex_shrink_0())
+                    .child(words.test_support());
+                let blocks = self.blocks(nodes, inside, window, cx);
+                v_flex()
+                    .id(("macro", node.key))
+                    .role(Role::Group)
+                    .aria_label(name)
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.roles().sunken)
+                    .child(title)
+                    .child(blocks)
+                    .test_support()
+                    .into_any_element()
             }
+            // Columns are below each other, as in the panel.
+            Holder::Layout => {
+                let columns = nodes.iter().enumerate().map(|(at, column)| {
+                    let name = format!("Column {} of {}", at + 1, nodes.len());
+                    let above = at.checked_sub(1).and_then(|above| nodes.get(above));
+                    let block = self.block(column, inside, window, cx);
+                    div()
+                        .id(("column", column.key()))
+                        .role(Role::Group)
+                        .aria_label(name)
+                        .w_full()
+                        .pt(gap(above, column))
+                        .child(block)
+                        .test_support()
+                });
+                let columns: Vec<_> = columns.collect();
+                v_flex()
+                    .id(("columns", node.key))
+                    .role(Role::Group)
+                    .aria_label("Columns")
+                    .w_full()
+                    .min_w_0()
+                    .children(columns)
+                    .test_support()
+                    .into_any_element()
+            }
+            Holder::Item
+            | Holder::Decisions
+            | Holder::Row
+            | Holder::Cell { .. }
+            | Holder::Column { .. } => self.blocks(nodes, inside, window, cx).into_any_element(),
         }
     }
 
@@ -360,7 +413,9 @@ impl RichText {
         let (icon, name) = whole_name(node);
         // ponytail: read again for every frame, here and for the gaps around it. Keep it per block
         // if a text full of them is slow.
-        let content = match look::whole(node) {
+        let shown = look::whole(node);
+        let is_named = shown.is_none();
+        let content = match shown {
             Some(blocks) => {
                 let id = ("shown", node.key);
                 rich_text::RichText::new(id, blocks.into(), self.about.pictures.clone())
@@ -408,7 +463,8 @@ impl RichText {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_drop(cx.listener(Self::drop))
             .child(mark)
-            .children(why);
+            .children(why)
+            .when(is_named, |it| with_whole_name(it, &name));
         text_style(&TextKind::Paragraph, div(), cx)
             .id(("whole", node.key))
             .role(Role::Figure)
@@ -472,17 +528,38 @@ fn mark_whole(
     .inset_0()
 }
 
+fn words(value: &Value) -> Option<String> {
+    let text = value.as_str().map(str::trim);
+    text.filter(|text| !text.is_empty()).map(String::from)
+}
+
+fn with(what: &str, name: Option<String>) -> String {
+    match name {
+        Some(name) => format!("{what}: {name}"),
+        None => what.into(),
+    }
+}
+
+/// A tooltip with all of a name that may be cut off.
+fn with_whole_name(it: Stateful<Div>, name: &SharedString) -> Stateful<Div> {
+    let name = name.clone();
+    it.when(name.len() >= LONG_NAME, |it| {
+        it.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+    })
+}
+
+/// What a macro is called, with or without text in it.
+fn macro_name(attrs: &Value) -> String {
+    let title = words(&attrs["parameters"]["macroMetadata"]["title"]);
+    let name = title
+        .or_else(|| words(&attrs["text"]))
+        .or_else(|| words(&attrs["extensionKey"]));
+    with("Add-on", name)
+}
+
 /// What a grey block is, in words.
 fn whole_name(node: &WholeNode) -> (IconName, SharedString) {
     let attrs = &node.raw["attrs"];
-    let words = |value: &Value| {
-        let text = value.as_str().map(str::trim);
-        text.filter(|text| !text.is_empty()).map(String::from)
-    };
-    let with = |what: &str, name: Option<String>| match name {
-        Some(name) => format!("{what}: {name}"),
-        None => what.into(),
-    };
     let (icon, name) = match node.name.as_str() {
         "rule" => (IconName::Minus, "Divider".into()),
         "mediaSingle" => {
@@ -495,11 +572,7 @@ fn whole_name(node: &WholeNode) -> (IconName, SharedString) {
         "blockCard" | "embedCard" => (IconName::Link, with("Link", words(&attrs["url"]))),
         "taskList" => (IconName::SquareCheck, "Action items".into()),
         "extension" | "bodiedExtension" | "multiBodiedExtension" => {
-            let title = words(&attrs["parameters"]["macroMetadata"]["title"]);
-            let name = title
-                .or_else(|| words(&attrs["text"]))
-                .or_else(|| words(&attrs["extensionKey"]));
-            (IconName::Puzzle, with("Add-on", name))
+            (IconName::Puzzle, macro_name(attrs))
         }
         "syncBlock" | "bodiedSyncBlock" => (IconName::RefreshCw, "Synced block".into()),
         _ => (IconName::Puzzle, "Jirst can't edit this yet".into()),

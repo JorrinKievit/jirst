@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::adf::same;
 
+mod pages;
 mod random;
 mod schema;
 
@@ -92,6 +93,14 @@ impl Short<'_> {
             },
             "table" => Holder::Table,
             "tr" => Holder::Row,
+            "cols" => Holder::Layout,
+            "col" => Holder::Column { width: 50. },
+            "macro" => {
+                let children = self.nodes();
+                let attrs = json!({"extensionType": "com.example", "extensionKey": "excerpt",
+                    "parameters": {"macroParams": {"name": {"value": "x"}}}});
+                return Node::Holder(HolderNode::of_macro(attrs, children).into());
+            }
             _ if name.starts_with("th") => cell(&name[2..], true),
             _ if name.starts_with("td") => cell(&name[2..], false),
             _ => match number("ol") {
@@ -138,6 +147,11 @@ impl Short<'_> {
                     let (name, rest) = self.rest.split_once(':').unwrap();
                     self.rest = rest;
                     let mark = match name {
+                        "1" | "2" => {
+                            marks.push(json!({"type": "annotation", "attrs": {
+                                "id": name, "annotationType": "inlineComment"}}));
+                            continue;
+                        }
                         "b" => Mark::Bold,
                         "i" => Mark::Italic,
                         "s" => Mark::Strike,
@@ -230,6 +244,8 @@ fn show_node(node: &Node, selection: Option<Selection>) -> String {
                     (marks.strike, "<s:"),
                     (marks.underline, "<u:"),
                     (marks.code, "<c:"),
+                    (marks.comments.iter().any(|id| id == "1"), "<1:"),
+                    (marks.comments.iter().any(|id| id == "2"), "<2:"),
                 ]
                 .into_iter()
                 .filter_map(|(on, name)| on.then_some(name))
@@ -280,6 +296,9 @@ fn show_node(node: &Node, selection: Option<Selection>) -> String {
                     columns,
                     rows,
                 } => cell(if *header { "th" } else { "td" }, *columns, *rows),
+                Holder::Layout => "cols".into(),
+                Holder::Column { .. } => "col".into(),
+                Holder::Macro(_) => "macro".into(),
             };
             format!("{name}({})", show_nodes(&it.children, selection))
         }
@@ -446,14 +465,14 @@ fn the_rest_stays() {
     assert!(!editor.changed());
 }
 
-/// Columns look like text you can change. Only Backspace and Delete take them away.
+/// Tabs look like text you can change. Only Backspace and Delete take them away.
 #[test]
 fn typing_keeps_whole_text() {
     let text = json!({"type": "paragraph", "content": [{"type": "text", "text": "a"}]});
-    let columns = json!({"type": "layoutSection", "content": [
-        {"type": "layoutColumn", "attrs": {"width": 100}, "content": [text]}]});
+    let tabs = json!({"type": "multiBodiedExtension", "attrs": {"extensionKey": "tabs"}, "content": [
+        {"type": "extensionFrame", "content": [text]}]});
     let rule = json!({"type": "rule"});
-    for (block, stays) in [(columns, true), (rule, false)] {
+    for (block, stays) in [(tabs, true), (rule, false)] {
         let document = doc(json!([block]));
         let mut editor = Editor::new(Some(&document));
         let key = editor.nodes()[0].key();
@@ -479,7 +498,7 @@ fn typing_keeps_whole_text() {
         }
         editor.act(Act::Back(By::Letter), Instant::now());
         let left = editor.document().unwrap_or_default().to_string();
-        assert!(!left.contains("layoutSection"));
+        assert!(!left.contains("multiBodiedExtension"));
     }
 }
 
@@ -1900,9 +1919,16 @@ fn copy_and_paste_is_the_same() {
                 at: len(last),
             },
         });
+        if editor.selection.anchor == editor.selection.head {
+            // One block without words, so nothing is selected.
+            continue;
+        }
         let copied = editor.copy();
         let mut other = Editor::new(None);
         other.act(Act::Paste(copied.nodes), Instant::now());
+        // Comments stay on their own page.
+        let mut document = document;
+        comments::clean(&mut document, &|_| true);
         let pasted = other.document().unwrap_or(Value::Null);
         assert!(
             same(&pasted, &doc(document["content"].clone())),

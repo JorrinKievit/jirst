@@ -4,7 +4,8 @@ use std::ops::Range;
 
 use super::{
     Act, Editor, TextNode,
-    act::{empty_cells, web_address},
+    act::{empty_cells, is_part, web_address},
+    comments::without_comments,
     html,
     line::Line,
     lists::same_list,
@@ -28,8 +29,10 @@ pub struct Copied {
 
 impl Copied {
     /// As a text of its own. Pictures belong to their work item, so their names take their place.
+    /// Comments belong to their page.
     pub fn document(&self) -> serde_json::Value {
         let nodes = with_new_pictures(self.nodes.clone(), &mut |_, _| None);
+        let nodes = without_comments(&nodes, &|_| true);
         let content: Vec<_> = nodes.iter().map(Node::json).collect();
         serde_json::json!({"type": "doc", "version": 1, "content": content})
     }
@@ -103,7 +106,7 @@ fn in_document(content: Vec<serde_json::Value>) -> Vec<Node> {
     nodes
 }
 
-fn depth(node: &Node) -> usize {
+pub(super) fn depth(node: &Node) -> usize {
     1 + node.children().iter().map(depth).max().unwrap_or(0)
 }
 
@@ -127,7 +130,7 @@ impl Editor {
     }
 
     /// The selected part of the document, with whole tables.
-    fn selected(&self) -> Vec<Node> {
+    pub(super) fn selected(&self) -> Vec<Node> {
         let Some([(from, start), (to, end)]) = self.ends() else {
             return Vec::new();
         };
@@ -314,13 +317,12 @@ type End<'a> = Option<(&'a [usize], usize)>;
 
 /// The part of some blocks between two places.
 fn keep(nodes: &[Node], from: End, to: End) -> Vec<Node> {
-    let is_part = |node: &Node| matches!(node.kind(), Some(Holder::Row | Holder::Cell { .. }));
     let first = from.map_or(0, |(path, _)| path[0]);
     let last = to.map_or(nodes.len(), |(path, _)| path[0] + 1);
     let mut out = Vec::new();
     for (i, node) in nodes.iter().enumerate() {
         if !(first..last).contains(&i) {
-            // A table keeps its shape.
+            // A table or layout keeps its shape.
             if is_part(node) {
                 let mut node = node.clone();
                 empty_cells(&mut node);
@@ -357,7 +359,7 @@ fn keep(nodes: &[Node], from: End, to: End) -> Vec<Node> {
                 let to = to.as_ref().map(|(path, at)| (&path[..], *at));
                 let mut children = keep(&it.children, from, to);
                 if children.is_empty() {
-                    if !matches!(it.kind, Holder::Cell { .. }) {
+                    if !matches!(it.kind, Holder::Cell { .. } | Holder::Column { .. }) {
                         continue;
                     }
                     children.push(Node::blank());

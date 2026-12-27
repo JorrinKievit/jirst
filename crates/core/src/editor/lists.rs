@@ -46,7 +46,7 @@ impl Editor {
         range
     }
 
-    pub(super) fn indent(&mut self) {
+    pub(super) fn indent_items(&mut self) {
         if self.indent_code(true) {
             return;
         }
@@ -256,7 +256,7 @@ impl Editor {
                 list.pop();
                 place = self.place(&list[..list.len() - 1]);
             }
-            let Some(changed) = self.holder_at(&list).and_then(|it| turn_into(it, kind)) else {
+            let Some(changed) = self.holder_at(&list).and_then(|it| list_into(it, kind)) else {
                 return;
             };
             if place.is_some_and(|place| place.takes(changed_name(kind)))
@@ -277,32 +277,12 @@ impl Editor {
             return;
         }
         let nodes = self.children(&parent)[range.clone()].to_vec();
-        let mut out: Vec<Node> = Vec::new();
         // The list right before it goes on.
         let before = range.start.checked_sub(1);
         let before = before.and_then(|i| self.children(&parent).get(i));
         let before = before.filter(|node| node.kind().is_some_and(|it| goes_on(it, node, kind)));
         let start = range.start - usize::from(before.is_some());
-        out.extend(before.cloned());
-        for node in nodes {
-            let items = match &node {
-                Node::Text(_) => to_items(&node, kind),
-                Node::Holder(it) if it.kind.is_list() => {
-                    turn_into(it, kind).map(|list| list.children)
-                }
-                _ => None,
-            };
-            let Some(items) = items else {
-                out.push(node);
-                continue;
-            };
-            match out.last_mut() {
-                Some(Node::Holder(last)) if same_list(&last.kind, kind) => {
-                    Arc::make_mut(last).children.extend(items);
-                }
-                _ => out.push(Node::holder(kind.clone(), items)),
-            }
-        }
+        let out = as_list(before.cloned(), nodes, kind);
         if let Some(children) = self.children_mut(&parent) {
             children.splice(start..range.end, out);
         }
@@ -398,13 +378,36 @@ fn goes_on(before: &Holder, node: &Node, new: &Holder) -> bool {
     }
 }
 
-fn changed_name(kind: &Holder) -> &'static str {
+pub(super) fn changed_name(kind: &Holder) -> &'static str {
     match kind {
         Holder::Bullets => "bulletList",
         Holder::Numbers { .. } => "orderedList",
         Holder::Tasks => "taskList",
         _ => "decisionList",
     }
+}
+
+/// Blocks as items of lists, behind a list that goes on. What can't be an item stays between them.
+pub(super) fn as_list(before: Option<Node>, nodes: Vec<Node>, kind: &Holder) -> Vec<Node> {
+    let mut out: Vec<Node> = before.into_iter().collect();
+    for node in nodes {
+        let items = match &node {
+            Node::Text(_) => to_items(&node, kind),
+            Node::Holder(it) if it.kind.is_list() => list_into(it, kind).map(|list| list.children),
+            _ => None,
+        };
+        let Some(items) = items else {
+            out.push(node);
+            continue;
+        };
+        match out.last_mut() {
+            Some(Node::Holder(last)) if same_list(&last.kind, kind) => {
+                Arc::make_mut(last).children.extend(items);
+            }
+            _ => out.push(Node::holder(kind.clone(), items)),
+        }
+    }
+    out
 }
 
 /// A block of text as items of a list.
@@ -430,7 +433,7 @@ fn to_text(mut text: Arc<TextNode>, list: &Holder) -> Node {
 }
 
 /// A list as one of another kind, or `None` when something would get lost.
-fn turn_into(list: &HolderNode, kind: &Holder) -> Option<HolderNode> {
+pub(super) fn list_into(list: &HolderNode, kind: &Holder) -> Option<HolderNode> {
     let is_text = |kind: &Holder| matches!(kind, Holder::Tasks | Holder::Decisions);
     let mut out = list.clone();
     if !is_text(&list.kind) && !is_text(kind) {
@@ -442,7 +445,7 @@ fn turn_into(list: &HolderNode, kind: &Holder) -> Option<HolderNode> {
         match child {
             // Tasks have the nested ones after them, and other lists have them inside the item.
             Node::Holder(it) if it.kind == Holder::Tasks => {
-                let nested = turn_into(it, kind)?;
+                let nested = list_into(it, kind)?;
                 match items.last_mut() {
                     _ if *kind == Holder::Decisions => items.extend(nested.children),
                     Some(Node::Holder(item)) => {
@@ -472,7 +475,7 @@ fn turn_into(list: &HolderNode, kind: &Holder) -> Option<HolderNode> {
                         },
                         Node::Holder(it) => {
                             items.extend(text.take().map(|it| to_text(it, kind)));
-                            let list = turn_into(it, kind)?;
+                            let list = list_into(it, kind)?;
                             if *kind == Holder::Tasks && !items.is_empty() {
                                 items.push(Node::Holder(list.into()));
                             } else {

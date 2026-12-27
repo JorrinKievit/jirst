@@ -2,10 +2,16 @@
 //! It knows nothing about the screen.
 
 mod act;
+mod blocks;
+mod comments;
+mod find;
 mod history;
 pub(crate) mod html;
+mod layouts;
 mod line;
 mod lists;
+mod look;
+mod macros;
 mod paste;
 mod steps;
 mod table;
@@ -15,7 +21,7 @@ mod typing;
 #[cfg(test)]
 mod tests;
 
-use std::{ops::Range, time::Instant};
+use std::{collections::HashMap, ops::Range, time::Instant};
 
 use serde_json::{Value, json};
 
@@ -24,10 +30,13 @@ pub use self::paste::from_html;
 pub(crate) use self::paste::{fit_page, from_html_file};
 pub use self::{
     act::web_address,
+    blocks::{Heading, To, Turn},
+    comments::Lost,
+    find::{Find, Hit},
     line::{ATOM, Atom, Line, Span},
     paste::{Copied, read_paste, with_new_pictures, without_sources},
     table::{Area, Grid},
-    tree::{Holder, HolderNode, Node, TextKind, TextNode, WholeNode},
+    tree::{Holder, HolderNode, Node, TextKind, TextNode, Whole, WholeNode},
 };
 use self::{
     history::History,
@@ -48,6 +57,10 @@ pub struct Editor {
     /// What an input method is still working on.
     composing: Option<(u64, Range<usize>)>,
     history: History,
+    /// How many letters with a comment were removed, by the id of the comment.
+    missing: HashMap<String, usize>,
+    /// The comments that lost their words, until somebody asks.
+    lost: Vec<String>,
     /// One line without formatting.
     plain: bool,
 }
@@ -156,11 +169,38 @@ pub enum NewBlock {
         width: u32,
         height: u32,
     },
+    /// Columns with these widths in percent, 2 to 5 of them.
+    Layout(Vec<f32>),
+    /// A macro, from its attributes as they are in the document.
+    Macro {
+        attrs: Value,
+        /// Whether there is text in it.
+        body: bool,
+    },
     /// Another file of this work item, by the same two.
     File {
         media: String,
         name: String,
     },
+}
+
+/// Why nothing happened. The document is as it was.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Refused {
+    /// What it was about isn't there, such as a table.
+    Nothing,
+    /// Jira and Confluence don't allow it in this place.
+    NotAllowed,
+    /// There is nothing further that way.
+    Edge,
+    /// A layout has 2 to 5 columns.
+    Columns,
+    /// A cell over several rows or columns is in the way.
+    MergedCells,
+    /// Too many blocks in each other.
+    TooDeep,
+    /// Something that isn't text would get lost.
+    WouldLose,
 }
 
 /// About the cells that the selection is in.
@@ -204,6 +244,8 @@ impl Editor {
             next_marks: None,
             composing: None,
             history: History::default(),
+            missing: HashMap::new(),
+            lost: Vec::new(),
             plain: false,
         }
     }
@@ -298,6 +340,27 @@ impl Editor {
         self.apply(act);
         self.settle(&before.0);
         self.record(before, false);
+    }
+
+    /// Something that is one step of undo, or that is refused and then changes nothing.
+    fn once<T>(
+        &mut self,
+        change: impl FnOnce(&mut Editor) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        if self.plain {
+            return Err(Refused::NotAllowed);
+        }
+        let before = (self.nodes.clone(), self.selection);
+        let typing = (self.next_marks.clone(), self.composing.take());
+        let done = change(self);
+        if done.is_err() {
+            (self.nodes, self.selection) = before;
+            (self.next_marks, self.composing) = typing;
+            return done;
+        }
+        self.settle(&before.0);
+        self.record(before, false);
+        done
     }
 
     pub fn selection(&self) -> Selection {

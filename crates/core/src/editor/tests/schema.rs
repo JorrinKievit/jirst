@@ -5,8 +5,21 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 
-static SCHEMA: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(include_str!("adf-schema.json")).unwrap());
+static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    let mut schema: Value = serde_json::from_str(include_str!("adf-schema.json")).unwrap();
+    // Confluence takes 1 to 5 columns, measured in block C04. The schema says 2 or 3.
+    let columns =
+        &mut schema["definitions"]["layoutSection_full_node"]["allOf"][1]["properties"]["content"];
+    assert_eq!(columns["maxItems"], 3);
+    columns["minItems"] = 1.into();
+    columns["maxItems"] = 5.into();
+    schema
+});
+
+/// Whether it can be in a text.
+pub fn is_fine(document: &Value) -> bool {
+    fits(document, &SCHEMA["definitions"]["doc_node"]).is_ok()
+}
 
 #[track_caller]
 pub fn check(document: &Value) {

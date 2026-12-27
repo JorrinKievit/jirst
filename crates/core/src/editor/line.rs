@@ -4,6 +4,7 @@ use std::{ops::Range, sync::Arc};
 
 use serde_json::{Value, json};
 
+use super::comments;
 use crate::adf::{self, Inline, Marks};
 
 /// What stands in the text for a mention, date and so on.
@@ -152,6 +153,19 @@ impl Line {
         atom.raw = Arc::new(raw);
     }
 
+    /// Takes away the ids that a macro has only once in a document. Gives whether there were any.
+    pub(super) fn forget_ids(&mut self) -> bool {
+        let mut found = false;
+        for atom in &mut self.atoms {
+            if matches!(atom.inline, Inline::Macro(_)) && !atom.raw["attrs"]["localId"].is_null() {
+                let attrs = Arc::make_mut(&mut atom.raw)["attrs"].as_object_mut();
+                attrs.map(|attrs| attrs.remove("localId"));
+                found = true;
+            }
+        }
+        found
+    }
+
     /// The parts of a range that have the same marks. An atom is a part of its own.
     pub(super) fn segments(&self, within: Range<usize>) -> Vec<(Range<usize>, MarkList)> {
         let none = MarkList::default();
@@ -249,6 +263,25 @@ impl Line {
         }
         line.push(self.slice(range.end..self.text.len()));
         *self = line;
+    }
+
+    /// Without the marks of some comments, or `None` when it has none of those.
+    pub(super) fn without_comments(&self, gone: &dyn Fn(&str) -> bool) -> Option<Line> {
+        let is_gone = |mark: &Value| comments::is_gone(mark, gone);
+        let mut found = self.spans.iter().any(|span| span.raw.iter().any(is_gone));
+        let mut line = self.clone();
+        line.change_marks(0..self.text.len(), |marks| {
+            marks.iter().filter(|it| !is_gone(it)).cloned().collect()
+        });
+        for atom in &mut line.atoms {
+            let mut raw = Value::clone(&atom.raw);
+            if comments::clean(&mut raw, gone) {
+                found = true;
+                atom.inline = adf::inline(&raw);
+                atom.raw = Arc::new(raw);
+            }
+        }
+        found.then_some(line)
     }
 
     /// The marks of the letter that starts here.

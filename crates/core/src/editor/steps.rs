@@ -90,7 +90,7 @@ fn part(text: &str, at: usize) -> (usize, &str) {
 }
 
 /// The last place at or before `at` that isn't inside a letter.
-fn letter_start(text: &str, at: usize) -> usize {
+pub(super) fn letter_start(text: &str, at: usize) -> usize {
     let at = text.floor_char_boundary(at.min(text.len()));
     if at == text.len() {
         return at;

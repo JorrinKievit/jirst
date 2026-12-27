@@ -78,6 +78,15 @@ fn block(node: &Node, last: bool) -> Block {
                 blocks: Vec::new(),
             },
             Holder::Decisions => Block::Decisions(Vec::new()),
+            Holder::Macro(it) => Block::Macro(adf::Macro::clone(it)),
+            // Nothing is drawn around columns, so the room is that of what is in them.
+            Holder::Layout | Holder::Column { .. } => {
+                let inside = match last {
+                    true => it.children.last(),
+                    false => it.children.first(),
+                };
+                inside.map_or(Block::Rule, |inside| block(inside, last))
+            }
             _ => Block::Rule,
         },
         Node::Whole(it) => {

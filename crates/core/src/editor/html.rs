@@ -982,7 +982,9 @@ fn write_node(node: &Node, out: &mut String) {
                 Holder::Numbers { first } => (format!("<ol start=\"{first}\">"), "</ol>"),
                 Holder::Item => ("<li>".into(), "</li>"),
                 Holder::Quote => ("<blockquote>".into(), "</blockquote>"),
-                Holder::Panel(_) => ("<div>".into(), "</div>"),
+                Holder::Panel(_) | Holder::Layout | Holder::Column { .. } | Holder::Macro(_) => {
+                    ("<div>".into(), "</div>")
+                }
                 Holder::Expand { title } => {
                     let title = escape(title);
                     (

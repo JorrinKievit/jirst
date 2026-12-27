@@ -47,6 +47,15 @@ impl Params {
 }
 
 impl Macro {
+    /// From the attributes alone, so without what is in it.
+    pub(crate) fn of(attrs: &Value) -> Macro {
+        Macro::read(&serde_json::json!({"attrs": attrs}))
+    }
+
+    pub(crate) fn is_chart(&self) -> bool {
+        self.app == CHART
+    }
+
     pub(super) fn read(node: &Value) -> Macro {
         let attrs = &node["attrs"];
         let raw = &attrs["parameters"];
@@ -83,9 +92,9 @@ impl Macro {
     }
 
     pub(super) fn block(self) -> Block {
-        match &*self.app {
-            CHART => Block::Chart(self),
-            _ => Block::Macro(self),
+        match self.is_chart() {
+            true => Block::Chart(self),
+            false => Block::Macro(self),
         }
     }
 }

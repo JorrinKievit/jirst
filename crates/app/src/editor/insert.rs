@@ -436,6 +436,11 @@ impl RichText {
         match insert.adds {
             Adds::Mention => self.about.people.is_some(),
             Adds::Synced => self.about.pictures.has_page.get(),
+            // No expand in a macro, and no table in a cell.
+            Adds::Act(act) => match act() {
+                Act::InsertBlock(block) => self.editor.can_insert(block),
+                _ => true,
+            },
             _ => true,
         }
     }

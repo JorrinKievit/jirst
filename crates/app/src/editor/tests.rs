@@ -926,26 +926,132 @@ fn whole_blocks(cx: &mut TestAppContext) {
 /// Columns with nothing to show in them would have no height, so nobody could see or press them.
 #[gpui_kit::test]
 fn columns_without_blocks(cx: &mut TestAppContext) {
-    let columns = |inside: Value| {
-        json!({"type": "layoutSection", "content": [
-            {"type": "layoutColumn", "attrs": {"width": 100}, "content": inside}]})
+    let columns = json!({"type": "layoutSection", "content": [
+        {"type": "layoutColumn", "attrs": {"width": 100}, "content": []}]});
+    let mut page = Page::new(cx, json!([paragraph("above"), columns]));
+    page.window(|window, _| drop(window.find_by_label("Columns")));
+}
+
+/// You can type in columns and in a macro with a body, and get out of them with the arrows.
+#[gpui_kit::test]
+fn columns_and_macros(cx: &mut TestAppContext) {
+    let column = |text: &str| json!({"type": "layoutColumn", "attrs": {"width": 50}, "content": [paragraph(text)]});
+    let columns = json!({"type": "layoutSection", "content": [column("one"), column("two")]});
+    let excerpt = json!({"type": "bodiedExtension", "attrs": {"extensionType": "a",
+        "extensionKey": "excerpt", "parameters": {"macroMetadata": {"title": "Excerpt"}}},
+        "content": [paragraph("three")]});
+    let mut page = Page::new(cx, json!([columns, excerpt]));
+    page.window(|window, _| {
+        for name in [
+            "Columns",
+            "Column 1 of 2",
+            "Column 2 of 2",
+            "Add-on: Excerpt",
+        ] {
+            window.find_by_label(name);
+        }
+    });
+    page.put((0, 3), (0, 3));
+    page.write("s");
+    page.press("down");
+    assert_eq!(page.caret().0, 1);
+    page.press("down");
+    assert_eq!(page.caret().0, 2);
+    page.press("end");
+    page.write("!");
+    // Below the last block that has a frame comes a new line.
+    page.press("down");
+    page.write("out");
+    let document = page.read(|it| it.document()).unwrap();
+    let mut expected = json!([columns, excerpt, paragraph("out")]);
+    expected[0]["content"][0]["content"][0]["content"][0]["text"] = "ones".into();
+    expected[1]["content"][0]["content"][0]["text"] = "three!".into();
+    assert!(jirst_core::adf::same(
+        &json!({"content": document["content"]}),
+        &json!({"content": expected})
+    ));
+}
+
+#[gpui_kit::test]
+fn macro_names(cx: &mut TestAppContext) {
+    let named = |attrs: Value| {
+        json!({"type": "bodiedExtension", "attrs": attrs,
+        "content": [paragraph("a")]})
     };
-    for inside in [json!([]), json!([{"type": "extension"}])] {
-        let mut page = Page::new(cx, json!([paragraph("above"), columns(inside)]));
-        page.window(|window, _| drop(window.find_by_label("Columns")));
+    let page = json!([
+        named(json!({"extensionType": "a", "extensionKey": "k", "text": "Page properties"})),
+        named(json!({"extensionType": "a", "extensionKey": "key", "text": " "})),
+        named(json!({"extensionType": "a", "extensionKey": ""})),
+    ]);
+    let mut page = Page::new(cx, page);
+    page.window(|window, _| {
+        for name in ["Add-on: Page properties", "Add-on: key", "Add-on"] {
+            window.find_by_label(name);
+        }
+    });
+}
+
+/// Names that can be cut off are whole in a tooltip.
+#[gpui_kit::test]
+fn long_macro_names(cx: &mut TestAppContext) {
+    let attrs = |title: &str| {
+        json!({"extensionType": "a", "extensionKey": "k",
+        "parameters": {"macroMetadata": {"title": title}}})
+    };
+    let page = |title: &str| {
+        json!([{"type": "bodiedExtension", "attrs": attrs(title), "content": [paragraph("a")]},
+            {"type": "extension", "attrs": attrs(title)}])
+    };
+    let mut page_with = Page::everything(cx);
+    for (title, expected) in [("Everything about a page", true), ("Excerpt", false)] {
+        page_with.show(page(title));
+        let macro_key = page_with.read(|it| it.editor.nodes()[0].key());
+        let whole_key = page_with.key(1);
+        for id in [("macro-name", macro_key), ("whole", whole_key)] {
+            page_with.window(|window, cx| window.hover(id, cx));
+            page_with
+                .cx
+                .executor()
+                .advance_clock(Duration::from_secs(1));
+            page_with.cx.run_until_parked();
+            let mut cx = VisualTestContext::from_window(page_with.window, page_with.cx);
+            cx.simulate_accessibility_activation();
+            page_with.window(|window, _| window.refresh());
+            let tree = page_with.window(|window, _| window.debug_a11y_tree_json().expect("a tree"));
+            let has = tree.to_string().to_lowercase().contains("\"tooltip\"");
+            assert_eq!(has, expected, "{id:?} {title}");
+        }
     }
 }
 
-/// A picture, a card and columns look as in the panel, but the editor has the mouse and the keys.
+/// The list only has blocks that can be where the caret is.
+#[gpui_kit::test]
+fn slash_menu_inside(cx: &mut TestAppContext) {
+    let excerpt = json!({"type": "bodiedExtension", "attrs": {"extensionType": "a",
+        "extensionKey": "excerpt"}, "content": [paragraph("")]});
+    let table = json!({"type": "table", "content": [{"type": "tableRow", "content": [
+        {"type": "tableCell", "attrs": {}, "content": [paragraph("")]}]}]});
+    let mut page = Page::new(cx, json!([excerpt, table]));
+    for (leaf, yes, no) in [(0, "Table", "Expand"), (1, "Expand", "Table")] {
+        page.put((leaf, 0), (leaf, 0));
+        page.write("/");
+        let offered = page.offered();
+        assert!(offered.iter().any(|it| it == yes), "{yes}: {offered:?}");
+        assert!(!offered.iter().any(|it| it == no), "{no}: {offered:?}");
+        page.press("backspace");
+    }
+}
+
+/// A picture, a card and a synced block look as in the panel, but the editor has the mouse and the keys.
 #[gpui_kit::test]
 fn nothing_in_a_whole_block_opens(cx: &mut TestAppContext) {
     let picture = json!({"type": "mediaSingle", "content": [{"type": "media", "attrs": {
         "type": "file", "id": "a", "alt": "Harbour.png", "width": 200, "height": 100}}]});
     let card = json!({"type": "blockCard", "attrs": {"url": "https://example.com"}});
-    let columns = json!({"type": "layoutSection", "content": [
-        {"type": "layoutColumn", "attrs": {"width": 100}, "content": [
-            {"type": "expand", "attrs": {"title": "More"}, "content": [paragraph("hidden")]}]}]});
-    let mut page = Page::new(cx, json!([paragraph("a"), picture, card, columns]));
+    let shared = json!({"type": "bodiedSyncBlock", "attrs": {"resourceId": "s", "localId": "l"},
+        "content": [{"type": "expand", "attrs": {"title": "More"},
+            "content": [paragraph("hidden")]}]});
+    let mut page = Page::new(cx, json!([paragraph("a"), picture, card, shared]));
     for leaf in 1..=3 {
         let key = page.key(leaf);
         let before = page.at(leaf, 0);

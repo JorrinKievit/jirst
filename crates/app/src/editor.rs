@@ -1062,7 +1062,12 @@ impl RichText {
             Node::Text(it) => it.is_code(),
             Node::Holder(it) => matches!(
                 it.kind,
-                Holder::Table | Holder::Panel(_) | Holder::Expand { .. } | Holder::Quote
+                Holder::Table
+                    | Holder::Panel(_)
+                    | Holder::Expand { .. }
+                    | Holder::Quote
+                    | Holder::Layout
+                    | Holder::Macro(_)
             ),
             Node::Whole(_) => true,
         });

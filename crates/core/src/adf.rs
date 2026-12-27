@@ -441,7 +441,10 @@ fn number(value: &Value) -> Option<f32> {
 }
 
 fn look(node: &Value) -> Look {
-    let attrs = &node["attrs"];
+    look_of(&node["attrs"], &node["marks"])
+}
+
+pub(crate) fn look_of(attrs: &Value, marks: &Value) -> Look {
     let mut look = Look {
         size: number(&attrs["width"]),
         ..Look::default()
@@ -459,7 +462,7 @@ fn look(node: &Value) -> Look {
         Some("wrap-right") => Align::WrapEnd,
         _ => Align::Start,
     };
-    for mark in node["marks"].as_array().into_iter().flatten() {
+    for mark in marks.as_array().into_iter().flatten() {
         let attrs = &mark["attrs"];
         match kind(mark) {
             "alignment" if attrs["align"] == "center" => look.align = Align::Center,

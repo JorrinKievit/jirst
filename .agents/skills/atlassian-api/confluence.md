@@ -53,7 +53,7 @@ Layouts of 1 to 5 columns, panels, expands, the `breakout` mark, placeholders, `
 
 | Part | What it does |
 |---|---|
-| Macros | `parameters.macroMetadata` comes in or changes: `macroId`, `schemaVersion` and a translated `title`, and its `placeholder` goes. An anchor gets the parameter `legacyAnchorId`. A macro sent without `macroMetadata` gets `_parentId`. Empty parameters can become `""` |
+| Macros | `parameters.macroMetadata` comes in or changes: `macroId`, `schemaVersion` and a translated `title`, and its `placeholder` goes. An anchor gets the parameter `legacyAnchorId`. A macro sent without `macroMetadata` gets `_parentId`. Empty parameters can become `""`. Of two macros with the same `macroId` the second gets another one, but two with the same `localId` both keep it |
 | Status | gets a `localId`, and `style: "bold"` when it had none |
 | Mention | its text becomes the person's real name |
 | Tables | get `layout: "default"`, and `isNumberColumnEnabled: false` goes. Cells get `colspan: 1` and `rowspan: 1`. **Only the first row says how wide the columns are:** every other row gets those widths. When a cell in the first row has none, the others move to the left and the last columns get `[0.0]`. Without any in the first row, no cell has a `colwidth` |

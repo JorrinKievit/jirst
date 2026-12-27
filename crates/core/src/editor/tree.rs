@@ -8,10 +8,22 @@ use std::sync::{
 use serde_json::{Map, Value, json};
 
 use super::line::Line;
-use crate::adf::{self, PanelKind};
+use crate::adf::{self, Look, Macro, PanelKind};
 
 /// A node as Jira wrote it. Its content is null, which keeps the order of the fields.
 pub(super) type Shell = Map<String, Value>;
+
+/// What a block is that is one piece, as far as that can be changed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Whole {
+    /// Without a body, or with tabs.
+    Macro,
+    /// A macro that draws a table.
+    Chart,
+    /// A link with a block of its own.
+    Card,
+    Other,
+}
 
 /// Wider cells than this aren't real, and would take a lot of memory to count.
 const WIDEST: u64 = 1000;
@@ -60,6 +72,23 @@ pub struct WholeNode {
 }
 
 impl WholeNode {
+    pub(super) fn is_macro(&self) -> bool {
+        matches!(self.kind(), Whole::Macro | Whole::Chart)
+    }
+
+    pub fn kind(&self) -> Whole {
+        match &*self.name {
+            "extension" | "bodiedExtension" | "multiBodiedExtension" => {
+                match Macro::of(&self.raw["attrs"]).is_chart() {
+                    true => Whole::Chart,
+                    false => Whole::Macro,
+                }
+            }
+            "blockCard" | "embedCard" => Whole::Card,
+            _ => Whole::Other,
+        }
+    }
+
     /// It looks as if you can write in it, such as columns.
     pub fn has_text(&self) -> bool {
         fn has_text(node: &Value) -> bool {
@@ -108,6 +137,14 @@ pub enum Holder {
         columns: u16,
         rows: u16,
     },
+    /// Columns next to each other.
+    Layout,
+    Column {
+        /// In percent.
+        width: f32,
+    },
+    /// A macro with a body. What it is, without the blocks in it.
+    Macro(Arc<Macro>),
 }
 
 /// How many blocks can be in each other: 11 lists, each with an item. What is nested deeper stays in
@@ -126,6 +163,8 @@ pub(super) enum Place {
     Expand,
     Nested,
     Cell,
+    Column,
+    Macro,
 }
 
 pub(super) fn new_key() -> u64 {
@@ -218,9 +257,8 @@ impl Node {
     fn read_inside(content: &[Value], depth: usize) -> Vec<Node> {
         let read = |node| match adf::kind(node) {
             // Only part of a list or table, so it's damaged.
-            "listItem" | "taskItem" | "decisionItem" | "tableRow" | "tableCell" | "tableHeader" => {
-                Node::whole(node.clone())
-            }
+            "listItem" | "taskItem" | "decisionItem" | "tableRow" | "tableCell" | "tableHeader"
+            | "layoutColumn" => Node::whole(node.clone()),
             _ => Node::read(node, depth),
         };
         content.iter().map(read).collect()
@@ -264,6 +302,11 @@ impl Node {
             "expand" | "nestedExpand" => Holder::Expand {
                 title: adf::string(&attrs["title"]).unwrap_or_default(),
             },
+            "layoutSection" => Holder::Layout,
+            "layoutColumn" => Holder::Column {
+                width: attrs["width"].as_f64()? as f32,
+            },
+            "bodiedExtension" => Holder::Macro(Macro::of(attrs).into()),
             _ => return None,
         };
         let content = node["content"].as_array()?;
@@ -282,6 +325,7 @@ impl Node {
             Holder::Decisions => strict(&["decisionItem"])?,
             Holder::Table => strict(&["tableRow"])?,
             Holder::Row => strict(&["tableCell", "tableHeader"])?,
+            Holder::Layout => strict(&["layoutColumn"])?,
             _ => Node::read_inside(content, depth + 1),
         };
         let filled = !children.is_empty() || kind == Holder::Row;
@@ -313,7 +357,7 @@ impl Node {
             Node::Text(it) => {
                 let mut copy = TextNode::clone(it);
                 copy.key = new_key();
-                if copy.forget_id() {
+                if copy.forget_id() | copy.line.forget_ids() {
                     copy.was = None;
                 }
                 Node::Text(Arc::new(copy))
@@ -322,35 +366,35 @@ impl Node {
                 let children = it.children.iter().map(Node::copy).collect();
                 Node::Holder(Arc::new(it.like(children)))
             }
-            Node::Whole(it) => Node::whole(it.raw.clone()),
+            Node::Whole(it) => {
+                let mut raw = it.raw.clone();
+                if it.is_macro()
+                    && let Some(shell) = raw.as_object_mut()
+                {
+                    forget_id(shell);
+                }
+                Node::whole(raw)
+            }
         }
     }
 
-    /// A node can go anywhere again after this: what only fits in some places is left out.
+    /// A node can go anywhere again after this: what only fits in some places is left out. Marks
+    /// that say nothing about the place stay, also unknown ones.
     fn fit_marks(self, place: Place) -> Node {
-        let allowed: &[&str] = match (&self, place) {
-            (Node::Text(it), _) if it.kind == TextKind::Paragraph => match place {
-                Place::Document => &["fontSize", "alignment", "indentation"],
-                Place::Item | Place::Panel | Place::Expand | Place::Nested => &["fontSize"],
-                Place::Cell => &["alignment"],
-                Place::Quote => &[],
-            },
-            (Node::Text(it), Place::Document | Place::Cell)
-                if matches!(it.kind, TextKind::Heading(_)) =>
-            {
-                &["alignment", "indentation"]
-            }
-            (_, Place::Document) => &["breakout", "fragment"],
-            _ => &["fragment"],
+        let allowed: &[&str] = match &self {
+            Node::Text(it) => place.marks(&it.kind),
+            _ if place == Place::Document => &["breakout"],
+            _ => &[],
         };
+        let leaves =
+            |mark: &Value| PLACED.contains(&adf::kind(mark)) && !allowed.contains(&adf::kind(mark));
         let has = |shell: &Shell| {
             let marks = shell.get("marks").and_then(Value::as_array);
-            let mut marks = marks.into_iter().flatten();
-            marks.any(|mark| !allowed.contains(&adf::kind(mark)))
+            marks.into_iter().flatten().any(leaves)
         };
         let clean = |shell: &mut Shell| {
             if let Some(marks) = shell.get_mut("marks").and_then(Value::as_array_mut) {
-                marks.retain(|mark| allowed.contains(&adf::kind(mark)));
+                marks.retain(|mark| !leaves(mark));
             }
         };
         match self {
@@ -362,10 +406,21 @@ impl Node {
                 clean(&mut Arc::make_mut(&mut it).shell);
                 Node::Holder(it)
             }
+            Node::Whole(it) if it.raw.as_object().is_some_and(has) => {
+                let mut raw = it.raw.clone();
+                raw.as_object_mut().map(clean);
+                Node::Whole(Arc::new(WholeNode {
+                    raw,
+                    ..WholeNode::clone(&it)
+                }))
+            }
             it => it,
         }
     }
 }
+
+/// The marks that not every place takes.
+const PLACED: [&str; 4] = ["fontSize", "alignment", "indentation", "breakout"];
 
 /// A text to change. It no longer is what it was.
 pub(super) fn change(node: &mut Arc<TextNode>) -> &mut TextNode {
@@ -395,6 +450,35 @@ fn set(shell: &mut Shell, name: &str, value: Value) {
         attrs.as_object_mut().map(|attrs| attrs.remove(name));
     } else {
         attrs[name] = value;
+    }
+}
+
+fn look(shell: &Shell) -> Look {
+    adf::look_of(
+        shell.get("attrs").unwrap_or(&Value::Null),
+        shell.get("marks").unwrap_or(&Value::Null),
+    )
+}
+
+/// A mark on a block. Without `attrs` it goes.
+pub(super) fn set_mark(shell: &mut Shell, name: &str, attrs: Option<Value>) {
+    let marks = shell.get("marks").and_then(Value::as_array);
+    let mut marks = marks.cloned().unwrap_or_default();
+    marks.retain(|mark| adf::kind(mark) != name);
+    marks.extend(attrs.map(|attrs| json!({"type": name, "attrs": attrs})));
+    if marks.is_empty() {
+        shell.remove("marks");
+    } else {
+        shell.insert("marks".into(), marks.into());
+    }
+}
+
+/// A size with at most two digits behind the point. A whole one is written as such.
+pub(super) fn short(size: f32) -> Value {
+    let size = (f64::from(size) * 100.).round() / 100.;
+    match size.fract() == 0. {
+        true => json!(size as i64),
+        false => json!(size),
     }
 }
 
@@ -498,12 +582,31 @@ impl TextNode {
         self.key == other.key && self.line == other.line && self.shell == other.shell
     }
 
+    /// Where it stands, and if its letters are small.
+    pub fn look(&self) -> Look {
+        look(&self.shell)
+    }
+
+    /// Gives it a mark of its own, such as an alignment, or takes that away.
+    pub(super) fn set_mark(&mut self, name: &str, attrs: Option<Value>) {
+        set_mark(&mut self.shell, name, attrs);
+    }
+
     pub fn is_code(&self) -> bool {
         matches!(self.kind, TextKind::Code { .. })
     }
 
     fn forget_id(&mut self) -> bool {
         forget_id(&mut self.shell)
+    }
+
+    /// Another kind in the same place, without the marks that this kind can't have there.
+    pub(super) fn turn(&mut self, kind: TextKind, place: Place) {
+        self.set_kind(kind);
+        let allowed = place.marks(&self.kind);
+        for name in PLACED.into_iter().filter(|name| !allowed.contains(name)) {
+            set_mark(&mut self.shell, name, None);
+        }
     }
 
     /// Only the kind. The caller makes sure that the text can be in it.
@@ -558,6 +661,46 @@ impl HolderNode {
         attrs.is_some_and(|attrs| attrs["isNumberColumnEnabled"] == true)
     }
 
+    /// Where it stands and how wide it is.
+    pub fn look(&self) -> Look {
+        look(&self.shell)
+    }
+
+    /// Its attributes as in the document, or null.
+    pub fn attrs(&self) -> &Value {
+        self.shell.get("attrs").unwrap_or(&Value::Null)
+    }
+
+    pub(super) fn attr(&self, name: &str) -> &Value {
+        &self.attrs()[name]
+    }
+
+    /// Null takes it away.
+    pub(super) fn set_attr(&mut self, name: &str, value: Value) {
+        set(&mut self.shell, name, value);
+        if let Holder::Macro(_) = self.kind {
+            self.kind = Holder::Macro(Macro::of(&self.shell["attrs"]).into());
+        }
+    }
+
+    pub(super) fn set_mark(&mut self, name: &str, attrs: Option<Value>) {
+        set_mark(&mut self.shell, name, attrs);
+    }
+
+    /// A macro around blocks, from its attributes.
+    pub(super) fn of_macro(attrs: Value, children: Vec<Node>) -> HolderNode {
+        let mut shell = Shell::new();
+        shell.insert("type".into(), "bodiedExtension".into());
+        let kind = Holder::Macro(Macro::of(&attrs).into());
+        shell.insert("attrs".into(), attrs);
+        HolderNode {
+            key: new_key(),
+            kind,
+            children,
+            shell,
+        }
+    }
+
     pub(super) fn new(kind: Holder, children: Vec<Node>) -> HolderNode {
         let mut node = HolderNode {
             key: new_key(),
@@ -609,6 +752,10 @@ impl HolderNode {
             Holder::Row => "tableRow",
             Holder::Cell { header: true, .. } => "tableHeader",
             Holder::Cell { header: false, .. } => "tableCell",
+            Holder::Layout => "layoutSection",
+            Holder::Column { .. } => "layoutColumn",
+            // Made with `of_macro`, and never something else.
+            Holder::Macro(_) => "bodiedExtension",
         };
         let cell = |kind: &Holder| matches!(kind, Holder::Cell { .. });
         if cell(&kind) && cell(&self.kind) {
@@ -646,6 +793,9 @@ impl HolderNode {
                 }
                 set(shell, "panelIconText", icon);
                 set(shell, "panelColor", colour);
+            }
+            Holder::Column { width } if self.kind != kind => {
+                set(shell, "width", short(*width));
             }
             Holder::Expand { title } if self.kind != kind => {
                 set(shell, "title", json!(title));
@@ -717,16 +867,47 @@ impl Holder {
             Holder::Item => Place::Item,
             Holder::Quote => Place::Quote,
             Holder::Panel(_) => Place::Panel,
-            Holder::Expand { .. } if outer == Place::Document => Place::Expand,
+            Holder::Expand { .. } if outer.takes_outer_expand() => Place::Expand,
             Holder::Expand { .. } => Place::Nested,
             Holder::Cell { .. } => Place::Cell,
+            Holder::Column { .. } => Place::Column,
+            Holder::Macro(_) => Place::Macro,
             _ => return None,
         })
     }
 }
 
 impl Place {
-    /// What Jira takes here, from Atlassian's published schema.
+    /// Whether an expand here is one that can have tables and other expands in it.
+    fn takes_outer_expand(self) -> bool {
+        matches!(self, Place::Document | Place::Column)
+    }
+
+    /// Whether new blocks stay in here, also when this doesn't take them. Half a cell, column or
+    /// macro would be something else.
+    pub(super) fn is_closed(self) -> bool {
+        matches!(self, Place::Cell | Place::Column | Place::Macro)
+    }
+
+    /// Which of the marks in `PLACED` a text here can have.
+    pub(super) fn marks(self, kind: &TextKind) -> &'static [&'static str] {
+        match (kind, self) {
+            (TextKind::Paragraph, Place::Document | Place::Column) => {
+                &["fontSize", "alignment", "indentation"]
+            }
+            (TextKind::Paragraph, Place::Cell) => &["fontSize", "alignment"],
+            (TextKind::Paragraph, Place::Quote) => &[],
+            (TextKind::Paragraph, _) => &["fontSize"],
+            (TextKind::Heading(_), Place::Document | Place::Column | Place::Cell) => {
+                &["alignment", "indentation"]
+            }
+            (TextKind::Code { .. }, Place::Document) => &["breakout"],
+            _ => &[],
+        }
+    }
+
+    /// What Jira and Confluence take here, from Atlassian's published schema. The only table of
+    /// this: a test compares it with that schema.
     pub(super) fn takes(self, name: &str) -> bool {
         match name {
             "paragraph" | "bulletList" | "orderedList" | "codeBlock" | "mediaSingle"
@@ -735,16 +916,25 @@ impl Place {
             "taskList" => self != Place::Quote,
             "heading" | "rule" | "decisionList" => !matches!(self, Place::Quote | Place::Item),
             "blockCard" => !matches!(self, Place::Quote | Place::Item | Place::Nested),
-            "embedCard" => matches!(self, Place::Document | Place::Expand | Place::Cell),
+            "embedCard" => !matches!(
+                self,
+                Place::Quote | Place::Item | Place::Panel | Place::Nested
+            ),
             "panel" | "blockquote" => !matches!(self, Place::Quote | Place::Item | Place::Panel),
             "expand" | "nestedExpand" => {
-                matches!(self, Place::Document | Place::Expand | Place::Cell)
+                matches!(
+                    self,
+                    Place::Document | Place::Expand | Place::Cell | Place::Column
+                )
             }
-            "table" => matches!(self, Place::Document | Place::Expand),
+            "table" => matches!(
+                self,
+                Place::Document | Place::Expand | Place::Column | Place::Macro
+            ),
+            "bodiedExtension" => matches!(self, Place::Document | Place::Column),
             // Parts of something else.
-            "listItem" | "taskItem" | "decisionItem" | "tableRow" | "tableCell" | "tableHeader" => {
-                false
-            }
+            "listItem" | "taskItem" | "decisionItem" | "tableRow" | "tableCell" | "tableHeader"
+            | "layoutColumn" => false,
             _ => self == Place::Document,
         }
     }
@@ -764,6 +954,28 @@ fn is_unknown(node: &Node) -> bool {
     matches!(node, Node::Whole(it) if !KNOWN.contains(&&*it.name))
 }
 
+/// Whether all that is in a block can be there too when the block itself is in this place.
+/// Otherwise `fit` takes it apart.
+pub(super) fn keeps_all(node: &Node, place: Place) -> bool {
+    let inside = node.kind().and_then(|kind| kind.inside(place));
+    node.children().iter().all(|child| {
+        let stays = inside.is_none_or(|inside| inside.takes(child.name()) || is_placed(child));
+        stays && keeps_all(child, inside.unwrap_or(place))
+    })
+}
+
+/// Whether there is a macro with text in it, however deep. That can't be in another one.
+pub(super) fn has_macro(node: &Node) -> bool {
+    matches!(node.name(), "bodiedExtension" | "multiBodiedExtension")
+        || node.children().iter().any(has_macro)
+}
+
+/// What moves along with the block it is in, also when the schema doesn't have it there.
+/// Confluence can have a macro where the schema has none, such as in a cell.
+fn is_placed(node: &Node) -> bool {
+    matches!(node.kind(), Some(Holder::Macro(_))) || is_unknown(node)
+}
+
 /// Makes blocks into ones that a place takes. What can't be there at all goes to `left`.
 pub(super) fn fit(nodes: Vec<Node>, place: Place, left: &mut Vec<Node>) -> Vec<Node> {
     fit_all(nodes, place, left, false)
@@ -773,8 +985,10 @@ pub(super) fn fit(nodes: Vec<Node>, place: Place, left: &mut Vec<Node>) -> Vec<N
 fn fit_all(nodes: Vec<Node>, place: Place, left: &mut Vec<Node>, inside: bool) -> Vec<Node> {
     let mut out = Vec::new();
     for node in nodes {
-        if !place.takes(node.name()) && !(inside && is_unknown(&node)) {
+        if !place.takes(node.name()) && !(inside && is_placed(&node)) {
             match &node {
+                // Its settings would be gone.
+                Node::Holder(it) if matches!(it.kind, Holder::Macro(_)) => left.push(node),
                 Node::Text(it) => {
                     let mut it = it.clone();
                     change(&mut it).set_kind(TextKind::Paragraph);
@@ -821,7 +1035,7 @@ fn fit_children(
     left: &mut Vec<Node>,
 ) -> Arc<HolderNode> {
     if let Holder::Expand { .. } = holder.kind {
-        let name = if outer == Place::Document {
+        let name = if outer.takes_outer_expand() {
             "expand"
         } else {
             "nestedExpand"
@@ -852,7 +1066,7 @@ fn fit_children(
 }
 
 /// Changes the children only when they are other ones.
-fn put(holder: &mut Arc<HolderNode>, children: Vec<Node>) {
+pub(super) fn put(holder: &mut Arc<HolderNode>, children: Vec<Node>) {
     let same = children.len() == holder.children.len()
         && children.iter().zip(&holder.children).all(|(a, b)| a.is(b));
     if !same {

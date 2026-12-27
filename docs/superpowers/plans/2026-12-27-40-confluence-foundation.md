@@ -167,28 +167,36 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 
 ### Task 5: The editor learns layouts and macros (C06)
 
-**Files:** Modify `crates/core/src/editor.rs`, `crates/core/src/editor/{tree,act,typing,lists,table}.rs`. Create `crates/core/src/editor/{layouts,macros,look,find}.rs`.
+**Files:** Modify `crates/core/src/editor.rs`, `crates/core/src/editor/{tree,act,typing,lists,table}.rs`. Create `crates/core/src/editor/{layouts,macros,look,find,blocks,comments}.rs` and `editor/tests/pages.rs`. In the app only what draws a layout and a macro in `crates/app/src/editor/{blocks,look}.rs`.
 
-**Public:** `Holder::{Layout, Column, Macro}`, `Whole::{Macro, Card, Chart}`; `Editor::{set_layout, add_column, remove_column, set_align, indent, set_width, wrap_in_macro, set_macro, unwrap, move_block, copy_block, turn_into, find, replace, replace_all, split_cell, merge_cells, set_cell_colour, set_widths, sort_rows, headings}`.
+**Public:** `Holder::{Layout, Column { width }, Macro}`; `WholeNode::kind() -> Whole::{Macro, Chart, Card, Other}`; `NewBlock::{Layout, Macro}`; `Editor::{set_layout, add_column, remove_column, set_align, set_small, indent, set_width, wrap_in_macro, set_macro, unwrap, move_block, copy_block, turn_into, find, replace, replace_all, split_cell, merge_cells, set_cell_colour, set_widths, sort_rows, headings, can_put, take_lost}`. Each change is one step of undo. It gives `Refused` when it can't be done, and then nothing changed.
 
 **Behaviour**
-- A layout has 2 to 5 columns. Taking a column away puts its content in the one before it. An empty layout can be deleted with Backspace.
-- Alignment and indents of paragraphs and headings, small text, colours, superscript and subscript.
-- A macro with a body is a holder that you type in. One without is a whole block or a whole word. Both keep their parameters untouched until `set_macro`.
-- Comment marks stay on their words while typing, splitting, joining, cutting and pasting inside the page. Pasting in another page or a copy of the block loses them. Deleting all their words gives `Lost(ids)`, so the screen can say so.
-- `turn_into` for the kinds in the block menu. Several blocks at once work as one step of undo.
-- What Confluence doesn't allow can't be made: a layout inside anything, a macro with a body inside another, an expand in a table that isn't a `nestedExpand`, a panel in a panel. `allowed(parent, child)` is one table, taken from ADF's published schema.
-- `find` has upper and lower case and whole words, goes through every block, and gives positions. Replacing keeps the marks.
+- A layout has 2 to 5 columns. Taking a column away puts its content in the one before it, or from the first one in the next. The last two become blocks of the page again. An empty layout can be deleted with Backspace, and so can an empty macro. Confluence also gives layouts of one column. Those can be edited.
+- Alignment and indents of paragraphs and headings, small text, colours, superscript and subscript. An alignment takes the indent away and the other way around, because Confluence answers 500 for a text with both.
+- A macro with a body is a holder that you type in. One without is a whole block or a whole word. Both keep their parameters untouched until `set_macro`, which gets all of the parameters. A macro with tabs stays whole: no published schema says what can be in a tab.
+- Text doesn't join over the edge of a column or macro, as with a table cell. New blocks stay in the column or macro where the caret is, and what isn't allowed there is refused. What is pasted and can't be there comes below the outermost block.
+- Comment marks stay on their words while typing, splitting, joining, cutting and pasting inside the page. Pasting in another page or a copy of the block loses them. Words count as cut when at least as many letters with that comment are missing from the page as are pasted. When all their words are gone, `take_lost` gives `Lost(ids)` once, so the screen can say so. After undo it gives nothing.
+- `turn_into` for the kinds in the block menu. Several blocks at once work as one step of undo. What has no words for it, such as a table between paragraphs, stays. `move_block` also puts blocks next to another one, which makes a layout or a column. A copy of a macro has no `localId`. It keeps its `macroId`: Confluence gives the second one another by itself.
+- What Confluence doesn't allow can't be made: a layout inside anything, a macro with a body inside another, an expand in a table that isn't a `nestedExpand`, a panel in a panel. `Place::takes` is one table, and a test compares it with ADF's published schema. A macro that already is in another place, as in old pages, stays there. A block moves only when all that is in it can be in the new place too, so an expand with a table doesn't go into a cell. Wrapping and unwrapping follow the same rule. A table with such an old macro doesn't go into another macro either: moving and wrapping are refused, and when pasted it comes below.
+- `find` has upper and lower case and whole words, goes through every text, and gives positions. Replacing keeps the marks of the first letter and every comment. Titles of expands and blocks that are one piece are left out: they have no positions.
+- Rows sort by number, then by words, with empty cells last. Only full stops, commas, signs of money and percent are understood in numbers. One full stop or comma with three digits behind it is a sign of thousands, so `1.500` is 1500, unless nothing or a zero comes before it: `0,125` is less than one. Four or more digits before it make it a decimal sign too.
+- Confluence reads the widths of columns from the first row. So new rows and columns get a width when the table has widths.
+- **For Jira too:** a description with columns or an add-on with text can now be edited. Columns are below each other, as in the panel, and real ones come with C28. A macro is a box with its name, which the panel only gets with C05. The list after `/` and the insert menu leave out new blocks, such as an expand or a table, that can't be where the caret is. Open: headings, lists and quotes are still offered where they do nothing, such as a quote in a panel.
 
 | Test | Asserts |
 |---|---|
 | `open_and_save` | `confluence.json` in and out is equal, byte for byte of the JSON value |
 | `one_word` | one changed word changes one node |
+| `what_may_be_where` | every block and every mark in every place, against the published schema |
 | `comment_survives` | split a paragraph within a comment, join it again: one mark with the same id. Cut and paste: the same |
 | `comment_lost` | delete the words: `Lost` has the id, undo brings it back |
-| `random` | 10,000 random actions with a fixed seed: the document always follows `allowed`, and undo to the start gives the start |
+| `random` | 10,000 random actions with a fixed seed: with all of these among them: the document always follows the schema, a refusal changes nothing, no letter gets lost, no comment is lost after undo, and undo to the start gives the start |
 | `sort_with_merged_cells` | refused with a reason, nothing changes |
-| `replace_all` | 1,000 hits in 100 ms, one undo |
+| `replace_all` | 1,000 hits in 100 ms in a release build, one undo |
+| `nothing_falls_apart` | wrapping an expand with a table, card or expand in another expand, and unwrapping an old macro with a table in a cell, change nothing |
+| `no_macro_in_a_macro` | an old macro in a table cell doesn't get into another macro by moving, wrapping or pasting |
+| `layouts`, `columns`, `editing_columns_and_macros`, `macros`, `looks`, `widths`, `moving`, `copying`, `turning`, `merging_and_splitting`, `widths_of_columns`, `sorting`, `finding`, `replacing`, `headings` | each change, its refusals, and its undo |
 
 ### Task 6: Compare and merge texts (C07)
 
