@@ -90,11 +90,28 @@ pub struct Session {
 }
 
 impl Session {
+    /// The local copy of Confluence.
+    pub fn wiki_path(&self) -> PathBuf {
+        self.next_to_copy("-wiki.db")
+    }
+
     /// Where [`Files`](crate::files::Files) keeps attachments.
     pub(crate) fn files_path(&self) -> PathBuf {
+        self.next_to_copy("-files.db")
+    }
+
+    fn next_to_copy(&self, end: &str) -> PathBuf {
         let mut name = self.db_path.file_stem().unwrap_or_default().to_owned();
-        name.push("-files.db");
+        name.push(end);
         self.db_path.with_file_name(name)
+    }
+
+    /// Deletes everything of this account that is encrypted with its key: both local copies and
+    /// the attachments.
+    pub fn delete_copies(&self) -> io::Result<()> {
+        delete_copy(&self.files_path())?;
+        delete_copy(&self.wiki_path())?;
+        delete_copy(&self.db_path)
     }
 }
 
@@ -164,16 +181,24 @@ pub fn remember(
     let stored_key = secrets
         .get(&key_name)?
         .and_then(|hex| DbKey::from_hex(&hex));
+    let is_key_lost = stored_key.is_none();
     let db_key = match stored_key {
         Some(key) => key,
-        None => {
-            let key = DbKey::random().map_err(io::Error::other)?;
-            secrets.set(&key_name, &key.to_hex())?;
-            // A copy whose key is lost can never be read again.
-            delete_copy(&db_path)?;
-            key
-        }
+        None => DbKey::random().map_err(io::Error::other)?,
     };
+    let session = Session {
+        credentials,
+        account,
+        db_path,
+        db_key,
+    };
+    if is_key_lost {
+        // Nothing can ever read them again. Before the new key is stored, so that this happens
+        // again after a file that was in use.
+        session.delete_copies()?;
+        secrets.set(&key_name, &session.db_key.to_hex())?;
+    }
+    let (credentials, account) = (&session.credentials, &session.account);
     secrets.set(&token_name, credentials.token.secret())?;
 
     let file = SessionFile {
@@ -189,12 +214,7 @@ pub fn remember(
         serde_json::to_vec_pretty(&file).map_err(io::Error::from)?,
     )?;
     fs::rename(new, dir.join(SESSION_FILE))?;
-    Ok(Session {
-        credentials,
-        account,
-        db_path,
-        db_key,
-    })
+    Ok(session)
 }
 
 /// The stored sign-in, or `None` when someone has to sign in first.
@@ -231,14 +251,13 @@ pub fn resume(dir: &Path, secrets: &dyn Secrets) -> Result<Option<Session>, Sess
     }))
 }
 
-/// Deletes the local copy, the attachments and the sign-in. Close every `Store` and `Files` first.
+/// Deletes the local copies, the attachments and the sign-in. Close every `Store` and `Files` first.
 pub fn sign_out(dir: &Path, secrets: &dyn Secrets, session: Session) -> Result<(), SessionError> {
     // First, because only this can fail on what someone has open, and then nothing is lost yet.
     if let Some(name) = files::empty_opened(dir)?.into_iter().next() {
         return Err(SessionError::InUse(name));
     }
-    delete_copy(&session.files_path())?;
-    delete_copy(&session.db_path)?;
+    session.delete_copies()?;
     let site = &session.credentials.site;
     let (token_name, key_name) = secret_names(site, &session.account.account_id);
     secrets.delete(&token_name)?;
@@ -248,7 +267,7 @@ pub fn sign_out(dir: &Path, secrets: &dyn Secrets, session: Session) -> Result<(
     Ok(())
 }
 
-/// Deletes only the local copy, so it can be made again.
+/// Deletes one encrypted file, so it can be made again.
 pub fn delete_copy(db_path: &Path) -> io::Result<()> {
     for suffix in ["", "-wal", "-shm"] {
         let mut path = db_path.as_os_str().to_owned();
@@ -289,6 +308,7 @@ mod tests {
         files::Files,
         store::Store,
         sync::{SyncHandle, Syncer},
+        wiki,
     };
 
     #[derive(Default)]
@@ -404,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_out_removes_everything() {
+    fn sign_out_deletes_both() {
         let (fake, dir, secrets) = (
             FakeJira::start(),
             tempfile::tempdir().unwrap(),
@@ -412,18 +432,41 @@ mod tests {
         );
         let session = sign_in_to(&fake, dir.path(), &secrets, "one");
         drop(Store::open(&session.db_path, &session.db_key).unwrap());
+        drop(wiki::Store::open(&session.wiki_path(), &session.db_key).unwrap());
         let mut kept = Files::open(&session).unwrap();
         kept.put("1", false, b"x").unwrap();
         drop(kept);
+        assert!(session.wiki_path().exists());
         files::write_opened(dir.path(), "1", "a.pdf", b"x").unwrap();
         // As if the app was killed while syncing.
-        let mut log = session.db_path.clone().into_os_string();
-        log.push("-wal");
-        fs::write(log, "left over").unwrap();
+        for copy in [session.db_path.clone(), session.wiki_path()] {
+            for end in ["-wal", "-shm"] {
+                let mut left = copy.clone().into_os_string();
+                left.push(end);
+                fs::write(left, "left over").unwrap();
+            }
+        }
 
         sign_out(dir.path(), &secrets, session).unwrap();
         assert_eq!(files(dir.path()), Vec::<String>::new());
         assert!(secrets.secrets.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_lost_key_takes_both_copies() {
+        let (fake, dir, secrets) = (
+            FakeJira::start(),
+            tempfile::tempdir().unwrap(),
+            Memory::default(),
+        );
+        let first = sign_in_to(&fake, dir.path(), &secrets, "one");
+        drop(Store::open(&first.db_path, &first.db_key).unwrap());
+        drop(wiki::Store::open(&first.wiki_path(), &first.db_key).unwrap());
+        secrets.secrets.lock().unwrap().clear();
+        let second = sign_in_to(&fake, dir.path(), &secrets, "one");
+        assert!(!second.db_path.exists() && !second.wiki_path().exists());
+        Store::open(&second.db_path, &second.db_key).unwrap();
+        wiki::Store::open(&second.wiki_path(), &second.db_key).unwrap();
     }
 
     #[cfg(windows)]

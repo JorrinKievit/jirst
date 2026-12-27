@@ -344,7 +344,7 @@ impl Jirst {
     ) {
         let this = cx.weak_entity();
         let unsent = unsent_edits(&session).ok();
-        let count = unsent.as_ref().map(Vec::len);
+        let count = unsent.as_ref().map(Unsent::len);
         let title: SharedString = match count {
             None | Some(0) => "Sign out?".into(),
             Some(1) => "Sign out and lose 1 edit?".into(),
@@ -352,24 +352,20 @@ impl Jirst {
         };
         let deletes = "deletes the local copy and your token from this computer.";
         let description: SharedString = match &unsent {
-            None => format!("{LOST_EDITS} This {deletes}").into(),
-            Some(keys) if keys.is_empty() => {
-                format!("This {deletes} Nothing changes in Jira.").into()
-            }
-            Some(keys) => {
-                let these = if keys.len() == 1 {
-                    "this change"
-                } else {
-                    "these changes"
-                };
-                let keys = list_names(keys);
-                format!("Jira doesn't have {these} to {keys} yet. This also {deletes}").into()
-            }
+            None => format!(
+                "Changes that Jira or Confluence doesn't have yet will be lost. This {deletes}"
+            )
+            .into(),
+            Some(unsent) => match unsent.words() {
+                None => format!("This {deletes} Nothing changes in Jira.").into(),
+                Some(lost) => format!("{lost} This also {deletes}").into(),
+            },
         };
         let plans = std::rc::Rc::new(plans(&session));
         let templates = own_templates(&session);
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let (this, session, shell) = (this.clone(), session.clone(), shell.clone());
+            let unsent = unsent.clone();
             dialog
                 .bg(cx.roles().menu)
                 .title(title.clone())
@@ -384,7 +380,7 @@ impl Jirst {
                         if let Some(shell) = &shell {
                             this.close(shell, cx);
                         }
-                        this.sign_out(session.clone(), count, window, cx);
+                        this.sign_out(session.clone(), unsent.clone(), window, cx);
                     });
                     true
                 })
@@ -392,11 +388,11 @@ impl Jirst {
     }
 
     /// Deletes everything of this session. Its local copy must be closed, except by sync.
-    /// `agreed` is how many edits the person knows will be lost.
+    /// `agreed` is what the person knows will be lost. `None` when Jirst couldn't tell them.
     fn sign_out(
         &mut self,
         session: Session,
-        agreed: Option<usize>,
+        agreed: Option<Unsent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -408,9 +404,10 @@ impl Jirst {
             if let Some(sync) = sync {
                 sync.stop();
             }
-            // Something can have been added since the question.
-            if let (Some(agreed), Ok(unsent)) = (agreed, unsent_edits(&old))
-                && unsent.len() > agreed
+            // Something can have been added since the question. When Jirst can't tell any more, it
+            // asks again and says so.
+            if let Some(agreed) = agreed
+                && unsent_edits(&old).map_or(true, |unsent| unsent.has_more_than(&agreed))
             {
                 return None;
             }
@@ -575,18 +572,93 @@ fn lost_templates(names: &[String]) -> Option<SharedString> {
     Some(text.into())
 }
 
-/// For every change that Jira doesn't have the key of the work item, or the name of the dashboard.
-fn unsent_edits(session: &Session) -> Result<Vec<String>, StoreError> {
+/// What signing out loses: for every change the thing it is about.
+#[derive(Clone)]
+struct Unsent {
+    /// Work items and dashboards.
+    jira: Vec<About>,
+    /// Pages, also for comments on them.
+    confluence: Vec<About>,
+}
+
+#[derive(Clone)]
+struct About {
+    /// Of the change itself, because there can be several about one thing.
+    id: String,
+    name: String,
+}
+
+impl Unsent {
+    fn len(&self) -> usize {
+        self.jira.len() + self.confluence.len()
+    }
+
+    /// Whether this has a change that `shown` doesn't. Not by counting them, because one that was
+    /// sent meanwhile would hide a new one.
+    fn has_more_than(&self, shown: &Unsent) -> bool {
+        let is_more = |now: &[About], shown: &[About]| {
+            now.iter()
+                .any(|it| !shown.iter().any(|shown| shown.id == it.id))
+        };
+        is_more(&self.jira, &shown.jira) || is_more(&self.confluence, &shown.confluence)
+    }
+
+    /// `None` when nothing is lost.
+    fn words(&self) -> Option<String> {
+        let one = |who: &str, all: &[About]| {
+            let these = match all.len() {
+                0 => return None,
+                1 => "this change",
+                _ => "these changes",
+            };
+            let names: Vec<String> = all.iter().map(|it| it.name.clone()).collect();
+            let names = list_names(&names);
+            Some(format!("{who} doesn't have {these} to {names} yet."))
+        };
+        let both = [one("Jira", &self.jira), one("Confluence", &self.confluence)];
+        let words: Vec<String> = both.into_iter().flatten().collect();
+        (!words.is_empty()).then(|| words.join(" "))
+    }
+}
+
+fn unsent_edits(session: &Session) -> Result<Unsent, StoreError> {
     let store = Store::open(&session.db_path, &session.db_key)?;
     let unsent = store.edits()?.into_iter();
     let unsent = unsent.filter(|it| it.state != EditState::Sent);
     let names = store.dashboards()?;
-    let name = |id: String| {
-        let found = names.iter().find(|it| it.id == id);
-        found.map_or("a dashboard".into(), |it| it.name.clone())
-    };
-    let waiting = store.waiting()?.into_iter().map(|it| name(it.dashboard));
-    Ok(unsent.map(|edit| edit.key).chain(waiting).collect())
+    let waiting = store.waiting()?.into_iter().map(|it| {
+        let found = names.iter().find(|name| name.id == it.dashboard);
+        About {
+            name: found.map_or("a dashboard".into(), |it| it.name.clone()),
+            id: format!("dashboard {}", it.id),
+        }
+    });
+    let edits = unsent.map(|edit| About {
+        id: format!("edit {}", edit.id),
+        name: edit.key,
+    });
+    Ok(Unsent {
+        jira: edits.chain(waiting).collect(),
+        confluence: unsent_in_confluence(session)?,
+    })
+}
+
+fn unsent_in_confluence(session: &Session) -> Result<Vec<About>, StoreError> {
+    let path = session.wiki_path();
+    // Someone without Confluence doesn't have this file.
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let unsent = jirst_core::wiki::Store::read_only(&path, &session.db_key)?.unsent()?;
+    let all = unsent.into_iter().map(|it| About {
+        id: format!("{} {}", it.content, it.what),
+        name: match it.title {
+            None => "a page that is gone".into(),
+            Some(title) if title.trim().is_empty() => "a page without a title".into(),
+            Some(title) => title,
+        },
+    });
+    Ok(all.collect())
 }
 
 /// `ABC-1, ABC-2 and ABC-3`, each of them once and at most five.
@@ -963,6 +1035,118 @@ mod tests {
         app.click("ok");
         assert_eq!(app.screen(), Screen::SignIn);
         assert_eq!(app.files(), Vec::<PathBuf>::new());
+    }
+
+    #[gpui_kit::test]
+    fn sign_out_counts_drafts_of_pages(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, vec![]);
+        let shell = app.shell();
+        let session = app.cx.read(|cx| shell.read(cx).session().clone());
+        let write = |page: u64| {
+            let text = jirst_core::wiki::Text {
+                title: format!("Page {page}"),
+                doc: jirst_core::adf::from_markdown("Hello"),
+                version: None,
+            };
+            let draft = jirst_core::wiki::Layer {
+                content: page,
+                kind: jirst_core::wiki::LayerKind::Draft,
+                on: None,
+                text,
+                changed: Utc::now(),
+            };
+            let mut store =
+                jirst_core::wiki::Store::open(&session.wiki_path(), &session.db_key).unwrap();
+            store.put_layers(page, &[draft]).unwrap();
+        };
+        write(1);
+        let words = unsent_edits(&session).unwrap().words();
+        let named = "Confluence doesn't have this change to Page 1 yet.";
+        assert_eq!(words.as_deref(), Some(named));
+        ask_sign_out(&mut app);
+        // One more while the question is there, so it comes back.
+        write(2);
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::Main);
+        assert!(session.wiki_path().exists());
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::SignIn);
+        assert_eq!(app.files(), Vec::<PathBuf>::new());
+    }
+
+    /// The file of Confluence can't be read any more after the question.
+    #[gpui_kit::test]
+    fn sign_out_asks_again_when_it_cant_tell(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, vec![]);
+        let shell = app.shell();
+        let session = app.cx.read(|cx| shell.read(cx).session().clone());
+        ask_sign_out(&mut app);
+        std::fs::write(session.wiki_path(), [7; 8192]).unwrap();
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::Main);
+        assert!(session.wiki_path().exists());
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::SignIn);
+        assert_eq!(app.files(), Vec::<PathBuf>::new());
+    }
+
+    fn lost(jira: &[&str], confluence: &[&str]) -> Unsent {
+        let about = |all: &[&str]| {
+            let all = all.iter().map(|it| About {
+                id: it.to_string(),
+                name: it.to_string(),
+            });
+            all.collect()
+        };
+        Unsent {
+            jira: about(jira),
+            confluence: about(confluence),
+        }
+    }
+
+    #[test]
+    fn one_that_was_sent_hides_nothing() {
+        let shown = lost(&["AB-1"], &[]);
+        assert!(!shown.has_more_than(&shown));
+        assert!(!lost(&[], &[]).has_more_than(&shown));
+        assert!(lost(&[], &["VAT"]).has_more_than(&shown));
+        assert!(lost(&["AB-2"], &[]).has_more_than(&shown));
+        assert!(lost(&["VAT"], &[]).has_more_than(&lost(&[], &["VAT"])));
+    }
+
+    #[test]
+    fn names_what_each_product_misses() {
+        let words = |jira: &[&str], confluence: &[&str]| lost(jira, confluence).words();
+        assert_eq!(words(&[], &[]), None);
+        let jira = "Jira doesn't have this change to AB-1 yet.";
+        assert_eq!(words(&["AB-1"], &[]).as_deref(), Some(jira));
+        let pages = "Confluence doesn't have these changes to VAT and Lunch yet.";
+        assert_eq!(words(&[], &["VAT", "Lunch"]).as_deref(), Some(pages));
+        let both = format!("{jira} {pages}");
+        assert_eq!(words(&["AB-1"], &["VAT", "Lunch"]), Some(both));
+    }
+
+    /// Closing stores what was still typed about the same work item, after the shown one was sent.
+    #[gpui_kit::test]
+    fn sign_out_sees_another_edit_of_the_same_item(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, vec![]);
+        let shell = app.shell();
+        let session = app.cx.read(|cx| shell.read(cx).session().clone());
+        comment_on(&mut app, &["AB-1"]);
+        let shown = unsent_edits(&session).unwrap();
+        ask_sign_out(&mut app);
+        let mut store = Store::open(&session.db_path, &session.db_key).unwrap();
+        for edit in store.edits().unwrap() {
+            store.discard_edit(edit.id).unwrap();
+        }
+        drop(store);
+        comment_on(&mut app, &["AB-1"]);
+        let now = unsent_edits(&session).unwrap();
+        assert_eq!((shown.len(), now.len()), (1, 1));
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::Main);
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::SignIn);
     }
 
     #[test]

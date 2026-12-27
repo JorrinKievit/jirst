@@ -4,6 +4,7 @@
 # program are in %USERPROFILE%\\jirst-build\\<name>, so it keeps no build folder busy.
 #   app.sh build <name>             builds this worktree and copies the program. Again after a change, once stopped
 #   app.sh made <name>              fills its data with the made-up site of 10,000 work items
+#   app.sh made-wiki <name>         adds the made-up Confluence of 20,000 pages to it
 #   app.sh start <name> [gallery]   opens it. SIZE=900x700 for another window
 #   app.sh login <name>             signs in at the test site
 #   app.sh do <name> <<<'commands'  one per line, see the skill jirst-windows-app. Besides those of the driver:
@@ -47,10 +48,11 @@ case $cmd in
 build)
   alive && { echo "stop it first" >&2; exit 1; }
   COPY="$dir/jirst.exe" scripts/win.sh build -q -p jirst --features driver </dev/null ;;
-made)
+made|made-wiki)
   alive && { echo "stop it first" >&2; exit 1; }
   mkdir -p "$dir/data"
-  JIRST_DIR=$(wslpath -w "$dir/data") WSLENV=JIRST_DIR scripts/win.sh run -q -p jirst-core --example make_site </dev/null ;;
+  example=make_site; [[ $cmd == made ]] || example=make_wiki_site
+  JIRST_DIR=$(wslpath -w "$dir/data") WSLENV=JIRST_DIR scripts/win.sh run -q -p jirst-core --example $example </dev/null ;;
 clean)
   while read -r pid; do kill -0 "$(<"$pid")" 2>/dev/null && { echo "stop ${pid#"$HOME/.cache/jirst/app/"} first" >&2; exit 1; }; done < <(find "$run" -name pid 2>/dev/null)
   rm -rf "$dir" "$run" ;;

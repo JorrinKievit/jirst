@@ -4199,6 +4199,7 @@ dependencies = [
  "dirs 7.0.0",
  "emojis",
  "encoding_rs",
+ "flate2",
  "getrandom 0.4.4",
  "icu_normalizer",
  "imagesize",

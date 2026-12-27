@@ -6,12 +6,13 @@ use std::{
     fmt::Write,
     path::Path,
     sync::atomic::{AtomicI64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc, Weekday};
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+    params,
 };
 use serde_json::Value;
 
@@ -282,7 +283,15 @@ impl DbKey {
 
     /// Opens an encrypted database. Only the first read tells whether the key fits.
     pub(crate) fn connect(&self, path: &Path) -> Result<Connection, StoreError> {
-        let db = Connection::open(path)?;
+        self.connect_with(path, OpenFlags::default())
+    }
+
+    pub(crate) fn connect_with(
+        &self,
+        path: &Path,
+        flags: OpenFlags,
+    ) -> Result<Connection, StoreError> {
+        let db = Connection::open_with_flags(path, flags)?;
         db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", self.to_hex()))?;
         Ok(db)
     }
@@ -352,6 +361,49 @@ impl From<rusqlite::Error> for StoreError {
 /// When a connection last had to wait for another one that was writing.
 static LAST_WAIT: AtomicI64 = AtomicI64::new(0);
 
+/// Has a connection wait for another one that is writing, instead of failing.
+pub(crate) fn wait_for_others(db: &mut Connection) -> rusqlite::Result<()> {
+    db.busy_handler(Some(|tries| {
+        LAST_WAIT.store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(2));
+        // About 5 seconds.
+        tries < 2500
+    }))
+}
+
+/// Has readers go on while someone writes.
+pub(crate) fn keep_a_log(db: &Connection) -> rusqlite::Result<()> {
+    // SQLite doesn't ask the busy handler here when two connections open a new file at once.
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match db.execute_batch("PRAGMA journal_mode = WAL") {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Has a commit survive a power cut. Otherwise that can undo the last ones, and with them the mark
+/// that a comment may have arrived.
+pub(crate) const EVERY_COMMIT: &str = "PRAGMA synchronous = FULL";
+
+/// Starts a change. It waits for another connection that is writing. One that would start
+/// with reading fails at once when someone else wrote in the meantime.
+pub(crate) fn begin(db: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    // Whoever writes one change after another would take the lock back before a connection
+    // that waits for it notices, over and over, until that one gives up.
+    let waited = Utc::now().timestamp_millis() - LAST_WAIT.load(Ordering::Relaxed);
+    if (0..20).contains(&waited) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    db.transaction_with_behavior(TransactionBehavior::Immediate)
+}
+
 /// Something that can be opened in Jirst.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Viewed {
@@ -370,12 +422,7 @@ pub struct Store {
 impl Store {
     pub fn open(path: &Path, key: &DbKey) -> Result<Store, StoreError> {
         let mut db = key.connect(path)?;
-        db.busy_handler(Some(|tries| {
-            LAST_WAIT.store(Utc::now().timestamp_millis(), Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(2));
-            // About 5 seconds.
-            tries < 2500
-        }))?;
+        wait_for_others(&mut db)?;
         // One change of an edit takes more than the usual 16, and then each is read again and again.
         db.set_prepared_statement_cache_capacity(128);
         // The first read is what tells whether the key fits.
@@ -385,9 +432,8 @@ impl Store {
         if found > LAYOUT {
             return Err(StoreError::NewerLayout);
         }
-        // With `synchronous = NORMAL`, a power cut can undo the last commits, and with them the
-        // mark that a comment may have arrived.
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
+        keep_a_log(&db)?;
+        db.execute_batch(EVERY_COMMIT)?;
         if found < LAYOUT {
             let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Read again, because another connection can have done it in the meantime.
@@ -518,17 +564,9 @@ impl Store {
         Store::open(Path::new(path), &self.key)
     }
 
-    /// Starts a change. It waits for another connection that is writing. One that would start
-    /// with reading fails at once when someone else wrote in the meantime.
+    /// See [`begin`].
     pub(crate) fn change(&mut self) -> rusqlite::Result<Transaction<'_>> {
-        // Whoever writes one change after another would take the lock back before a connection
-        // that waits for it notices, over and over, until that one gives up.
-        let waited = Utc::now().timestamp_millis() - LAST_WAIT.load(Ordering::Relaxed);
-        if (0..20).contains(&waited) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        self.db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+        begin(&mut self.db)
     }
 
     /// Whether the lists of the site have everything that this work item refers to.

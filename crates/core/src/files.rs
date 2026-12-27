@@ -13,7 +13,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, pa
 use crate::{
     avatars::Kept,
     session::{Session, delete_copy},
-    store::{DbKey, StoreError},
+    store::{DbKey, StoreError, keep_a_log},
 };
 
 /// How many bytes are kept together.
@@ -508,10 +508,9 @@ fn connect(path: &Path, key: &DbKey) -> Result<Connection, StoreError> {
     let layout = |db: &Connection| db.pragma_query_value(None, "user_version", |row| row.get(0));
     let _: i64 = layout(&db)?;
     // Without the limit, the log stays as large as the largest file that went through it.
-    db.execute_batch(
-        "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
-         PRAGMA journal_size_limit = 1000000;",
-    )?;
+    db.execute_batch("PRAGMA busy_timeout = 5000")?;
+    keep_a_log(&db)?;
+    db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 1000000;")?;
     let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match layout(&change)? {
         0 => {

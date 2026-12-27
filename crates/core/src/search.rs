@@ -148,15 +148,15 @@ const MOST_WORDS: usize = 10;
 
 /// A word that someone looks for, or a phrase: words between quotes, which have to be next to
 /// each other and whole.
-struct Term {
+pub(crate) struct Term {
     /// With one space between the words of a phrase.
-    text: String,
-    is_phrase: bool,
+    pub(crate) text: String,
+    pub(crate) is_phrase: bool,
 }
 
 /// What someone looks for: the text without its quotes, and what is in it. A quote that isn't
 /// closed counts as nothing, because someone can still be typing.
-fn terms(typed: &str) -> (String, Vec<Term>) {
+pub(crate) fn terms(typed: &str) -> (String, Vec<Term>) {
     let typed = fold(typed.trim());
     let parts: Vec<&str> = typed.split(['"', '“', '”', '„']).collect();
     let last = parts.len() - 1;

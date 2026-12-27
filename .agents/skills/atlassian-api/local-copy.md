@@ -10,6 +10,10 @@
 - Comments, logged time and new work items carry the property `jirst.edit`, to find them back after a lost answer. Files and notes can't: compare with the ids from before the first try.
 - A new work item has a temporary id and a `new:` key. Any table with a work item id belongs in the test `real_id_takes_over`.
 
+## The copy of Confluence
+
+`wiki/store/` is a file of its own (`…-wiki.db`) with the same key. Its layout goes by name: a feature has a `Feature` in its own file with its steps, what it forgets when content or a space goes, and which rows only this computer has. `layout.rs` lists them. `None` in a `Content` means "not known yet", and storing it keeps what is there. `make_wiki_site` fills one.
+
 ## Facts that surprised
 
 - `INSERT OR REPLACE` doesn't fire a delete trigger. A rebuilt database starts `AUTOINCREMENT` at 1 again.

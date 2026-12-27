@@ -1,0 +1,481 @@
+//! Pages, blog posts and everything else in the content tree, with their texts and visits.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::ValueRef};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{Store, from_json, from_time, layout::Feature, pack, time, to_json, unpack};
+use crate::{
+    store::StoreError,
+    wiki::{Content, Extras, Kind, Life, Limits, Text, Version, words},
+};
+
+pub(super) const FEATURE: Feature = Feature {
+    steps: &[
+        (
+            "content",
+            "CREATE TABLE content (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,
+                space INTEGER NOT NULL, parent INTEGER, position INTEGER, title TEXT NOT NULL,
+                status TEXT NOT NULL, version INTEGER, version_at INTEGER, live INTEGER NOT NULL,
+                made INTEGER, emoji TEXT, lock TEXT NOT NULL, data TEXT NOT NULL);
+            -- Everything that the tree reads, because the rows themselves are spread over ten times
+            -- as many pages, and each has to be decrypted.
+            CREATE INDEX content_tree ON content (space, kind, parent, title, status, version,
+                version_at, live, made, emoji, lock, position);
+            CREATE INDEX content_parent ON content (parent);",
+        ),
+        (
+            "texts",
+            "CREATE TABLE text (content INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                version INTEGER NOT NULL, version_at INTEGER NOT NULL, doc BLOB NOT NULL);",
+        ),
+        ("words", words::TABLE),
+        (
+            "visits",
+            "CREATE TABLE visit (content INTEGER PRIMARY KEY, at INTEGER NOT NULL);",
+        ),
+    ],
+    forget: &[
+        "DELETE FROM content WHERE id IN (SELECT value FROM json_each(?1))",
+        "DELETE FROM text WHERE content IN (SELECT value FROM json_each(?1))",
+        "DELETE FROM words WHERE rowid IN (SELECT value FROM json_each(?1))",
+        "DELETE FROM visit WHERE content IN (SELECT value FROM json_each(?1))",
+    ],
+    forget_spaces: &[],
+    // Where a page goes that Confluence doesn't have yet. The first temporary id is 2^62.
+    mine: &[
+        ("content", "id >= 4611686018427387904"),
+        ("words", "rowid >= 4611686018427387904"),
+    ],
+};
+
+/// The part of [`Content`] that no query looks at. `emoji` and `lock` have their own columns too,
+/// because reading this for every row of a tree takes too long.
+#[derive(Serialize, Deserialize)]
+struct Rest {
+    made_by: Option<String>,
+    owner: Option<String>,
+    changed_by: Option<String>,
+    extras: Option<Extras>,
+    limits: Option<Limits>,
+    contributed: Option<DateTime<Utc>>,
+    operations: Option<Vec<String>>,
+}
+
+/// The whole content tree of a space.
+#[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub struct Tree {
+    /// From top to bottom, each followed by what is below it.
+    pub rows: Vec<Node>,
+    /// "Other content": what is below something that this person can't see, in the same order.
+    pub other: Vec<Node>,
+    /// By title. Without levels, because it isn't in the tree any more.
+    pub archived: Vec<Node>,
+}
+
+/// What a row of the tree shows.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub struct Node {
+    pub id: u64,
+    pub kind: Kind,
+    /// As Confluence has it, so for a row at the top of "Other content" it isn't in the copy.
+    pub parent: Option<u64>,
+    /// 0 at the top.
+    pub level: usize,
+    pub title: String,
+    pub status: Life,
+    pub live: bool,
+    pub emoji: Option<String>,
+    pub lock: Lock,
+    pub changed: Option<DateTime<Utc>>,
+}
+
+/// Whether only some people may see or change it. What a parent restricts isn't in here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lock {
+    /// Jirst didn't ask yet.
+    Unknown,
+    Open,
+    ForEditing,
+    ForSeeing,
+}
+
+impl Lock {
+    const ALL: [Lock; 4] = [Lock::Unknown, Lock::Open, Lock::ForEditing, Lock::ForSeeing];
+
+    fn name(self) -> &'static str {
+        match self {
+            Lock::Unknown => "unknown",
+            Lock::Open => "open",
+            Lock::ForEditing => "editing",
+            Lock::ForSeeing => "seeing",
+        }
+    }
+
+    fn of(limits: Option<&Limits>) -> Lock {
+        match limits {
+            None => Lock::Unknown,
+            Some(it) if !it.view.is_everyone() => Lock::ForSeeing,
+            Some(it) if !it.edit.is_everyone() => Lock::ForEditing,
+            Some(_) => Lock::Open,
+        }
+    }
+}
+
+impl Store {
+    pub fn content(&self, id: u64) -> Result<Option<Content>, StoreError> {
+        read_content(&self.db, id)
+    }
+
+    /// What is directly below it, in the order of the tree. Without what is archived or in the
+    /// trash, as in [`Tree::rows`].
+    pub fn children(&self, parent: u64) -> Result<Vec<Content>, StoreError> {
+        let sql = "SELECT * FROM content WHERE parent = ?1
+                       AND status NOT IN ('archived', 'trashed')
+                   ORDER BY position IS NULL, position, id";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([parent as i64])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            all.push(read(row)?);
+        }
+        Ok(all)
+    }
+
+    /// Everything in a space except blog posts and the trash, in one read.
+    pub fn tree(&self, space: u64) -> Result<Tree, StoreError> {
+        let sql = "SELECT id, kind, parent, title, status, version, version_at, live, made,
+                       emoji, lock, position FROM content WHERE space = ?1 AND kind <> 'blog'
+                       AND status <> 'trashed'";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([space as i64])?;
+        let (mut nodes, mut archived) = (Vec::new(), Vec::new());
+        while let Some(row) = rows.next()? {
+            let node = read_node(row)?;
+            let position: Option<i64> = row.get(11)?;
+            match node.status {
+                Life::Archived => archived.push(node),
+                _ => nodes.push((position, node)),
+            }
+        }
+        // SQLite would copy every row to sort them.
+        nodes.sort_by_key(|(position, node)| (position.is_none(), *position, node.id));
+        let nodes = nodes.into_iter().map(|it| it.1).collect();
+        archived.sort_by_cached_key(|it| (crate::search::fold(&it.title), it.id));
+        let (rows, other) = in_tree_order(nodes);
+        Ok(Tree {
+            rows,
+            other,
+            archived,
+        })
+    }
+
+    /// Adds or changes content, and gives the ids of what differs from what was there. A version
+    /// that is older than the stored one is skipped.
+    pub fn put_content(&mut self, all: &[Content]) -> Result<Vec<u64>, StoreError> {
+        let change = self.change()?;
+        let mut changed = Vec::new();
+        for it in all {
+            if put_content(&change, it)? {
+                changed.push(it.id);
+            }
+        }
+        change.commit()?;
+        Ok(changed)
+    }
+
+    /// The text that Confluence has, as far as the copy knows.
+    pub fn text(&self, id: u64) -> Result<Option<Text>, StoreError> {
+        read_text(&self.db, id)
+    }
+
+    /// Stores the text of a version, and has search find it. Tells whether it did: not when the
+    /// copy has a newer one, and not when the page isn't in the copy, because this person may have
+    /// lost it while Confluence answered.
+    pub fn put_text(&mut self, id: u64, text: &Text) -> Result<bool, StoreError> {
+        let change = self.change()?;
+        let is_stored = put_text(&change, id, text)?;
+        change.commit()?;
+        Ok(is_stored)
+    }
+
+    /// The same for many at once, which is much faster. Gives the ids of those it stored.
+    pub fn put_texts(&mut self, texts: &[(u64, Text)]) -> Result<Vec<u64>, StoreError> {
+        let change = self.change()?;
+        let mut stored = Vec::new();
+        for (id, text) in texts {
+            if put_text(&change, *id, text)? {
+                stored.push(*id);
+            }
+        }
+        change.commit()?;
+        Ok(stored)
+    }
+
+    /// Remembers that this person opened it.
+    pub fn visit(&mut self, id: u64, now: DateTime<Utc>) -> Result<(), StoreError> {
+        let sql = "INSERT INTO visit (content, at) SELECT id, ?2 FROM content WHERE id = ?1
+                   ON CONFLICT (content) DO UPDATE SET at = max(at, excluded.at)";
+        self.db.execute(sql, params![id as i64, time(now)])?;
+        Ok(())
+    }
+
+    /// What this person opened, the last one first.
+    pub fn visits(&self) -> Result<Vec<(u64, DateTime<Utc>)>, StoreError> {
+        let sql = "SELECT content, at FROM visit ORDER BY at DESC, content";
+        let mut query = self.db.prepare_cached(sql)?;
+        let all = query.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))?;
+        all.map(|it| {
+            let (id, at) = it?;
+            Ok((id as u64, from_time(at)?))
+        })
+        .collect()
+    }
+}
+
+/// Whether the copy has this content.
+pub(crate) fn is_here(db: &Connection, id: u64) -> Result<bool, StoreError> {
+    let mut query = db.prepare_cached("SELECT 1 FROM content WHERE id = ?1")?;
+    Ok(query.exists([id as i64])?)
+}
+
+/// What Confluence has in these spaces. A page that it doesn't have yet isn't gone when its space is,
+/// and only its row knows where it goes.
+pub(super) fn in_spaces(change: &Transaction, spaces: &[u64]) -> Result<Vec<u64>, StoreError> {
+    let sql = "SELECT id FROM content WHERE space IN (SELECT value FROM json_each(?1))
+                   AND id < 4611686018427387904";
+    let mut query = change.prepare_cached(sql)?;
+    let ids = query.query_map([to_json(&spaces)?], |row| Ok(row.get::<_, i64>(0)? as u64))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn read_content(db: &Connection, id: u64) -> Result<Option<Content>, StoreError> {
+    let mut query = db.prepare_cached("SELECT * FROM content WHERE id = ?1")?;
+    let mut rows = query.query([id as i64])?;
+    rows.next()?.map(read).transpose()
+}
+
+/// Whether anything changed.
+pub(crate) fn put_content(change: &Transaction, new: &Content) -> Result<bool, StoreError> {
+    let old = match read_content(change, new.id) {
+        // A row that can't be read is written again.
+        Err(StoreError::Damaged) => None,
+        old => old?,
+    };
+    let mut new = new.clone();
+    if let Some(old) = &old {
+        // `None` is the oldest: it was never published.
+        if new.version.map(|it| time(it.at)) < old.version.map(|it| time(it.at)) {
+            return Ok(false);
+        }
+        new.extras = new.extras.or_else(|| old.extras.clone());
+        new.limits = new.limits.or_else(|| old.limits.clone());
+        new.contributed = new.contributed.or(old.contributed);
+        new.operations = new.operations.or_else(|| old.operations.clone());
+        if *old == new {
+            return Ok(false);
+        }
+    }
+    let labels = |it: &Content| it.extras.as_ref().map(|it| it.labels.clone());
+    let same_words = old
+        .as_ref()
+        .is_some_and(|old| old.title == new.title && labels(old) == labels(&new));
+    let emoji = new.extras.as_ref().and_then(|it| it.emoji.clone());
+    let lock = Lock::of(new.limits.as_ref()).name();
+    let rest = Rest {
+        made_by: new.made_by,
+        owner: new.owner,
+        changed_by: new.changed_by,
+        extras: new.extras,
+        limits: new.limits,
+        contributed: new.contributed,
+        operations: new.operations,
+    };
+    let sql = "INSERT OR REPLACE INTO content (id, kind, space, parent, position, title, status,
+                   version, version_at, live, made, emoji, lock, data)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
+    change.prepare_cached(sql)?.execute(params![
+        new.id as i64,
+        new.kind.name(),
+        new.space as i64,
+        new.parent.map(|id| id as i64),
+        new.position,
+        new.title,
+        new.status.name(),
+        new.version.map(|it| it.number as i64),
+        new.version.map(|it| time(it.at)),
+        new.live,
+        new.made.map(time),
+        emoji,
+        lock,
+        to_json(&rest)?,
+    ])?;
+    if !same_words {
+        words::save(change, new.id, None)?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn read_text(db: &Connection, id: u64) -> Result<Option<Text>, StoreError> {
+    let sql = "SELECT title, version, version_at, doc FROM text WHERE content = ?1";
+    let mut query = db.prepare_cached(sql)?;
+    let mut rows = query.query([id as i64])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    Ok(Some(Text {
+        title: row.get(0)?,
+        version: Some(Version {
+            number: row.get::<_, i64>(1)? as u64,
+            at: from_time(row.get(2)?)?,
+        }),
+        doc: unpack(row.get_ref(3)?.as_blob().map_err(|_| StoreError::Damaged)?)?,
+    }))
+}
+
+/// See [`Store::put_text`].
+pub(crate) fn put_text(change: &Transaction, id: u64, text: &Text) -> Result<bool, StoreError> {
+    // Only what Confluence has is a text of the copy. The rest is a layer.
+    let Some(version) = text.version else {
+        return Ok(false);
+    };
+    let mut stored = change.prepare_cached("SELECT version_at FROM text WHERE content = ?1")?;
+    let stored = stored.query_row([id as i64], |row| row.get::<_, i64>(0));
+    // The same version again counts: a comment puts its mark in the text without a new one.
+    let is_older = stored.optional()?.is_some_and(|at| time(version.at) < at);
+    if is_older || !is_here(change, id)? {
+        return Ok(false);
+    }
+    let sql = "INSERT OR REPLACE INTO text (content, title, version, version_at, doc)
+               VALUES (?1, ?2, ?3, ?4, ?5)";
+    change.prepare_cached(sql)?.execute(params![
+        id as i64,
+        text.title,
+        version.number as i64,
+        time(version.at),
+        pack(&text.doc)?,
+    ])?;
+    words::save(change, id, Some(&text.doc))?;
+    Ok(true)
+}
+
+/// The text without its title, for the words.
+pub(crate) fn read_doc(db: &Connection, id: u64) -> Result<Option<Value>, StoreError> {
+    let mut query = db.prepare_cached("SELECT doc FROM text WHERE content = ?1")?;
+    let doc = query.query_row([id as i64], |row| row.get::<_, Vec<u8>>(0));
+    doc.optional()?.map(|doc| unpack(&doc)).transpose()
+}
+
+fn read(row: &Row) -> Result<Content, StoreError> {
+    let rest: Rest = from_json(
+        row.get_ref("data")?
+            .as_str()
+            .map_err(|_| StoreError::Damaged)?,
+    )?;
+    Ok(Content {
+        id: row.get::<_, i64>("id")? as u64,
+        kind: read_kind(row.get_ref("kind")?)?,
+        space: row.get::<_, i64>("space")? as u64,
+        parent: row.get::<_, Option<i64>>("parent")?.map(|id| id as u64),
+        position: row.get("position")?,
+        title: row.get("title")?,
+        status: read_life(row.get_ref("status")?)?,
+        version: read_version(row.get("version")?, row.get("version_at")?)?,
+        live: row.get("live")?,
+        made: row
+            .get::<_, Option<i64>>("made")?
+            .map(from_time)
+            .transpose()?,
+        made_by: rest.made_by,
+        owner: rest.owner,
+        changed_by: rest.changed_by,
+        extras: rest.extras,
+        limits: rest.limits,
+        contributed: rest.contributed,
+        operations: rest.operations,
+    })
+}
+
+/// By number, because looking up a column by its name takes longer than reading it.
+fn read_node(row: &Row) -> Result<Node, StoreError> {
+    let version = read_version(row.get(5)?, row.get(6)?)?;
+    let made = row.get::<_, Option<i64>>(8)?.map(from_time).transpose()?;
+    Ok(Node {
+        id: row.get::<_, i64>(0)? as u64,
+        kind: read_kind(row.get_ref(1)?)?,
+        parent: row.get::<_, Option<i64>>(2)?.map(|id| id as u64),
+        level: 0,
+        title: row.get(3)?,
+        status: read_life(row.get_ref(4)?)?,
+        live: row.get(7)?,
+        emoji: row.get(9)?,
+        lock: named(row.get_ref(10)?, &Lock::ALL, Lock::name)?,
+        changed: version.map(|it| it.at).or(made),
+    })
+}
+
+fn read_kind(name: ValueRef) -> Result<Kind, StoreError> {
+    named(name, &Kind::ALL, Kind::name)
+}
+
+fn read_life(name: ValueRef) -> Result<Life, StoreError> {
+    named(name, &Life::ALL, Life::name)
+}
+
+fn named<T: Copy>(name: ValueRef, all: &[T], of: fn(T) -> &'static str) -> Result<T, StoreError> {
+    let name = name.as_str().map_err(|_| StoreError::Damaged)?;
+    let found = all.iter().copied().find(|it| of(*it) == name);
+    found.ok_or(StoreError::Damaged)
+}
+
+fn read_version(number: Option<i64>, at: Option<i64>) -> Result<Option<Version>, StoreError> {
+    let (Some(number), Some(at)) = (number, at) else {
+        return Ok(None);
+    };
+    Ok(Some(Version {
+        number: number as u64,
+        at: from_time(at)?,
+    }))
+}
+
+/// Puts everything behind its parent: first what hangs together from the top, then what doesn't.
+/// Nodes that share a parent keep their order.
+fn in_tree_order(nodes: Vec<Node>) -> (Vec<Node>, Vec<Node>) {
+    let here: HashSet<u64> = nodes.iter().map(|it| it.id).collect();
+    let mut below: HashMap<u64, Vec<usize>> = HashMap::new();
+    let (mut top, mut lost) = (Vec::new(), Vec::new());
+    for (at, node) in nodes.iter().enumerate() {
+        match node.parent {
+            None => top.push(at),
+            Some(parent) if here.contains(&parent) => below.entry(parent).or_default().push(at),
+            Some(_) => lost.push(at),
+        }
+    }
+    // Halfway through a move, two pages can be each other's parent. Nothing leads there, so the
+    // first of them that is still left starts it.
+    let in_a_loop = 0..nodes.len();
+    let mut left: Vec<Option<Node>> = nodes.into_iter().map(Some).collect();
+    let mut walk = |start: usize, out: &mut Vec<Node>| {
+        // A list instead of a function that calls itself, because a tree can be very deep.
+        let mut next = vec![(start, 0)];
+        while let Some((at, level)) = next.pop() {
+            let Some(mut node) = left[at].take() else {
+                continue;
+            };
+            let children = below.get(&node.id).into_iter().flatten().rev();
+            next.extend(children.map(|child| (*child, level + 1)));
+            node.level = level;
+            out.push(node);
+        }
+    };
+    let (mut rows, mut other) = (Vec::new(), Vec::new());
+    top.into_iter().for_each(|at| walk(at, &mut rows));
+    lost.into_iter().for_each(|at| walk(at, &mut other));
+    in_a_loop.for_each(|at| walk(at, &mut other));
+    (rows, other)
+}
