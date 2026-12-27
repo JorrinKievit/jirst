@@ -1,0 +1,279 @@
+//! Files of a page. Their bytes are on another server, as they are in reality.
+
+use std::io::Cursor;
+
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use tiny_http::{Request, Response};
+
+use super::{Answer, Ask, FakeWiki, State, header, time};
+
+pub(super) struct File {
+    pub page: u64,
+    pub name: String,
+    is_trashed: bool,
+    created: DateTime<Utc>,
+    versions: Vec<Bytes>,
+}
+
+pub(super) struct Bytes {
+    at: DateTime<Utc>,
+    by: String,
+    /// What a text calls it. Each version has its own.
+    pub media: String,
+    pub bytes: Vec<u8>,
+}
+
+impl File {
+    pub fn last(&self) -> &Bytes {
+        self.versions.last().unwrap()
+    }
+
+    /// Also by the id of an older version.
+    pub fn is(&self, media: &str) -> bool {
+        self.versions.iter().any(|it| it.media == media)
+    }
+
+    fn status(&self) -> &'static str {
+        if self.is_trashed {
+            "trashed"
+        } else {
+            "current"
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self.name.rsplit('.').next() {
+            Some("png") => "image/png",
+            Some("jpg") => "image/jpeg",
+            Some("txt") => "text/plain",
+            _ => "application/octet-stream",
+        }
+    }
+}
+
+/// The name and bytes in a form with one file. `None` when it isn't whole.
+pub(super) fn in_form(body: &[u8], line: &str) -> Option<(String, Vec<u8>)> {
+    let find = |from: usize, what: &str| {
+        let mut windows = body[from..].windows(what.len());
+        windows
+            .position(|it| it == what.as_bytes())
+            .map(|at| from + at)
+    };
+    let start = find(0, "\r\n\r\n")? + 4;
+    let end = find(start, &format!("\r\n--{line}"))?;
+    let head = String::from_utf8_lossy(&body[..start]);
+    let name = head.split_once("name=\"file\"; filename=\"")?.1;
+    Some((name.split('"').next()?.into(), body[start..end].to_vec()))
+}
+
+impl FakeWiki {
+    /// Gives its id, as in `att12`.
+    pub fn file(&self, page: u64, name: &str, bytes: &[u8]) -> String {
+        let mut state = self.state();
+        state.now += chrono::Duration::seconds(1);
+        let id = state.add_file(page, name, bytes, self.account);
+        format!("att{id}")
+    }
+}
+
+fn file_id(text: &str) -> Option<u64> {
+    text.strip_prefix("att")?.parse().ok()
+}
+
+impl State {
+    /// As the next version when the page has this name.
+    fn add_file(&mut self, page: u64, name: &str, bytes: &[u8], who: &str) -> u64 {
+        let id = self.new_id();
+        let media = format!("00000000-0000-4000-9000-{id:012}");
+        let one = Bytes {
+            at: self.now,
+            by: who.into(),
+            media,
+            bytes: bytes.into(),
+        };
+        if let Some(id) = self.file_named(page, name) {
+            let file = self.files.get_mut(&id).unwrap();
+            file.versions.push(one);
+            return id;
+        }
+        let file = File {
+            page,
+            name: name.into(),
+            is_trashed: false,
+            created: self.now,
+            versions: vec![one],
+        };
+        self.files.insert(id, file);
+        id
+    }
+
+    fn file_named(&self, page: u64, name: &str) -> Option<u64> {
+        let mut all = self.files.iter();
+        let same = |it: &File| it.page == page && it.name == name && !it.is_trashed;
+        Some(*all.find(|(_, it)| same(it))?.0)
+    }
+
+    fn file_links(&self, id: u64) -> (String, String) {
+        let it = &self.files[&id];
+        let page = it.page;
+        let name: String = url::form_urlencoded::byte_serialize(it.name.as_bytes()).collect();
+        (
+            format!("/rest/api/content/{page}/child/attachment/att{id}/download"),
+            format!(
+                "/pages/viewpageattachments.action?pageId={page}&preview=%2F{page}%2F{id}%2F{name}"
+            ),
+        )
+    }
+
+    fn file_json(&self, id: u64) -> Value {
+        let it = &self.files[&id];
+        let (download, webui) = self.file_links(id);
+        let owner = match self.contents[&it.page].kind {
+            "blogpost" => "blogPostId",
+            _ => "pageId",
+        };
+        json!({
+            "id": format!("att{id}"), "title": it.name, owner: it.page.to_string(),
+            "status": it.status(),
+            "fileId": it.last().media, "mediaType": it.kind(), "comment": "",
+            "fileSize": it.last().bytes.len(), "createdAt": time(it.created),
+            "downloadLink": download, "_links": {"download": download, "webui": webui},
+            "version": {"number": it.versions.len(), "message": "", "minorEdit": false,
+                "authorId": it.last().by, "createdAt": time(it.last().at)},
+        })
+    }
+
+    /// The same as the old API gives it.
+    fn old_file_json(&self, id: u64) -> Value {
+        let it = &self.files[&id];
+        let page = &self.contents[&it.page];
+        let (download, webui) = self.file_links(id);
+        let next = format!("/rest/api/content/att{id}/label?next=true&limit=200&start=200");
+        json!({
+            "id": format!("att{id}"), "type": "attachment", "status": "current",
+            "title": it.name, "extensions": {"fileId": it.last().media, "mediaType": it.kind(),
+                "fileSize": it.last().bytes.len()},
+            "version": {"when": time(it.last().at), "number": it.versions.len(),
+                "minorEdit": false, "_links": {}},
+            "container": {"id": it.page.to_string(), "type": page.kind, "status": page.status,
+                "title": page.title(),
+                "_links": {"webui": page.address(it.page, &self.spaces[&page.space])}},
+            "metadata": {"mediaType": it.kind(), "labels": {"results": [], "start": 0,
+                "limit": 200, "size": 0, "_links": {"next": next}}},
+            "_links": {"webui": webui, "download": download},
+        })
+    }
+
+    pub(super) fn files(&mut self, ask: &Ask) -> Option<Answer> {
+        let (method, path) = ask.parts();
+        Some(match (method, path.as_slice()) {
+            ("GET", ["v2", "attachments"]) => self.file_list(ask, None),
+            ("GET", ["v2", "pages" | "blogposts", page, "attachments"]) => {
+                self.file_list(ask, Some(page.parse().unwrap()))
+            }
+            (_, ["v2", "attachments", id]) => {
+                let id = file_id(id).filter(|it| self.files.contains_key(it));
+                let Some(id) = id else {
+                    return Some(ask.not_found());
+                };
+                match method {
+                    "GET" => {
+                        let mut answer = self.file_json(id);
+                        answer["_links"]["base"] = self.base();
+                        (200, answer)
+                    }
+                    "DELETE" => {
+                        self.files.get_mut(&id).unwrap().is_trashed = true;
+                        (204, Value::Null)
+                    }
+                    _ => return None,
+                }
+            }
+            ("GET", ["v2", "attachments", id, "thumbnail", "download"]) => {
+                self.download(ask, file_id(id))
+            }
+            ("GET", ["v1", "content", _, "child", "attachment", id, "download"]) => {
+                self.download(ask, file_id(id))
+            }
+            ("POST" | "PUT", ["v1", "content", page, "child", "attachment"]) => {
+                let page = page.parse().unwrap();
+                let why = match self.contents.get(&page).map(|it| it.status) {
+                    None => format!("No content found with id: ContentId{{id={page}}}"),
+                    Some("trashed") => format!(
+                        "No content found with id : ContentId{{id={page}}} and status [current], \
+                         there is a content object with status : trashed"
+                    ),
+                    Some(_) => String::new(),
+                };
+                if !why.is_empty() {
+                    return Some(ask.missing(&why));
+                }
+                let Some((name, bytes)) = &ask.file else {
+                    return Some(ask.bad("At least one file is required"));
+                };
+                if method == "POST" && self.file_named(page, name).is_some() {
+                    let why = "Cannot add a new attachment with same file name as an existing \
+                               attachment: ";
+                    return Some(ask.bad(&format!("{why}{name}")));
+                }
+                let id = self.add_file(page, name, bytes, ask.who());
+                let answer = json!({"results": [self.old_file_json(id)], "size": 1,
+                    "_links": {"base": self.base()}});
+                (200, answer)
+            }
+            _ => return None,
+        })
+    }
+
+    fn file_list(&self, ask: &Ask, page: Option<u64>) -> Answer {
+        let all = self.files.iter().filter(|(_, it)| {
+            page.is_none_or(|page| it.page == page)
+                && match ask.get("status") {
+                    None => !it.is_trashed,
+                    Some(_) => ask.all("status").any(|status| status == it.status()),
+                }
+                && ask.get("mediaType").is_none_or(|kind| it.kind() == kind)
+                && ask.get("filename").is_none_or(|name| it.name == name)
+                && self.contents[&it.page].status != "trashed"
+                && self.can_see(it.page, ask.who())
+        });
+        let all = all.map(|(id, it)| (it.created, it.last().at, *id));
+        self.listed_by(ask, all, |id| self.file_json(id))
+    }
+
+    fn download(&self, ask: &Ask, id: Option<u64>) -> Answer {
+        let id = id.filter(|it| self.files.get(it).is_some_and(|it| !it.is_trashed));
+        match id {
+            Some(id) => {
+                let last = self.files[&id].versions.len();
+                let number = ask.get("version").map_or(last, |it| it.parse().unwrap());
+                if number == 0 || number > last {
+                    return ask.not_found();
+                }
+                let address = format!("{}/file/{id}/{number}?token=made-up", self.file_address);
+                (302, json!({"location": address}))
+            }
+            None => ask.not_found(),
+        }
+    }
+
+    /// The server with the bytes. It isn't Atlassian's site, so the login may not come here.
+    pub(super) fn bytes(&mut self, request: &Request) -> Response<Cursor<Vec<u8>>> {
+        if header(request, "Authorization").is_some() {
+            let what = "the login went along to the server with the files";
+            self.problems.push(what.into());
+            return Response::from_data("").with_status_code(400);
+        }
+        let bytes = || {
+            let path = request.url().strip_prefix("/file/")?;
+            let (id, number) = path.strip_suffix("?token=made-up")?.split_once('/')?;
+            let file = self.files.get(&id.parse().ok()?)?;
+            file.versions.get(number.parse::<usize>().ok()? - 1)
+        };
+        match bytes() {
+            Some(one) => Response::from_data(one.bytes.clone()),
+            None => Response::from_data("").with_status_code(403),
+        }
+    }
+}

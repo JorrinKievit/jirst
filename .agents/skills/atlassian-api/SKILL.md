@@ -20,7 +20,7 @@ Official APIs only ([ADR 0002](../../../docs/adr/0002-official-jira-apis-only.md
 3. **A lost answer isn't a refusal.** Look before you send again, and count "not there" only after two minutes. Check every part of a change that has several.
 4. **`updated` stays the same** when children follow or lose their parent, sub-tasks move along to a sprint, something is archived, a sprint starts or closes, or a version is released or renamed. So sync doesn't see those.
 5. **The site answers in the language of the account.** Go by id, `schema.custom` or `untranslatedName`, never by a name or an error text.
-6. **The fake Jira accepts what Jira refuses.** Try each new write on the test site, in a company-managed, a team-managed and a service space, and put every refusal you find into the fake.
+6. **The fake Jira accepts what Jira refuses.** Try each new write on the test site, in a company-managed, a team-managed and a service space, and put every refusal you find into the fake. The fake Confluence is made from recordings, see the top of [confluence.md](confluence.md).
 
 ## Endpoints
 

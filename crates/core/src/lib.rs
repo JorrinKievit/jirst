@@ -47,3 +47,5 @@ pub mod wiki;
 
 #[cfg(test)]
 mod fake_jira;
+#[cfg(test)]
+mod fake_wiki;

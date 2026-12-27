@@ -1,0 +1,941 @@
+//! Everything around a page: labels, likes, stars, watching, status, tasks, properties, and who
+//! may see and change it. Restrictions come from the documentation, because the test site is free.
+
+use chrono::{DateTime, TimeZone, Utc};
+use serde_json::{Value, json};
+
+use super::{
+    Answer, Ask, FakeWiki, Plan, State,
+    pages::{Content, Version, body, id_in, included},
+    person, time,
+};
+
+#[derive(Clone)]
+pub(super) struct Around {
+    /// Id, prefix and name.
+    pub labels: Vec<(u64, String, String)>,
+    properties: Vec<Property>,
+    likes: Vec<String>,
+    pub stars: Vec<(String, DateTime<Utc>)>,
+    pub watchers: Vec<String>,
+    /// `OPEN`, `EDIT_RESTRICTED` or `VIEW_RESTRICTED`.
+    pub state: &'static str,
+    state_set: (String, DateTime<Utc>),
+    permissions: Vec<Permission>,
+}
+
+#[derive(Clone)]
+struct Property {
+    id: u64,
+    key: String,
+    value: Value,
+    number: usize,
+    at: DateTime<Utc>,
+    by: String,
+}
+
+#[derive(Clone, PartialEq)]
+struct Permission {
+    /// `read` or `update`.
+    operation: String,
+    /// `user` or `group`, and which.
+    who: (String, String),
+    at: DateTime<Utc>,
+    by: String,
+}
+
+pub(super) struct Task {
+    pub page: u64,
+    local: String,
+    doc: Value,
+    assigned: Option<String>,
+    due: Option<DateTime<Utc>>,
+    by: String,
+    at: DateTime<Utc>,
+    done: Option<(String, DateTime<Utc>)>,
+}
+
+/// What a list of tasks can be asked for.
+pub(super) const TASK_FILTERS: [&str; 14] = [
+    "status",
+    "task-id",
+    "space-id",
+    "page-id",
+    "blogpost-id",
+    "created-by",
+    "assigned-to",
+    "completed-by",
+    "created-at-from",
+    "created-at-to",
+    "due-at-from",
+    "due-at-to",
+    "completed-at-from",
+    "completed-at-to",
+];
+
+/// What one can do with a page, in the order of the test site.
+const OPERATIONS: [(&str, &str); 16] = [
+    ("read", ""),
+    ("update", ""),
+    ("delete", ""),
+    ("clear_permissions", ""),
+    ("view_analytics", ""),
+    ("set_reaction", ""),
+    ("view_reaction", ""),
+    ("create_public_link", ""),
+    ("create", "database"),
+    ("create", "folder"),
+    ("create", "attachment"),
+    ("create", "slide"),
+    ("create", "comment"),
+    ("create", "page"),
+    ("create", "embed"),
+    ("create", "whiteboard"),
+];
+
+impl Around {
+    pub fn new(who: &str, now: DateTime<Utc>) -> Around {
+        Around {
+            labels: Vec::new(),
+            properties: Vec::new(),
+            likes: Vec::new(),
+            stars: Vec::new(),
+            watchers: vec![who.into()],
+            state: "OPEN",
+            state_set: (who.into(), now),
+            // Also when it is open to all.
+            permissions: vec![Permission {
+                operation: "update".into(),
+                who: ("user".into(), who.into()),
+                at: now,
+                by: who.into(),
+            }],
+        }
+    }
+
+    fn may_edit(&self, who: &str) -> bool {
+        let is_own = |it: &Permission| it.operation == "update" && it.who.1 == who;
+        self.state == "OPEN" || self.permissions.iter().any(is_own)
+    }
+
+    fn property(&self, key: &str) -> Option<&Property> {
+        self.properties.iter().find(|it| it.key == key)
+    }
+
+    fn set_property(&mut self, id: u64, key: &str, value: Value, who: &str, at: DateTime<Utc>) {
+        let number = self.property(key).map_or(1, |it| it.number + 1);
+        let id = self.property(key).map_or(id, |it| it.id);
+        self.properties.retain(|it| it.key != key);
+        self.properties.push(Property {
+            id,
+            key: key.into(),
+            value,
+            number,
+            at,
+            by: who.into(),
+        });
+    }
+
+    /// Adds what one part of `expand` asks for.
+    pub fn expand(&self, id: u64, it: &Content, part: &str, who: &str, answer: &mut Value) {
+        let empty = |all: Vec<Value>| {
+            let size = all.len();
+            json!({"results": all, "start": 0, "limit": 200, "size": size})
+        };
+        let parts: Vec<_> = part.split('.').collect();
+        match parts.as_slice() {
+            ["metadata", "labels"] => {
+                let mut labels = empty(self.labels.iter().map(old_label).collect());
+                let next = format!("/rest/api/content/{id}/label?next=true&limit=200&start=200");
+                labels["_links"] = json!({"next": next});
+                answer["metadata"]["labels"] = labels;
+            }
+            ["metadata", "properties", key] => {
+                let key = key.replace('_', "-");
+                let all = &mut answer["metadata"]["properties"];
+                all["_links"] = json!({});
+                if let Some(it) = self.property(&key) {
+                    all[&key] = json!({"id": it.id.to_string(), "key": key, "value": it.value,
+                        "version": {"when": time(it.at), "message": "", "number": it.number,
+                            "minorEdit": false}, "_links": {}});
+                }
+            }
+            ["metadata", "likes"] => {
+                let own = self.likes.iter().any(|it| it == who);
+                answer["metadata"]["likes"] =
+                    json!({"count": self.likes.len(), "summary": "", "currentUser": own});
+            }
+            ["metadata", "currentuser", "favourited"] => {
+                if let Some((_, at)) = self.stars.iter().find(|(it, _)| it == who) {
+                    answer["metadata"]["currentuser"]["favourited"] =
+                        json!({"isFavourite": true, "favouritedDate": time(*at)});
+                }
+            }
+            ["metadata", "currentuser", "lastcontributed"] => {
+                if let Some(one) = it.versions.iter().rev().find(|it| it.by == who) {
+                    answer["metadata"]["currentuser"]["lastcontributed"] =
+                        json!({"status": "current", "when": time(one.at)});
+                }
+            }
+            [
+                "restrictions",
+                operation @ ("read" | "update"),
+                "restrictions",
+                kind,
+            ] => {
+                let is_on = match *operation {
+                    "read" => self.state == "VIEW_RESTRICTED",
+                    _ => self.state != "OPEN",
+                };
+                let all = self.permissions.iter().filter(|it| {
+                    is_on && it.who.0 == *kind && (*operation == "read" || it.operation == "update")
+                });
+                let all = all.map(|it| match *kind {
+                    "user" => user(&it.who.1),
+                    _ => json!({"type": "group", "id": it.who.1, "name": it.who.1}),
+                });
+                answer["restrictions"]["_links"] = json!({});
+                let one = &mut answer["restrictions"][*operation];
+                one["operation"] = json!(operation);
+                one["_links"] = json!({});
+                one["restrictions"][*kind] = empty(all.collect());
+            }
+            _ => panic!("the fake can't expand this yet: {part}"),
+        }
+    }
+}
+
+fn old_label((id, prefix, name): &(u64, String, String)) -> Value {
+    json!({"prefix": prefix, "name": name, "id": id.to_string(), "label": name})
+}
+
+/// Someone as the old API gives them.
+fn user(account: &str) -> Value {
+    let (_, name, email) = person(account);
+    json!({"type": "known", "accountId": account, "accountType": "atlassian", "email": email,
+        "publicName": name, "displayName": name, "timeZone": "Europe/Amsterdam",
+        "isExternalCollaborator": false, "isGuest": false, "locale": "en",
+        "accountStatus": "active", "profilePicture": {"path": format!("/wiki/aa-avatar/{account}"),
+            "width": 48, "height": 48, "isDefault": false}, "_links": {}})
+}
+
+fn property_json(it: &Property) -> Value {
+    json!({"id": it.id.to_string(), "key": it.key, "value": it.value,
+        "version": {"number": it.number, "message": "", "minorEdit": false, "authorId": it.by,
+            "createdAt": time(it.at)}})
+}
+
+impl FakeWiki {
+    pub fn label(&self, page: u64, name: &str) {
+        let line = format!("POST /wiki/rest/api/content/{page}/label");
+        let (status, answer) = self.send(&line, json!([{"prefix": "global", "name": name}]));
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    /// Only this person sees it from now on, or can change it, when there is a paid plan.
+    pub fn restrict(&self, page: u64, state: &str) {
+        let line = format!("PUT /wiki/api/v2/pages/{page}/restriction-state");
+        let (status, answer) = self.send(&line, json!({"state": state}));
+        assert_eq!(status, 200, "{answer}");
+    }
+}
+
+impl State {
+    pub(super) fn is_person(&self, account: &str) -> bool {
+        super::PEOPLE.iter().any(|it| it.0 == account)
+    }
+
+    /// Also when something above it is only for some.
+    pub(super) fn can_see(&self, id: u64, who: &str) -> bool {
+        let up = std::iter::successors(Some(id), |id| self.contents.get(id)?.parent);
+        let hides = |it: &Around| {
+            it.state == "VIEW_RESTRICTED" && !it.permissions.iter().any(|it| it.who.1 == who)
+        };
+        let mut up = up.filter_map(|id| self.contents.get(&id));
+        !up.any(|it| hides(&it.around)) && self.is_allowed(id, who, "read")
+    }
+
+    pub(super) fn is_allowed(&self, id: u64, who: &str, operation: &str) -> bool {
+        let first = operation.split(' ').next().unwrap();
+        let is_same = |it: &str| it == operation || it == first;
+        let is_edit = matches!(
+            operation,
+            "update" | "delete" | "archive" | "create attachment"
+        );
+        let content = self.contents.get(&id);
+        !self
+            .forbidden
+            .iter()
+            .any(|(account, it)| account == who && is_same(it))
+            && (!is_edit || content.is_none_or(|it| it.around.may_edit(who)))
+    }
+
+    /// What this person may do with it.
+    pub(super) fn may(&self, id: u64, who: &str) -> Vec<Value> {
+        let own = self.contents[&id].kind;
+        let all = OPERATIONS.iter().filter(|(operation, target)| {
+            self.is_allowed(id, who, format!("{operation} {target}").trim_end())
+        });
+        all.map(|(operation, target)| {
+            let target = if target.is_empty() { own } else { target };
+            json!({"operation": operation, "targetType": target})
+        })
+        .collect()
+    }
+
+    /// The answer to someone who can't do this, or can't see what it is about.
+    pub(super) fn refused(&self, ask: &Ask) -> Option<Answer> {
+        let (method, path) = ask.parts();
+        let number = |text: &str| text.parse::<u64>().ok();
+        let subject = match path.as_slice() {
+            ["v2", "footer-comments" | "inline-comments", id, ..] => {
+                self.comments.get(&number(id)?).map(|it| it.page)
+            }
+            ["v2", "attachments", id, ..] => self
+                .files
+                .get(&number(id.strip_prefix("att")?)?)
+                .map(|it| it.page),
+            ["v2", "tasks", id] => self.tasks.get(&number(id)?).map(|it| it.page),
+            ["v2", "spaces", ..] => None,
+            // A like can be of a comment.
+            ["v1", "relation" | "user", .., id] => {
+                let id = number(id)?;
+                Some(self.comments.get(&id).map_or(id, |it| it.page))
+            }
+            ["v2" | "v1", _, id, ..] => number(id),
+            ["v2", _] if method == "POST" => {
+                let parent = self.page_of_reply(&ask.body);
+                let space = || self.spaces.get(&id_in(&ask.body["spaceId"])?);
+                let parent = parent.or_else(|| super::lists::parent_in(&ask.body));
+                parent.or_else(|| Some(space()?.home))
+            }
+            _ => None,
+        }?;
+        if self.contents.contains_key(&subject) && !self.can_see(subject, ask.who()) {
+            return Some(ask.not_found());
+        }
+        let need = match (method, path.as_slice()) {
+            ("GET", _) | (_, ["v1", "user", ..]) => return None,
+            // One's own, or the page's owner cleans up. The fake lets everyone.
+            ("PUT" | "DELETE", ["v2", "footer-comments" | "inline-comments", ..]) => return None,
+            (
+                "DELETE",
+                [
+                    "v2",
+                    "pages" | "blogposts" | "folders" | "whiteboards" | "databases" | "embeds",
+                    _,
+                ],
+            ) => "delete",
+            ("POST", ["v2", "footer-comments" | "inline-comments"]) => "create comment",
+            ("POST", ["v2", kind]) => &format!("create {}", kind.strip_suffix('s').unwrap()),
+            (_, ["v1", "content", _, "child", "attachment", ..]) => "create attachment",
+            ("POST", ["v1", "content", _, .., "copy"]) => "create page",
+            (_, ["v1", "relation", "like", ..]) => "set_reaction",
+            (_, ["v1", "relation", ..]) => return None,
+            _ => "update",
+        };
+        if self.is_allowed(subject, ask.who(), need) {
+            return None;
+        }
+        // By the documentation. The new API doesn't tell it from something that isn't there.
+        Some(match ask.is_new() {
+            true => ask.not_found(),
+            false => ask.refusal(403, "The user does not have permission to do this"),
+        })
+    }
+
+    /// What one page has with it, for each `include-` in the request.
+    pub(super) fn add_around(&self, ask: &Ask, id: u64, page: &mut Value) {
+        let it = &self.contents[&id];
+        let around = &it.around;
+        let is_starred = around.stars.iter().any(|(it, _)| it == ask.who());
+        if ask.is("include-favorited-by-current-user-status") {
+            page["isFavoritedByCurrentUser"] = json!(is_starred);
+        }
+        if ask.is("include-labels") {
+            page["labels"] = included(self.labels(id, ask.who()));
+        }
+        if ask.is("include-likes") {
+            let likes = around.likes.iter().map(|it| json!({"accountId": it}));
+            page["likes"] = included(likes.collect());
+            page["likes"]["meta"]["count"] = json!(around.likes.len());
+        }
+        if ask.is("include-operations") {
+            page["operations"] = included(self.may(id, ask.who()));
+        }
+        if ask.is("include-properties") {
+            page["properties"] = included(around.properties.iter().map(property_json).collect());
+        }
+        if ask.is("include-direct-children") {
+            page["directChildren"] = included(self.children_json(id, ask.who()));
+        }
+        if ask.is("include-collaborators") {
+            let mut all: Vec<_> = it.versions.iter().map(|it| &it.by).collect();
+            all.sort();
+            all.dedup();
+            page["collaborators"] = all
+                .iter()
+                .map(|it| json!({"accountId": it}))
+                .collect::<Vec<_>>()
+                .into();
+        }
+    }
+
+    /// A star is a label too, which only its owner sees.
+    fn labels(&self, id: u64, who: &str) -> Vec<Value> {
+        let around = &self.contents[&id].around;
+        let own = around.stars.iter().filter(|(it, _)| it == who);
+        let own = own.map(|_| json!({"prefix": "my", "name": "favourite", "id": "1"}));
+        let all = around.labels.iter().map(
+            |(id, prefix, name)| json!({"prefix": prefix, "name": name, "id": id.to_string()}),
+        );
+        all.chain(own).collect()
+    }
+
+    pub(super) fn around(&mut self, ask: &Ask) -> Option<Answer> {
+        let (method, path) = ask.parts();
+        if let [
+            "v1",
+            "relation",
+            name,
+            "from",
+            "user",
+            "current",
+            "to",
+            kind,
+            target,
+        ] = path.as_slice()
+        {
+            return self.relation(ask, name, kind, target);
+        }
+        if let ["v1", "user", "watch", kind, target] = path.as_slice() {
+            return self.watching(ask, kind, target);
+        }
+        if let ["v2", "tasks", rest @ ..] = path.as_slice() {
+            return self.tasks(ask, rest);
+        }
+        if let ("POST", ["v2", "users-bulk"]) = (method, path.as_slice()) {
+            let ids = ask.body["accountIds"].as_array().unwrap().iter();
+            let ids = ids
+                .filter_map(Value::as_str)
+                .filter(|it| self.is_person(it));
+            let all: Vec<_> = ids.map(user).collect();
+            return Some((200, json!({"results": all})));
+        }
+        let (_, id, rest) = match path.as_slice() {
+            [version, _, id, rest @ ..] => (version, id.parse::<u64>().ok()?, rest),
+            _ => return None,
+        };
+        let now = self.now;
+        let who = ask.who();
+        let Some(around) = self.contents.get(&id).map(|it| it.around.clone()) else {
+            return match path.as_slice() {
+                ["v2", _, _, "likes", rest] => self.likes_of_comment(ask, id, rest),
+                _ => Some(ask.not_found()),
+            };
+        };
+        Some(match (method, rest) {
+            ("GET", ["labels"]) => self.listed(ask, self.labels(id, who)),
+            ("POST", ["label"]) => {
+                let names = ask.body.as_array()?.iter();
+                // A space makes two of one.
+                let names = names.flat_map(|it| it["name"].as_str().unwrap().split_whitespace());
+                for name in names.map(str::to_lowercase) {
+                    let label = (self.new_id(), "global".to_string(), name);
+                    let all = &mut self.content_mut(id).around.labels;
+                    if !all.iter().any(|it| it.2 == label.2) {
+                        all.push(label);
+                    }
+                }
+                let all = self.contents[&id].around.labels.iter().map(old_label);
+                let all: Vec<_> = all.collect();
+                let size = all.len();
+                (
+                    200,
+                    json!({"results": all, "start": 0, "limit": 200, "size": size}),
+                )
+            }
+            ("DELETE", ["label", ..]) => {
+                let name = ask.get("name").or(rest.get(1).copied()).unwrap_or_default();
+                let name = percent(name);
+                self.content_mut(id).around.labels.retain(|it| it.2 != name);
+                (204, Value::Null)
+            }
+            ("GET", ["likes", rest]) => likes(self, ask, &around.likes, rest)?,
+            ("GET", ["operations"]) => (200, json!({"operations": self.may(id, who)})),
+            ("GET", ["notification", "child-created"]) => {
+                let all = around.watchers.iter().map(|it| {
+                    json!({"type": "content-watch", "watcher": user(it),
+                        "contentId": id.to_string()})
+                });
+                self.old_list(ask, all.collect(), 200)
+            }
+            (_, ["state"]) => return self.page_status(ask, id),
+            (_, ["properties", rest @ ..]) => return self.properties(ask, id, rest),
+            (_, ["restriction-state" | "permissions"]) => {
+                return self.restrictions(ask, id, rest[0], around, now);
+            }
+            _ => return None,
+        })
+    }
+
+    fn likes_of_comment(&self, ask: &Ask, id: u64, rest: &str) -> Option<Answer> {
+        likes(self, ask, &self.comments.get(&id)?.likes, rest)
+    }
+
+    fn relation(&mut self, ask: &Ask, name: &str, kind: &str, target: &str) -> Option<Answer> {
+        let (now, who) = (self.now, ask.who().to_string());
+        let is_on = match &*ask.method {
+            "PUT" => true,
+            "DELETE" => false,
+            _ => return None,
+        };
+        let mut shown = json!({"title": target});
+        match (name, kind) {
+            ("favourite", "space") => {
+                let mut all = self.spaces.values_mut();
+                let Some(space) = all.find(|it| it.key == target) else {
+                    return Some(ask.not_found());
+                };
+                set(&mut space.stars, who.clone(), is_on);
+            }
+            ("like", "content") if self.comments.contains_key(&target.parse().ok()?) => {
+                let comment = self.comments.get_mut(&target.parse().ok()?)?;
+                set(&mut comment.likes, who.clone(), is_on);
+            }
+            ("like" | "favourite", "content") => {
+                let id = target.parse().ok()?;
+                if !self.contents.contains_key(&id) {
+                    return Some(ask.not_found());
+                }
+                let around = &mut self.content_mut(id).around;
+                match name {
+                    "like" => set(&mut around.likes, who.clone(), is_on),
+                    _ => {
+                        around.stars.retain(|(it, _)| *it != who);
+                        around.stars.extend(is_on.then(|| (who.clone(), now)));
+                    }
+                }
+                shown = self.old_json(id, &self.contents[&id], &Ask::new("GET", "/"));
+            }
+            _ => return None,
+        }
+        Some(match is_on {
+            true => (
+                200,
+                json!({"name": name, "source": user(&who), "target": shown,
+                "_links": {"base": self.base()}}),
+            ),
+            false => (204, Value::Null),
+        })
+    }
+
+    fn watching(&mut self, ask: &Ask, kind: &str, target: &str) -> Option<Answer> {
+        let who = ask.get("accountId").unwrap_or(ask.who()).to_string();
+        let all = match kind {
+            "content" => {
+                let id = target
+                    .parse()
+                    .ok()
+                    .filter(|it| self.contents.contains_key(it));
+                let Some(id) = id else {
+                    return Some(ask.not_found());
+                };
+                &mut self.content_mut(id).around.watchers
+            }
+            "space" => {
+                &mut self
+                    .spaces
+                    .values_mut()
+                    .find(|it| it.key == target)?
+                    .watchers
+            }
+            _ => return None,
+        };
+        Some(match &*ask.method {
+            "GET" => (200, json!({"watching": all.contains(&who)})),
+            method => {
+                set(all, who, method == "POST");
+                (204, Value::Null)
+            }
+        })
+    }
+
+    /// Such as "In progress". It makes a version of the page.
+    fn page_status(&mut self, ask: &Ask, id: u64) -> Option<Answer> {
+        const KEY: &str = "content-state-published";
+        let now = self.now;
+        match &*ask.method {
+            "GET" => {}
+            "PUT" | "DELETE" => {
+                let new = self.new_id();
+                let content = self.content_mut(id);
+                let last = content.last().clone();
+                content.versions.push(Version {
+                    at: now,
+                    by: ask.who().into(),
+                    message: String::new(),
+                    ..last
+                });
+                let number = content.versions.len();
+                if ask.method == "DELETE" {
+                    content.around.properties.retain(|it| it.key != KEY);
+                } else {
+                    let state = json!({"id": new, "color": ask.body["color"],
+                        "restrictionLevel": "NONE", "name": ask.body["name"]});
+                    let value = json!({"contentState": state, "version": number,
+                        "isSpaceState": false, "isNewState": true, "setterAAID": ask.who()});
+                    let value = value.to_string().into();
+                    content.around.set_property(new, KEY, value, ask.who(), now);
+                }
+            }
+            _ => return None,
+        }
+        let Some(it) = self.contents[&id].around.property(KEY) else {
+            return Some((200, json!({"contentState": null, "lastUpdated": null})));
+        };
+        let value: Value = serde_json::from_str(it.value.as_str()?).ok()?;
+        let state = &value["contentState"];
+        let state = json!({"id": state["id"], "name": state["name"], "color": state["color"]});
+        Some((
+            200,
+            json!({"contentState": state, "lastUpdated": time(it.at)}),
+        ))
+    }
+
+    fn properties(&mut self, ask: &Ask, id: u64, rest: &[&str]) -> Option<Answer> {
+        let (now, who) = (self.now, ask.who());
+        let key = ask.body["key"].as_str().unwrap_or_default();
+        let all = &self.contents[&id].around.properties;
+        if rest.is_empty() {
+            if ask.method == "GET" {
+                let all = all
+                    .iter()
+                    .filter(|it| ask.get("key").is_none_or(|key| it.key == key));
+                return Some(self.listed(ask, all.map(property_json).collect()));
+            }
+            if all.iter().any(|it| it.key == key) {
+                let why = format!("A property with key {key} already exists");
+                return Some(ask.refusal(409, &why));
+            }
+            let new = self.new_id();
+            let around = &mut self.content_mut(id).around;
+            around.set_property(new, key, ask.body["value"].clone(), who, now);
+            let mut answer = property_json(around.property(key)?);
+            if key.ends_with("-published") {
+                // One of Confluence's own. The list has its real id.
+                answer["id"] = json!(format!("{key}{id}"));
+                answer["version"]["createdAt"] = Value::Null;
+                answer["version"]["message"] = Value::Null;
+                answer["version"]["authorId"] = json!("");
+            }
+            return Some((200, answer));
+        }
+        let Ok(number) = rest[0].parse::<u64>() else {
+            let why = format!(
+                "Provided value {{{}}} for 'property-id' is not the correct type. Expected type is long.",
+                rest[0]
+            );
+            let (status, mut answer) = ask.refusal(400, &why);
+            answer["errors"][0]["code"] = json!("INVALID_REQUEST_PARAMETER");
+            return Some((status, answer));
+        };
+        let Some(it) = all.iter().find(|it| it.id == number).cloned() else {
+            return Some(ask.not_found());
+        };
+        Some(match &*ask.method {
+            "GET" => (200, property_json(&it)),
+            "PUT" if ask.body["version"]["number"] != it.number + 1 => {
+                let why = format!(
+                    "You're trying to edit an outdated version of that ContentProperty. Latest \
+                     version is {}",
+                    it.number
+                );
+                ask.refusal(409, &why)
+            }
+            "PUT" => {
+                let around = &mut self.content_mut(id).around;
+                around.set_property(number, &it.key, ask.body["value"].clone(), who, now);
+                (200, property_json(around.property(&it.key)?))
+            }
+            "DELETE" => {
+                self.content_mut(id)
+                    .around
+                    .properties
+                    .retain(|it| it.id != number);
+                (204, Value::Null)
+            }
+            _ => return None,
+        })
+    }
+
+    fn restrictions(
+        &mut self,
+        ask: &Ask,
+        id: u64,
+        what: &str,
+        mut around: Around,
+        now: DateTime<Utc>,
+    ) -> Option<Answer> {
+        if ask.method != "GET" && self.plan == Plan::Free {
+            let why =
+                "User must have permissions to update restrictions on the content for contentId: ";
+            return Some(ask.refusal(404, &format!("{why}{id}")));
+        }
+        let given = |around: &mut Around, first: &str| {
+            for group in ask.body["permissions"].as_array().into_iter().flatten() {
+                for who in group["principals"].as_array().into_iter().flatten() {
+                    let who = [&who["principalType"], &who["principalId"]];
+                    let [kind, account] = who.map(|it| it.as_str().unwrap().to_string());
+                    let operation = group["operation"].as_str().unwrap();
+                    if operation != first {
+                        continue;
+                    }
+                    // One of the two each, so the new one takes the old one away.
+                    let who = (kind, account);
+                    around.permissions.retain(|it| it.who != who);
+                    around.permissions.push(Permission {
+                        operation: operation.into(),
+                        who,
+                        at: now,
+                        by: ask.who().into(),
+                    });
+                }
+            }
+        };
+        match (&*ask.method, what) {
+            ("GET", _) => {}
+            ("PUT", "restriction-state") => {
+                let states = ["OPEN", "EDIT_RESTRICTED", "VIEW_RESTRICTED"];
+                let state = states.into_iter().find(|it| ask.body["state"] == *it);
+                let Some(state) = state else {
+                    return Some(ask.refusal(400, "Invalid state"));
+                };
+                around.state = state;
+                around.state_set = (ask.who().into(), now);
+            }
+            ("PUT" | "POST", _) => {
+                if ask.method == "PUT" {
+                    around.permissions.clear();
+                }
+                // `update` last, because it wins within one request.
+                given(&mut around, "read");
+                given(&mut around, "update");
+            }
+            ("DELETE", _) => {
+                let filters = ["principal-type", "principal-id", "operation"].map(|it| ask.get(it));
+                if let [Some(_), None, _] | [None, Some(_), _] | [None, None, Some(_)] = filters {
+                    return Some(ask.refusal(400, "Unsupported filter combination"));
+                }
+                around.permissions.retain(|it| {
+                    let own = [&it.who.0, &it.who.1, &it.operation];
+                    let mut pairs = filters.iter().zip(own);
+                    !pairs.all(|(filter, own)| filter.is_none_or(|it| it == own))
+                });
+            }
+            _ => return None,
+        }
+        let could = self.contents[&id].around.may_edit(ask.who());
+        if could && !around.may_edit(ask.who()) && !ask.is("allow-self-lockout") {
+            let why = "This change would remove your own edit access to this content. Set \
+                       'allow-self-lockout=true' to override.";
+            return Some(ask.refusal(400, why));
+        }
+        if ask.method != "GET" {
+            self.content_mut(id).around = around.clone();
+        }
+        if ask.method == "DELETE" {
+            return Some((204, Value::Null));
+        }
+        if what == "restriction-state" {
+            let mut answer = json!({"state": around.state});
+            if around.state != "OPEN" {
+                answer["createdAt"] = time(around.state_set.1);
+                answer["createdBy"] = json!(around.state_set.0);
+                answer["createdByAaid"] = json!(around.state_set.0);
+            }
+            return Some((200, answer));
+        }
+        let all = around.permissions.iter();
+        let all = all.filter(|it| {
+            ask.method != "GET" || {
+                let own = [&it.operation, &it.who.0, &it.who.1];
+                let names = ["operation", "principal-type", "principal-id"];
+                let mut pairs = names.iter().zip(own);
+                pairs.all(|(name, own)| ask.get(name).is_none_or(|it| it == own))
+            }
+        });
+        let all = all.map(|it| {
+            json!({"operation": it.operation, "createdAt": time(it.at), "createdBy": it.by,
+                "createdByAaid": it.by,
+                "principal": {"principalType": it.who.0, "principalId": it.who.1}})
+        });
+        Some(self.listed(ask, all.collect()))
+    }
+
+    /// Keeps the list of tasks the same as what is in the text.
+    pub(super) fn find_tasks(&mut self, page: u64) {
+        let content = &self.contents[&page];
+        if content.status == "draft" {
+            return;
+        }
+        let last = content.last().clone();
+        let mut found = Vec::new();
+        items(&last.doc, &mut found);
+        let is_there = |it: &Task| found.iter().any(|one| one["attrs"]["localId"] == *it.local);
+        self.tasks.retain(|_, it| it.page != page || is_there(it));
+        for one in found {
+            let local = one["attrs"]["localId"].as_str().unwrap_or_default();
+            let mut known = self.tasks.iter();
+            let known = known.find(|(_, it)| it.page == page && it.local == local);
+            let id = known.map(|(id, _)| *id).unwrap_or_else(|| self.new_id());
+            let pieces = one["content"].as_array().cloned().unwrap_or_default();
+            let of_kind = |kind: &str| pieces.iter().find(|it| it["type"] == kind);
+            let due = of_kind("date").and_then(|it| {
+                let at = it["attrs"]["timestamp"].as_str()?.parse().ok()?;
+                let day = DateTime::from_timestamp_millis(at)?.date_naive();
+                // Midnight where the account is.
+                let zone = chrono_tz::Europe::Amsterdam;
+                let start = zone.from_local_datetime(&day.and_hms_opt(0, 0, 0)?);
+                Some(start.earliest()?.to_utc())
+            });
+            let is_done = one["attrs"]["state"] == "DONE";
+            let old = self.tasks.get(&id);
+            let done = old.and_then(|it| it.done.clone());
+            let task = Task {
+                page,
+                local: local.into(),
+                assigned: of_kind("mention")
+                    .and_then(|it| Some(it["attrs"]["id"].as_str()?.to_string())),
+                doc: json!({"type": "doc", "version": 1,
+                    "content": [{"type": "paragraph", "content": pieces}]}),
+                due,
+                by: old.map_or_else(|| last.by.clone(), |it| it.by.clone()),
+                at: old.map_or(last.at, |it| it.at),
+                done: is_done.then(|| done.unwrap_or_else(|| (last.by.clone(), last.at))),
+            };
+            self.tasks.insert(id, task);
+        }
+    }
+
+    fn task_json(&self, id: u64, ask: &Ask) -> Value {
+        let it = &self.tasks[&id];
+        let page = &self.contents[&it.page];
+        let name = if page.kind == "page" {
+            "pageId"
+        } else {
+            "blogPostId"
+        };
+        json!({
+            "id": id.to_string(), "localId": it.local, name: it.page.to_string(),
+            "spaceId": page.space.to_string(),
+            "status": if it.done.is_some() { "complete" } else { "incomplete" },
+            "assignedTo": it.assigned, "dueAt": it.due.map(time), "createdBy": it.by,
+            "createdAt": time(it.at), "updatedAt": null, "body": body(ask, &it.doc),
+            "completedBy": it.done.as_ref().map(|it| &it.0),
+            "completedAt": it.done.as_ref().map(|it| time(it.1)),
+        })
+    }
+
+    fn tasks(&mut self, ask: &Ask, rest: &[&str]) -> Option<Answer> {
+        let Some(id) = rest.first() else {
+            let all = self.tasks.iter().filter(|(id, it)| {
+                let page = &self.contents[&it.page];
+                let fits = |name: &str, value: &str| {
+                    ask.get(name).is_none() || ask.all(name).any(|it| it == value)
+                };
+                let status = if it.done.is_some() {
+                    "complete"
+                } else {
+                    "incomplete"
+                };
+                // In milliseconds, both ends included.
+                let within = |name: &str, at: Option<DateTime<Utc>>| {
+                    let end =
+                        |end| Some(ask.get(&format!("{name}-{end}"))?.parse::<i64>().unwrap());
+                    let (from, to) = (end("from"), end("to"));
+                    let at = at.map(|it| it.timestamp_millis());
+                    from.is_none_or(|from| at.is_some_and(|at| at >= from))
+                        && to.is_none_or(|to| at.is_some_and(|at| at <= to))
+                };
+                fits("status", status)
+                    && fits("task-id", &id.to_string())
+                    && fits("page-id", &it.page.to_string())
+                    && fits("blogpost-id", &it.page.to_string())
+                    && fits("space-id", &page.space.to_string())
+                    && fits("assigned-to", it.assigned.as_deref().unwrap_or_default())
+                    && fits("created-by", &it.by)
+                    && fits("completed-by", it.done.as_ref().map_or("", |it| &it.0))
+                    && within("created-at", Some(it.at))
+                    && within("due-at", it.due)
+                    && within("completed-at", it.done.as_ref().map(|it| it.1))
+                    && page.status == "current"
+                    && self.can_see(it.page, ask.who())
+            });
+            let all = all.map(|(id, it)| (it.at, it.at, *id));
+            return Some(self.listed_by(ask, all, |id| self.task_json(id, ask)));
+        };
+        let id = id.parse().ok().filter(|it| self.tasks.contains_key(it));
+        let Some(id) = id else {
+            return Some(ask.not_found());
+        };
+        if ask.method == "PUT" {
+            let state = match ask.body["status"].as_str() {
+                Some("complete") => "DONE",
+                Some("incomplete") => "TODO",
+                _ => return Some(ask.refusal(400, "Invalid status")),
+            };
+            let (page, local) = (self.tasks[&id].page, self.tasks[&id].local.clone());
+            let last = self.contents[&page].last().clone();
+            let mut doc = last.doc;
+            tick(&mut doc, &local, state);
+            self.add_version(page, ask.who(), &last.title, doc, "");
+        }
+        let mut answer = self.task_json(id, ask);
+        if ask.get("body-format").is_none() {
+            answer["body"] = Value::Null;
+        }
+        Some((200, answer))
+    }
+}
+
+fn likes(state: &State, ask: &Ask, all: &[String], rest: &str) -> Option<Answer> {
+    Some(match rest {
+        "count" => (200, json!({"count": all.len()})),
+        "users" => state.listed(ask, all.iter().map(|it| json!({"accountId": it})).collect()),
+        _ => return None,
+    })
+}
+
+fn set(all: &mut Vec<String>, who: String, is_on: bool) {
+    all.retain(|it| *it != who);
+    all.extend(is_on.then_some(who));
+}
+
+/// A name in an address, as it was.
+fn percent(name: &str) -> String {
+    let query = format!("name={}", name.replace('+', "%2B"));
+    let mut pairs = url::form_urlencoded::parse(query.as_bytes());
+    pairs.next().unwrap().1.into_owned()
+}
+
+fn items(one: &Value, found: &mut Vec<Value>) {
+    if matches!(one["type"].as_str(), Some("taskItem" | "blockTaskItem")) {
+        found.push(one.clone());
+    }
+    let inner = one["content"].as_array().into_iter().flatten();
+    inner.for_each(|it| items(it, found));
+}
+
+fn tick(one: &mut Value, local: &str, state: &str) {
+    if matches!(one["type"].as_str(), Some("taskItem" | "blockTaskItem"))
+        && one["attrs"]["localId"] == local
+    {
+        one["attrs"]["state"] = json!(state);
+    }
+    let inner = one.get_mut("content").and_then(Value::as_array_mut);
+    inner
+        .into_iter()
+        .flatten()
+        .for_each(|it| tick(it, local, state));
+}
