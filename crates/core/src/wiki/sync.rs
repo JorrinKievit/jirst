@@ -11,7 +11,7 @@ mod extras;
 mod first;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::{
     cell::{Cell, RefCell},
@@ -26,6 +26,8 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
+
+use chrono::TimeDelta;
 
 use super::{
     Asked, Comment, Content, Kind, Store, Version, WikiAsk,
@@ -49,7 +51,7 @@ const TASKS_EVERY: Duration = Duration::from_secs(5 * 60);
 const RETRY_OFFLINE: [u64; 4] = [5, 10, 20, 60];
 const RETRY_PART: Duration = Duration::from_secs(5 * 60);
 /// When Atlassian asked both to wait, Jira goes first.
-const AFTER_JIRA: Duration = Duration::from_secs(1);
+pub(super) const AFTER_JIRA: Duration = Duration::from_secs(1);
 /// How many can go from the copy without a second look.
 const FEW: usize = 50;
 
@@ -65,6 +67,8 @@ pub enum WikiCommand {
     Now,
     /// Someone looks at their tasks.
     Tasks,
+    /// There is a new edit, or an answer about one.
+    Send,
     /// Empty the copy and get everything again.
     CopyAgain {
         /// Whether this person agreed that what they didn't send goes too. Without that it stays,
@@ -89,6 +93,11 @@ pub enum WikiEvent {
     Spaces,
     /// The tasks of this person.
     Tasks,
+    /// The queue of edits. What it does to a page comes as `Changed` too.
+    Edits,
+    /// These comments of a page lost their place, by the id of their mark, because their words
+    /// went.
+    CommentsLost(u64, Vec<String>),
     /// Names of people.
     People,
     /// How many texts of the first copy are here.
@@ -193,6 +202,7 @@ pub(crate) enum Halt {
 /// In the order in which they go when several are due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
+    Edits,
     Open,
     Space,
     Changes,
@@ -207,7 +217,8 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    const ALL: [Part; 11] = [
+    const ALL: [Part; 12] = [
+        Part::Edits,
         Part::Open,
         Part::Space,
         Part::Changes,
@@ -231,7 +242,7 @@ struct Plan {
 
 /// What the thread has before there is a copy.
 pub(crate) struct Way {
-    site: WikiAsk,
+    pub(super) site: WikiAsk,
     events: async_channel::Sender<SyncEvent>,
     commands: Receiver<WikiCommand>,
     stop: Arc<AtomicBool>,
@@ -276,12 +287,12 @@ impl Way {
         }
     }
 
-    fn tell(&self, event: WikiEvent) {
+    pub(super) fn tell(&self, event: WikiEvent) {
         // Nobody listening is fine: the store is what counts.
         let _ = self.events.try_send(SyncEvent::Wiki(event));
     }
 
-    fn check_stop(&self) -> Result<(), Halt> {
+    pub(super) fn check_stop(&self) -> Result<(), Halt> {
         match self.stop.load(Ordering::Relaxed) {
             true => Err(Halt::Stopped),
             false => Ok(()),
@@ -426,8 +437,12 @@ fn run(mut way: Way, path: &Path, key: &DbKey) {
 }
 
 pub(crate) struct WikiSyncer {
-    way: Way,
-    store: Store,
+    pub(super) way: Way,
+    pub(super) store: Store,
+    /// How far tests are ahead of the clock.
+    pub(super) ahead: TimeDelta,
+    /// The token is that of the account that made the edits.
+    pub(super) is_mine: bool,
     focused: bool,
     plans: [Plan; Part::ALL.len()],
     /// The content that someone looks at.
@@ -476,6 +491,8 @@ impl WikiSyncer {
         let mut syncer = WikiSyncer {
             way,
             store,
+            ahead: TimeDelta::zero(),
+            is_mine: false,
             focused: looks.focused,
             plans: Default::default(),
             open: looks.open,
@@ -502,6 +519,9 @@ impl WikiSyncer {
             details: VecDeque::new(),
             details_round: now,
         };
+        if syncer.edits_due().is_some() {
+            syncer.wake(Part::Edits);
+        }
         syncer.wake(Part::Compare);
         if looks.open.is_some() {
             syncer.wake(Part::Open);
@@ -515,7 +535,7 @@ impl WikiSyncer {
         syncer
     }
 
-    fn wake(&mut self, part: Part) {
+    pub(super) fn wake(&mut self, part: Part) {
         self.plans[part as usize].due = Some(Instant::now());
     }
 
@@ -627,6 +647,7 @@ impl WikiSyncer {
             WikiCommand::Tasks if is_copied => self.wake(Part::Tasks),
             // They come with the first copy.
             WikiCommand::Now | WikiCommand::Tasks => {}
+            WikiCommand::Send => self.wake(Part::Edits),
             WikiCommand::CopyAgain { .. } => self.copy_again = true,
         }
     }
@@ -645,6 +666,7 @@ impl WikiSyncer {
         self.named.clear();
         self.details_round = Instant::now();
         self.texts_changed = true;
+        self.wake(Part::Edits);
         self.wake(Part::Compare);
         if self.open.is_some() {
             self.wake(Part::Open);
@@ -657,6 +679,7 @@ impl WikiSyncer {
         let plan = &mut self.plans[part as usize];
         (plan.due, plan.is_busy) = (None, true);
         let done = match part {
+            Part::Edits => self.send_edits(),
             Part::Open => self.fetch_open(),
             Part::Space => self.compare_watched(),
             Part::Changes => self.fetch_changes(),
@@ -716,6 +739,7 @@ impl WikiSyncer {
     /// How long after a part worked it is due again. `None` for one that waits for something.
     fn every(&self, part: Part) -> Option<Duration> {
         match part {
+            Part::Edits => self.edits_due(),
             Part::Open | Part::Space | Part::Names => None,
             Part::Changes if self.focused => Some(CHANGES_FOCUSED),
             Part::Changes | Part::Extras => Some(MINUTE),
@@ -731,9 +755,9 @@ impl WikiSyncer {
     }
 
     /// Between two requests of something long: what someone waits for.
-    fn breathe(&mut self) -> Result<(), Halt> {
+    pub(super) fn breathe(&mut self) -> Result<(), Halt> {
         self.take_commands()?;
-        for part in [Part::Open, Part::Space, Part::Changes] {
+        for part in [Part::Edits, Part::Open, Part::Space, Part::Changes] {
             let plan = self.plans[part as usize];
             if !plan.is_busy && plan.due.is_some_and(|it| it <= Instant::now()) {
                 self.work(part)?;
@@ -744,7 +768,10 @@ impl WikiSyncer {
 
     /// Sends a request, also when Atlassian wants us to wait first. So a long list doesn't start
     /// again from the beginning.
-    fn ask<T>(&mut self, call: impl Fn(&Client) -> Result<T, ApiError>) -> Result<T, Halt> {
+    pub(super) fn ask<T>(
+        &mut self,
+        call: impl Fn(&Client) -> Result<T, ApiError>,
+    ) -> Result<T, Halt> {
         loop {
             self.way.check_stop()?;
             match self.way.site.ask(&call) {
@@ -759,7 +786,7 @@ impl WikiSyncer {
     }
 
     /// A login that stops working halfway must not look like things that are gone.
-    fn check_sign_in(&mut self) -> Result<(), Halt> {
+    pub(super) fn check_sign_in(&mut self) -> Result<(), Halt> {
         loop {
             match self.way.site.check_sign_in() {
                 Err(Asked::SlowDown { wait }) => self.pause(wait + AFTER_JIRA)?,
@@ -768,7 +795,7 @@ impl WikiSyncer {
         }
     }
 
-    fn pause(&mut self, wait: Duration) -> Result<(), Halt> {
+    pub(super) fn pause(&mut self, wait: Duration) -> Result<(), Halt> {
         let until = Instant::now() + wait;
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -780,7 +807,7 @@ impl WikiSyncer {
     }
 
     /// Stores content as Confluence gave it, and gives the ids of what differs.
-    fn put(&mut self, all: &[Content]) -> Result<Vec<u64>, Halt> {
+    pub(super) fn put(&mut self, all: &[Content]) -> Result<Vec<u64>, Halt> {
         let mut spaces = HashMap::new();
         for it in all {
             spaces.insert(it.id, (self.store.space_of(it.id)?, it.space));
@@ -813,7 +840,7 @@ impl WikiSyncer {
     }
 
     /// Has the extras of a content come before the round gets there.
-    fn ask_extras(&mut self, id: u64) {
+    pub(super) fn ask_extras(&mut self, id: u64) {
         if self.extras_first.iter().all(|it| it.0 != id) {
             self.extras_first.push_back((id, 0));
         }

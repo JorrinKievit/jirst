@@ -1,6 +1,7 @@
 //! Puts two changes of the same text together. It works on the JSON, so what Jirst doesn't know
 //! stays as it was.
 
+mod browser;
 pub(crate) mod marks;
 pub(crate) mod tree;
 
@@ -11,6 +12,7 @@ use std::{
 
 use serde_json::{Value, json};
 
+pub(super) use self::browser::{is_still, old_blocks, take_along};
 use self::{
     marks::{comments, deadline, has_once, with_comments, words_of},
     tree::{Node, Shape, at_place, copy_field, hashes, in_order, invert, leaves, norm, pair},

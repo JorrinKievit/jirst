@@ -1,0 +1,282 @@
+//! The rows of the queue of edits, and what a page has to say about an edit that went out.
+
+use chrono::{DateTime, TimeDelta, Utc};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use super::{Store, from_json, from_time, layout::Feature, pack, time, to_json, unpack};
+use crate::{
+    edits::is_new,
+    store::StoreError,
+    wiki::edits::{Remark, Why, WikiEdit, WikiState},
+};
+
+/// `edit` itself is in `drafts.rs`.
+pub(super) const FEATURE: Feature = Feature {
+    steps: &[(
+        "sending edits",
+        "ALTER TABLE edit ADD COLUMN about TEXT NOT NULL DEFAULT '';
+        ALTER TABLE edit ADD COLUMN why TEXT;
+        ALTER TABLE edit ADD COLUMN progress BLOB;
+        ALTER TABLE edit ADD COLUMN may_have_arrived INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE edit ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE edit ADD COLUMN last_try INTEGER;
+        ALTER TABLE edit ADD COLUMN next_try INTEGER;
+        CREATE TABLE remark (content INTEGER NOT NULL, what TEXT NOT NULL,
+            PRIMARY KEY (content, what)) WITHOUT ROWID;",
+    )],
+    forget: &["DELETE FROM remark WHERE content IN (SELECT value FROM json_each(?1))"],
+    forget_spaces: &[],
+    mine: &[],
+};
+
+/// How long an edit waits after Confluence gave an error on it, each time longer.
+const RETRY_AFTER: [i64; 5] = [5, 10, 20, 60, 5 * 60];
+/// Longer than an edit ever waits. A later moment means that the clock of this computer went back.
+const LONGEST_WAIT: TimeDelta = TimeDelta::minutes(10);
+
+impl Store {
+    /// Everything that Confluence doesn't have yet, in the order in which it was made.
+    pub fn edits(&self) -> Result<Vec<WikiEdit>, StoreError> {
+        let mut query = self.db.prepare_cached("SELECT * FROM edit ORDER BY id")?;
+        let mut rows = query.query([])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            all.push(read(row)?);
+        }
+        Ok(all)
+    }
+
+    pub fn edit(&self, id: i64) -> Result<Option<WikiEdit>, StoreError> {
+        edit(&self.db, id)
+    }
+
+    /// The edit that can go now, and otherwise when the next one can. Only the first edit of a
+    /// content can go, so one that someone has to look at holds up the later ones: a text must
+    /// never go before the restriction that it waited for.
+    pub(crate) fn next_edit(
+        &self,
+        now: DateTime<Utc>,
+        tried: &[i64],
+    ) -> Result<(Option<WikiEdit>, Option<DateTime<Utc>>), StoreError> {
+        let sql = "SELECT * FROM edit AS it WHERE state IN ('waiting', 'sending')
+                   AND NOT EXISTS (SELECT 1 FROM edit WHERE content = it.content AND id < it.id)
+                   ORDER BY id";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([])?;
+        let mut soonest: Option<DateTime<Utc>> = None;
+        while let Some(row) = rows.next()? {
+            let edit = read(row)?;
+            // Confluence has to have the page first.
+            if edit.is_unreadable()
+                || is_new(edit.content)
+                || crate::wiki::edits::step(&edit.step).is_none()
+            {
+                continue;
+            }
+            let later = edit.next_try;
+            match later.filter(|at| *at > now && *at < now + LONGEST_WAIT) {
+                Some(at) => soonest = Some(soonest.map_or(at, |it| it.min(at))),
+                None if tried.contains(&edit.id) => {}
+                None => return Ok((Some(edit), None)),
+            }
+        }
+        Ok((None, soonest))
+    }
+
+    /// The request that changes something goes out now, so from here on it may have arrived.
+    /// `false` when the person took the edit back.
+    pub(crate) fn trying_edit(&mut self, id: i64, now: DateTime<Utc>) -> Result<bool, StoreError> {
+        trying(&self.db, id, now)
+    }
+
+    /// That request can't have arrived after all.
+    pub(crate) fn never_arrived(&mut self, id: i64) -> Result<(), StoreError> {
+        never_arrived(&self.db, id)
+    }
+
+    /// Lets it wait until then.
+    pub(crate) fn wait_until(&mut self, id: i64, at: DateTime<Utc>) -> Result<(), StoreError> {
+        let sql = "UPDATE edit SET next_try = ?2,
+                       state = iif(may_have_arrived, 'sending', 'waiting') WHERE id = ?1";
+        self.db.execute(sql, params![id, time(at)])?;
+        Ok(())
+    }
+
+    /// Confluence gave an error on this one, so it waits longer each time.
+    pub(crate) fn failed_edit(&mut self, id: i64, now: DateTime<Utc>) -> Result<(), StoreError> {
+        let Some(edit) = self.edit(id)? else {
+            return Ok(());
+        };
+        let wait = RETRY_AFTER[(edit.tries as usize).min(RETRY_AFTER.len() - 1)];
+        self.wait_until(id, now + TimeDelta::seconds(wait))?;
+        let sql = "UPDATE edit SET tries = tries + 1 WHERE id = ?1";
+        self.db.execute(sql, [id])?;
+        Ok(())
+    }
+
+    /// It isn't on its way any more, and someone has to look at it unless the state is waiting.
+    pub(crate) fn stop_edit(&mut self, id: i64, state: &WikiState) -> Result<(), StoreError> {
+        set_state(&self.db, id, state)
+    }
+
+    pub(crate) fn remove_edit(&mut self, id: i64) -> Result<(), StoreError> {
+        remove(&self.db, id)
+    }
+
+    pub(crate) fn set_edit_data(&mut self, id: i64, data: &Value) -> Result<(), StoreError> {
+        set_data(&self.db, id, data)
+    }
+
+    /// What the page has to say about what was published last.
+    pub fn remarks(&self, content: u64) -> Result<Vec<Remark>, StoreError> {
+        let sql = "SELECT what FROM remark WHERE content = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        let all = query.query_map([content as i64], |row| row.get::<_, String>(0))?;
+        let all: Vec<String> = all.collect::<rusqlite::Result<_>>()?;
+        let known = Remark::ALL.into_iter();
+        Ok(known.filter(|it| all.contains(&it.name().into())).collect())
+    }
+
+    /// Someone read them, or publishes again.
+    pub fn clear_remarks(&mut self, content: u64) -> Result<(), StoreError> {
+        clear_remarks(&self.db, content)
+    }
+}
+
+pub(crate) fn clear_remarks(db: &Connection, content: u64) -> Result<(), StoreError> {
+    db.prepare_cached("DELETE FROM remark WHERE content = ?1")?
+        .execute([content as i64])?;
+    Ok(())
+}
+
+pub(crate) fn put_remark(db: &Connection, content: u64, what: Remark) -> Result<(), StoreError> {
+    db.prepare_cached("INSERT OR IGNORE INTO remark VALUES (?1, ?2)")?
+        .execute(params![content as i64, what.name()])?;
+    Ok(())
+}
+
+pub(crate) fn trying(db: &Connection, id: i64, now: DateTime<Utc>) -> Result<bool, StoreError> {
+    let sql = "UPDATE edit SET state = 'sending', may_have_arrived = 1, last_try = ?2
+               WHERE id = ?1";
+    Ok(db.prepare_cached(sql)?.execute(params![id, time(now)])? == 1)
+}
+
+pub(crate) fn never_arrived(db: &Connection, id: i64) -> Result<(), StoreError> {
+    let sql = "UPDATE edit SET state = 'waiting', may_have_arrived = 0 WHERE id = ?1";
+    db.prepare_cached(sql)?.execute([id])?;
+    Ok(())
+}
+
+pub(crate) fn set_state(db: &Connection, id: i64, state: &WikiState) -> Result<(), StoreError> {
+    let why = match state {
+        WikiState::Refused(why) => Some(to_json(why)?),
+        _ => None,
+    };
+    let sql = "UPDATE edit SET state = ?2, why = ?3, may_have_arrived = 0, tries = 0,
+                   next_try = NULL WHERE id = ?1";
+    db.prepare_cached(sql)?
+        .execute(params![id, state.name(), why])?;
+    Ok(())
+}
+
+pub(crate) fn insert(
+    change: &Transaction,
+    content: u64,
+    (step, about): (&str, &str),
+    data: &Value,
+    now: DateTime<Utc>,
+) -> Result<i64, StoreError> {
+    let sql = "INSERT INTO edit (content, step, about, data, state, made)
+               VALUES (?1, ?2, ?3, ?4, 'waiting', ?5)";
+    let row = params![content as i64, step, about, to_json(data)?, time(now)];
+    change.prepare_cached(sql)?.execute(row)?;
+    Ok(change.last_insert_rowid())
+}
+
+pub(crate) fn set_data(db: &Connection, id: i64, data: &Value) -> Result<(), StoreError> {
+    db.prepare_cached("UPDATE edit SET data = ?2 WHERE id = ?1")?
+        .execute(params![id, to_json(data)?])?;
+    Ok(())
+}
+
+pub(crate) fn remove(db: &Connection, id: i64) -> Result<(), StoreError> {
+    db.prepare_cached("DELETE FROM edit WHERE id = ?1")?
+        .execute([id])?;
+    Ok(())
+}
+
+pub(crate) fn edit(db: &Connection, id: i64) -> Result<Option<WikiEdit>, StoreError> {
+    let mut query = db.prepare_cached("SELECT * FROM edit WHERE id = ?1")?;
+    let mut rows = query.query([id])?;
+    rows.next()?.map(read).transpose()
+}
+
+/// In the order in which they go.
+pub(crate) fn edits_of(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, StoreError> {
+    let sql = "SELECT * FROM edit WHERE content = ?1 ORDER BY id";
+    let mut query = db.prepare_cached(sql)?;
+    let mut rows = query.query([content as i64])?;
+    let mut all = Vec::new();
+    while let Some(row) = rows.next()? {
+        all.push(read(row)?);
+    }
+    Ok(all)
+}
+
+/// What a step remembers between its requests. `None` also when it can't be read, see
+/// [`WikiEdit::is_unreadable`].
+pub(crate) fn progress<T: DeserializeOwned>(
+    db: &Connection,
+    id: i64,
+) -> Result<Option<T>, StoreError> {
+    let mut query = db.prepare_cached("SELECT progress FROM edit WHERE id = ?1")?;
+    let progress = query.query_row([id], |row| row.get::<_, Option<Vec<u8>>>(0));
+    let progress = progress.optional()?.flatten();
+    Ok(progress.and_then(|it| unpack(&it).ok()))
+}
+
+pub(crate) fn set_progress(
+    db: &Connection,
+    id: i64,
+    progress: &impl Serialize,
+) -> Result<(), StoreError> {
+    let sql = "UPDATE edit SET progress = ?2 WHERE id = ?1";
+    db.prepare_cached(sql)?
+        .execute(params![id, pack(progress)?])?;
+    Ok(())
+}
+
+fn read(row: &Row) -> Result<WikiEdit, StoreError> {
+    let at = |name| {
+        let at: Option<i64> = row.get(name)?;
+        at.map(from_time).transpose()
+    };
+    let what = || -> Result<_, StoreError> {
+        let state: String = row.get("state")?;
+        let why: Option<String> = row.get("why")?;
+        let why = why.map(|it| from_json(&it)).transpose()?;
+        let progress: Option<Vec<u8>> = row.get("progress")?;
+        progress.map(|it| unpack::<Value>(&it)).transpose()?;
+        let data = from_json(&row.get::<_, String>("data")?)?;
+        let state = WikiState::read(&state, why).ok_or(StoreError::Damaged)?;
+        Ok((data, state, row.get("may_have_arrived")?))
+    };
+    // It is never sent again, holds up only its own content, and can be taken away.
+    let unreadable = |_| (Value::Null, WikiState::Refused(Why::Unreadable), false);
+    let (data, state, may_have_arrived) = what().unwrap_or_else(unreadable);
+    Ok(WikiEdit {
+        id: row.get("id")?,
+        content: row.get::<_, i64>("content")? as u64,
+        step: row.get("step")?,
+        about: row.get("about")?,
+        data,
+        state,
+        made: from_time(row.get("made")?)?,
+        next_try: at("next_try")?,
+        last_try: at("last_try")?,
+        may_have_arrived,
+        tries: row.get("tries")?,
+    })
+}

@@ -4,6 +4,7 @@
 mod comments;
 mod content;
 mod drafts;
+pub(crate) mod edits;
 mod files;
 mod layout;
 mod macros;
@@ -28,7 +29,7 @@ pub use self::{
     drafts::{Unpublished, Unsent},
 };
 pub(crate) use self::{
-    content::{read_doc, read_text},
+    content::{put_text, read_doc, read_text},
     drafts::{layers, put_layers},
     macros::MacroResult,
     progress::Known,

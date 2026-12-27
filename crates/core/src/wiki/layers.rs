@@ -15,6 +15,7 @@ pub use self::kept::{Answer, kept};
 use super::{
     Layer, LayerKind, Store, Text,
     merge::{Merge, merge},
+    publish::fetched_for,
     store::{layers, put_layers, read_text},
 };
 use crate::{adf::same, store::StoreError};
@@ -349,7 +350,11 @@ pub(crate) fn change_layers<T>(
     act: impl FnOnce(&mut Vec<Layer>, Option<&Text>) -> T,
 ) -> Result<T, StoreError> {
     let old = layers(change, content)?;
-    let site = read_text(change, content)?;
+    // Nothing moves below a publish that is under way.
+    let site = match fetched_for(change, content)? {
+        Some(fetched) => Some(fetched),
+        None => read_text(change, content)?,
+    };
     let mut new = old.clone();
     let out = act(&mut new, site.as_ref());
     if new != old {

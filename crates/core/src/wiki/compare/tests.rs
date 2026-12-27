@@ -130,3 +130,29 @@ fn looks_and_comments() {
         [Change::Same(_)]
     ));
 }
+
+/// Whether what I changed in a line came back in a live doc, next to the words of others.
+#[test]
+fn my_changes_in_a_line() {
+    let line =
+        |words: &str| json!({"type": "paragraph", "content": [{"type": "text", "text": words}]});
+    let bold = |words: &str, more: &str| {
+        json!({"type": "paragraph", "content": [
+            {"type": "text", "text": words, "marks": [{"type": "strong"}]},
+            {"type": "text", "text": more}]})
+    };
+    let base = line("one two three");
+    let has = |mine: &Value, made: &Value| has_changes(&base, mine, made);
+    let added = line("one two three four");
+    assert!(has(&added, &line("one, kim, two three four")));
+    assert!(!has(&added, &line("one, kim, two three")));
+    let removed = line("one three");
+    assert!(has(&removed, &line("one three, kim")));
+    assert!(!has(&removed, &line("one two three, kim")));
+    // Only the look, and words of mine that others split.
+    let look = bold("one", " two three");
+    assert!(has(&look, &bold("one", " two three, kim")));
+    assert!(!has(&look, &line("one two three, kim")));
+    let long = line("one two three four five six");
+    assert!(!has(&long, &line("one two three four kim five six")));
+}

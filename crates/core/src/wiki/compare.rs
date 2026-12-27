@@ -160,6 +160,57 @@ fn words(from: &Value, to: &Value) -> Vec<Words> {
     out
 }
 
+/// Whether everything that `mine` changed in a line of `base` is in `made`, whatever others typed
+/// next to it. A stretch of mine counts only in one piece.
+pub(super) fn has_changes(base: &Value, mine: &Value, made: &Value) -> bool {
+    let norms = [base, mine, made].map(norm);
+    let [base, mine, made] = [(base, 0), (mine, 1), (made, 2)].map(|(raw, n)| Node {
+        raw,
+        norm: &norms[n],
+    });
+    let is_line = |it: &Node| matches!(it.shape(), Shape::Line);
+    if ![base, mine, made].iter().all(is_line) || !base.is_like(mine) || !mine.is_like(made) {
+        return false;
+    }
+    let [old, new, now] = [base, mine, made].map(Node::fields);
+    let mut names = old.keys().chain(new.keys());
+    if names.any(|it| old.get(it) != new.get(it) && new.get(it) != now.get(it)) {
+        return false;
+    }
+    let mut numbers = HashMap::new();
+    let [old, new, now] = [base, mine, made].map(|it| {
+        let all = pieces(it.raw).into_iter().map(|it| {
+            let next = numbers.len();
+            *numbers.entry(norm(&it)).or_insert(next)
+        });
+        all.collect::<Vec<_>>()
+    });
+    let (to_made, stays) = (places(&new, &now), places(&old, &now));
+    diff(&old, &new, deadline()).iter().all(|op| {
+        let (tag, was, is) = op.as_tag_tuple();
+        if tag == DiffTag::Equal {
+            return true;
+        }
+        let is_gone = was.into_iter().all(|it| stays[it].is_none());
+        let first = is.clone().next().and_then(|it| to_made[it]);
+        let mut there = is.enumerate();
+        is_gone
+            && there.all(|(n, it)| to_made[it].is_some() && to_made[it] == first.map(|it| it + n))
+    })
+}
+
+/// For each of `a` the same one in `b`.
+fn places(a: &[usize], b: &[usize]) -> Vec<Option<usize>> {
+    let mut to = vec![None; a.len()];
+    for op in diff(a, b, deadline()) {
+        let (tag, old, new) = op.as_tag_tuple();
+        if tag == DiffTag::Equal {
+            old.zip(new).for_each(|(old, new)| to[old] = Some(new));
+        }
+    }
+    to
+}
+
 /// A line in its words, the spaces between them, and whole nodes.
 fn pieces(line: &Value) -> Vec<Value> {
     let mut out = Vec::new();

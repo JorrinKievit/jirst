@@ -957,7 +957,9 @@ pub(crate) fn messages(answer: &Value) -> Vec<String> {
     let per_field = errors.as_object().into_iter().flat_map(|it| it.values());
     // Requests for many work items at once have a list, or one of these per kind of error.
     let bulk = errors.as_array().into_iter().flatten();
-    let bulk = bulk.chain(per_field.clone()).map(|it| &it["message"]);
+    let bulk = bulk.chain(per_field.clone());
+    // Confluence calls it a title.
+    let bulk = bulk.flat_map(|it| [&it["message"], &it["title"]]);
     let all = general.chain(per_field).chain(bulk);
     let mut messages = Vec::new();
     for message in all.filter_map(Value::as_str) {

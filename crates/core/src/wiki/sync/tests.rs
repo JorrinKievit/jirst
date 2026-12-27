@@ -11,10 +11,10 @@ use crate::{
     wiki::{Layer, LayerKind, Life, Lock, Space, Text},
 };
 
-struct Setup {
-    wiki: FakeWiki,
-    space: u64,
-    syncer: WikiSyncer,
+pub(in crate::wiki) struct Setup {
+    pub wiki: FakeWiki,
+    pub space: u64,
+    pub syncer: WikiSyncer,
     events: Events<SyncEvent>,
     commands: Sender<WikiCommand>,
     path: PathBuf,
@@ -43,7 +43,7 @@ fn syncer(
 }
 
 /// A site with one space, and no copy yet.
-fn setup() -> Setup {
+pub(in crate::wiki) fn setup() -> Setup {
     let wiki = FakeWiki::start();
     let space = wiki.space("AB", "Team");
     let dir = tempfile::tempdir().unwrap();
@@ -63,8 +63,16 @@ fn setup() -> Setup {
 }
 
 impl Setup {
+    /// The process stops, and starts again.
+    pub fn restart(&mut self) {
+        let ahead = self.syncer.ahead;
+        (self.syncer, self.events, self.commands) = syncer(&self.wiki, &self.path, &self.key);
+        self.syncer.ahead = ahead;
+        self.syncer.plans = Default::default();
+    }
+
     /// Does everything that is due.
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         self.try_settle().unwrap();
     }
 
@@ -73,8 +81,13 @@ impl Setup {
         Ok(())
     }
 
+    /// Someone opens this page.
+    pub fn look_open(&mut self, id: u64) {
+        self.look(WikiCommand::Open(id));
+    }
+
     /// Does this part, and what follows from it.
-    fn only(&mut self, part: Part) {
+    pub fn only(&mut self, part: Part) {
         self.make_due(part);
         self.settle();
     }
@@ -93,11 +106,11 @@ impl Setup {
         self.settle();
     }
 
-    fn store(&self) -> &Store {
+    pub fn store(&self) -> &Store {
         &self.syncer.store
     }
 
-    fn events(&self) -> Vec<WikiEvent> {
+    pub fn events(&self) -> Vec<WikiEvent> {
         let all = std::iter::from_fn(|| self.events.try_recv().ok());
         all.map(|it| match it {
             SyncEvent::Wiki(event) => event,
@@ -107,7 +120,7 @@ impl Setup {
     }
 
     /// The requests with this in them.
-    fn asked(&self, part: &str) -> Vec<String> {
+    pub fn asked(&self, part: &str) -> Vec<String> {
         let all = self.wiki.requests().into_iter();
         all.filter(|it| it.contains(part)).collect()
     }

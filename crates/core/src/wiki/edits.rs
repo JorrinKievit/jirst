@@ -1,0 +1,381 @@
+//! Changes that Confluence doesn't have yet. Each content has its own queue, in order. What a
+//! change does is a [`Step`], and [`STEPS`] has one line per kind.
+
+mod lost;
+mod rename;
+mod send;
+#[cfg(test)]
+pub(super) mod tests;
+
+use std::{fmt, time::Duration};
+
+use chrono::{DateTime, Utc};
+use rusqlite::Transaction;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub(super) use self::{lost::is_made_of, send::Place};
+use super::{
+    LayerKind, Store, Text,
+    publish::{Publish, cancel},
+    store::{edits as rows, layers, read_text},
+    sync::{Halt, WikiSyncer},
+};
+use crate::store::StoreError;
+
+/// By the name that the queue has. A name never changes, because it is in people's files.
+const STEPS: &[(&str, &dyn Step)] = &[
+    (PUBLISH, &Publish),
+    (RENAME, &rename::Rename),
+    #[cfg(test)]
+    ("restrict", &tests::Restrict),
+    #[cfg(test)]
+    ("label", &tests::Label),
+];
+
+pub(super) const PUBLISH: &str = "publish";
+const RENAME: &str = "rename";
+
+pub(super) fn step(name: &str) -> Option<&'static dyn Step> {
+    STEPS.iter().find(|it| it.0 == name).map(|it| it.1)
+}
+
+/// One kind of change.
+pub(crate) trait Step: Sync {
+    /// Does it, on what the site has now. The request that changes something goes through
+    /// [`WikiSyncer::write`], which remembers that it may have arrived.
+    fn send(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt>;
+
+    /// Looks whether a request without an answer did it.
+    fn arrived(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Arrived, Halt>;
+
+    /// Confluence has it. Gets what became of it, before the edit goes.
+    fn after(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
+        to.refresh(edit.content)?;
+        Ok(Next::Done)
+    }
+
+    /// `new` takes the place of an edit about the same thing that didn't go out. `false` when
+    /// nothing is left to change.
+    fn replace(&self, _old: &Value, _new: &mut Value) -> bool {
+        true
+    }
+}
+
+/// What to do with an edit now.
+pub(crate) enum Next {
+    /// Confluence has it.
+    Done,
+    /// Someone has to look at it.
+    Stop(WikiState),
+    /// Not yet. Try it again after this long.
+    Later(Duration),
+    /// The person took it back in the meantime.
+    Dropped,
+}
+
+pub(crate) fn refuse(why: Why) -> Next {
+    Next::Stop(WikiState::Refused(why))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arrived {
+    Yes,
+    /// And it can't arrive any more, so it can go again at once.
+    No,
+    /// It can still come, so it goes again after two minutes.
+    NotYet,
+    /// Nobody can see it, so the person has to say.
+    #[allow(dead_code, reason = "for the steps of C26 and later")]
+    Unknown,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum WikiState {
+    Waiting,
+    /// On its way, or its answer got lost.
+    Sending,
+    /// Someone has changes in the browser that aren't published. See [`Store::browser_changes`].
+    Asks,
+    /// Someone else changed the same. For a text see [`Store::conflict`], and for a title
+    /// `theirs` in the data.
+    Conflict,
+    /// Nobody can see whether it arrived. "Try again" sends it once more.
+    Unsure,
+    Refused(Why),
+}
+
+impl WikiState {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            WikiState::Waiting => "waiting",
+            WikiState::Sending => "sending",
+            WikiState::Asks => "asks",
+            WikiState::Conflict => "conflict",
+            WikiState::Unsure => "unsure",
+            WikiState::Refused(_) => "refused",
+        }
+    }
+
+    pub(super) fn read(name: &str, why: Option<Why>) -> Option<WikiState> {
+        Some(match name {
+            "waiting" => WikiState::Waiting,
+            "sending" => WikiState::Sending,
+            "asks" => WikiState::Asks,
+            "conflict" => WikiState::Conflict,
+            "unsure" => WikiState::Unsure,
+            "refused" => WikiState::Refused(why?),
+            _ => return None,
+        })
+    }
+}
+
+/// Why Confluence didn't do it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug))]
+pub enum Why {
+    /// See [`Store::restore_and_publish`].
+    Trashed,
+    Gone,
+    NotAllowed,
+    /// The same part didn't arrive twice.
+    LeftOut,
+    /// The copy has the change, and it is damaged.
+    Unreadable,
+    /// In Confluence's words. Show them, but keep them out of logs.
+    Said(String),
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Why::Trashed => "This page is in the trash",
+            Why::Gone => "This page is gone, or you can't see it any more",
+            Why::NotAllowed => "Confluence doesn't allow you to change this page",
+            Why::LeftOut => "Confluence keeps leaving something out of this text",
+            Why::Unreadable => "Jirst can't read this change any more",
+            Why::Said(words) if words.is_empty() => "Confluence refused this",
+            Why::Said(words) => words,
+        })
+    }
+}
+
+/// What a page says after something was published. It stays until someone read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remark {
+    /// Confluence changed or left out something. What it left out is still in the draft.
+    ChangedByConfluence,
+    /// Someone still has changes in the browser that started from an older version. Publishing
+    /// those can undo this one.
+    OldChangesInBrowser,
+}
+
+impl Remark {
+    pub(super) const ALL: [Remark; 2] = [Remark::ChangedByConfluence, Remark::OldChangesInBrowser];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Remark::ChangedByConfluence => "changed by confluence",
+            Remark::OldChangesInBrowser => "old changes in browser",
+        }
+    }
+}
+
+/// A change made in Jirst that Confluence has not confirmed yet.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct WikiEdit {
+    pub id: i64,
+    pub content: u64,
+    /// The kind of change, such as `publish`.
+    pub step: String,
+    /// What of the content it is about, such as the name of a label. Empty when there is one.
+    pub about: String,
+    pub data: Value,
+    pub state: WikiState,
+    pub made: DateTime<Utc>,
+    /// Confluence gave an error on it, and it goes out again at this time.
+    pub next_try: Option<DateTime<Utc>>,
+    pub(crate) last_try: Option<DateTime<Utc>>,
+    pub(crate) may_have_arrived: bool,
+    pub(crate) tries: u32,
+}
+
+impl WikiEdit {
+    /// Whether it can still be taken back or replaced.
+    pub(super) fn is_here(&self) -> bool {
+        !self.may_have_arrived && self.state != WikiState::Sending
+    }
+
+    pub(super) fn is_unreadable(&self) -> bool {
+        self.state == WikiState::Refused(Why::Unreadable)
+    }
+}
+
+/// Why an edit can't be made or taken back now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotNow {
+    #[error("There is nothing to publish")]
+    Nothing,
+    /// Of the page, see [`Store::conflict`].
+    #[error("Solve the conflict in this page first")]
+    SolveFirst,
+    #[error("This is on its way to Confluence")]
+    OnItsWay,
+}
+
+impl Store {
+    /// Adds a change to the queue. It takes the place of an earlier one about the same thing when
+    /// that is the last one of this content and didn't go out. Gives `None` when they cancel each
+    /// other out.
+    #[allow(dead_code, reason = "for the steps of C26 and later")]
+    pub(crate) fn add_edit(
+        &mut self,
+        content: u64,
+        about: (&str, &str),
+        data: Value,
+        now: DateTime<Utc>,
+    ) -> Result<Option<i64>, StoreError> {
+        let change = self.change()?;
+        let id = add(&change, content, about, data, now)?;
+        change.commit()?;
+        Ok(id)
+    }
+
+    /// Gives a page or blog post another title, without publishing its draft.
+    pub fn rename(
+        &mut self,
+        content: u64,
+        to: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<i64>, StoreError> {
+        let from = match self.shown(content)? {
+            Some(text) => text.title,
+            None => self.content(content)?.map_or(String::new(), |it| it.title),
+        };
+        let change = self.change()?;
+        // One that someone had to look at has its answer now, also when that is the old title.
+        let (mut on_site, mut theirs) = (None, None);
+        for mut old in rows::edits_of(&change, content)? {
+            if old.step != RENAME || !old.is_here() {
+                continue;
+            }
+            if old.state != WikiState::Waiting {
+                theirs = old.data["theirs"].as_str().map(String::from);
+                let was = || old.data["from"].as_str().map(String::from);
+                on_site = theirs.clone().or(on_site).or_else(was);
+                rows::remove(&change, old.id)?;
+            } else if let Some(title) = on_site.take() {
+                // It was made for after the one that never came.
+                old.data["from"] = title.into();
+                theirs = None;
+                rows::set_data(&change, old.id, &old.data)?;
+            }
+        }
+        // Their title can have changed again, so even the same one goes out to look.
+        let is_same = from == to && theirs.is_none();
+        let from = theirs.unwrap_or(from);
+        let data = serde_json::json!({"from": from, "to": to});
+        let id = match is_same {
+            true => None,
+            false => add(&change, content, (RENAME, ""), data, now)?,
+        };
+        change.commit()?;
+        Ok(id)
+    }
+
+    /// The text as this person published it, also while Confluence doesn't have that yet.
+    pub fn shown(&self, content: u64) -> Result<Option<Text>, StoreError> {
+        let mut shown = read_text(&self.db, content)?;
+        let mut publishes = layers(&self.db, content)?.into_iter();
+        for edit in rows::edits_of(&self.db, content)? {
+            // The page has none of a change that someone still has to look at.
+            let is_going = matches!(
+                edit.state,
+                WikiState::Waiting | WikiState::Sending | WikiState::Asks
+            );
+            if edit.step == PUBLISH {
+                let layer = publishes.find(|it| it.kind == LayerKind::Publish);
+                let Some(layer) = layer.filter(|_| is_going) else {
+                    continue;
+                };
+                let is_renamed = layer.on.is_none_or(|on| on.title != layer.text.title);
+                let title = shown.map(|it| it.title).filter(|_| !is_renamed);
+                shown = Some(Text {
+                    title: title.unwrap_or(layer.text.title),
+                    ..layer.text
+                });
+            } else if edit.step == RENAME
+                && is_going
+                && let (Some(shown), Some(to)) = (&mut shown, edit.data["to"].as_str())
+            {
+                shown.title = to.into();
+            }
+        }
+        Ok(shown)
+    }
+
+    /// "Try again". For a title in conflict that means that mine goes over theirs.
+    pub fn retry(&mut self, id: i64) -> Result<(), StoreError> {
+        let change = self.change()?;
+        if let Some(mut edit) = rows::edit(&change, id)? {
+            if edit.may_have_arrived {
+                // It looks first whether it arrived.
+                change.execute("UPDATE edit SET next_try = NULL WHERE id = ?1", [id])?;
+            } else {
+                rows::set_state(&change, id, &WikiState::Waiting)?;
+            }
+            if let Some(theirs) = edit.data.as_object_mut().and_then(|it| it.remove("theirs")) {
+                edit.data["from"] = theirs;
+                rows::set_data(&change, id, &edit.data)?;
+            }
+        }
+        Ok(change.commit()?)
+    }
+
+    /// Takes an edit back. The text of a publish goes into the draft.
+    pub fn drop_edit(&mut self, id: i64) -> Result<Result<(), NotNow>, StoreError> {
+        let change = self.change()?;
+        let Some(edit) = rows::edit(&change, id)? else {
+            return Ok(Ok(()));
+        };
+        let done = drop(&change, &edit)?;
+        if done.is_ok() {
+            change.commit()?;
+        }
+        Ok(done)
+    }
+}
+
+fn add(
+    change: &Transaction,
+    content: u64,
+    about: (&str, &str),
+    mut data: Value,
+    now: DateTime<Utc>,
+) -> Result<Option<i64>, StoreError> {
+    let last = rows::edits_of(change, content)?.pop();
+    let last = last.filter(|it| (&*it.step, &*it.about) == about && it.is_here());
+    let mut is_left = true;
+    if let Some(last) = last {
+        rows::remove(change, last.id)?;
+        is_left = step(about.0).is_none_or(|it| it.replace(&last.data, &mut data));
+    }
+    is_left
+        .then(|| rows::insert(change, content, about, &data, now))
+        .transpose()
+}
+
+fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, StoreError> {
+    if !edit.is_here() {
+        return Ok(Err(NotNow::OnItsWay));
+    }
+    if edit.step == PUBLISH
+        && let Err(why) = cancel(change, edit)?
+    {
+        return Ok(Err(why));
+    }
+    rows::remove(change, edit.id)?;
+    Ok(Ok(()))
+}

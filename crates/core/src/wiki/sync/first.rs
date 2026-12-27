@@ -57,7 +57,7 @@ impl WikiSyncer {
             }
         }
         self.put(&contents)?;
-        let stored = self.store.put_texts(&texts)?;
+        let stored = self.take_texts(&texts)?;
         self.texts.drain(..count);
         for (id, _, version) in wanted {
             if !stored.contains(&id) {
@@ -108,8 +108,7 @@ impl WikiSyncer {
         let (kind, space) = (content.kind, content.space);
         self.put(&[content])?;
         self.direct.insert(id, Instant::now());
-        self.store
-            .put_texts(&text.map(|it| (id, it)).into_iter().collect::<Vec<_>>())?;
+        self.take_texts(&text.map(|it| (id, it)).into_iter().collect::<Vec<_>>())?;
         self.no_text.remove(&id);
         // Who can see it comes from search.
         self.ask_extras(id);

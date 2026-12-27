@@ -4,12 +4,14 @@ pub mod calls;
 pub mod compare;
 pub mod cql;
 pub mod databases;
+pub mod edits;
 pub mod import;
 pub mod layers;
 pub mod links;
 pub mod macros;
 pub mod merge;
 pub mod model;
+mod publish;
 pub mod store;
 pub mod sync;
 pub mod templates;
@@ -18,6 +20,7 @@ mod words;
 pub use self::{
     calls::{Asked, WikiAsk, tasks::Of},
     model::*,
+    publish::{BrowserAnswer, BrowserChanges},
     store::{Lock, Node, Store, Tree, Unpublished, Unsent},
     sync::{WikiCommand, WikiEvent, WikiSync},
     words::Fit,

@@ -279,9 +279,9 @@ What else the pages say, and what this block does with it:
 - A draft that is `same` as what is below it goes.
 - Everything in one transaction, with the editor's layer included when there is one. Closing the editor stores it and takes its layer away, unless it is in conflict.
 
-**What the caller does.** `change_layers` around everything, so that the text and the layers change together. With an open editor, `store` with its letters comes first, also before `arrived`. Afterwards the editor takes the text and the `on` of the top layer. `answer` takes the `Merge` that was shown, and does nothing when the question is another one by now. **Open for C15:** sync (C14) stores new versions and doesn't call `follow` yet, because nothing makes layers before C15. It has to, in the same transaction, but not while a publish of that page is being sent.
+**What the caller does.** `change_layers` around everything, so that the text and the layers change together. With an open editor, `store` with its letters comes first, also before `arrived`. Afterwards the editor takes the text and the `on` of the top layer. `answer` takes the `Merge` that was shown, and does nothing when the question is another one by now. Sync does the same through `take_texts` (task 14).
 
-**Open for C15: half an answer in a live doc.** When Confluence takes my new block and keeps one that I removed, the request counts as not arrived. If I then type on in that new block, it is there twice, once as it arrived and once with what I typed. No words are lost, and nothing asks.
+**Half an answer in a live doc.** Confluence can take my new block and keep one that I removed. Then the request counts as not arrived, and the removal goes out again. What I typed on in the new block meanwhile stays in the draft, and the block is there once (`half_an_answer_in_a_live_doc`).
 
 **`store`** writes the editor's text into the draft only when the editor's `on` is the text of the draft, or of what is below when there is no draft. Otherwise the draft stays as it is, because its `on` may have words of others that the editor never showed. **The editor's layer is always stored too, with its own `on`,** also in a conflict, so a crash costs at most a second of typing. After a restart the editor opens on that layer.
 
@@ -584,13 +584,19 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 
 ### Task 14: The queue and publishing (C15)
 
-**Files:** Create `crates/core/src/wiki/{edits,publish}.rs`, `crates/core/src/wiki/edits/{queue,send,lost}.rs`. Modify `crates/core/src/edits.rs` only for what both can use.
+**Files:** Create `crates/core/src/wiki/{edits,publish}.rs`, `crates/core/src/wiki/edits/{send,lost,rename}.rs`, `crates/core/src/wiki/publish/store.rs`, `crates/core/src/wiki/store/edits.rs` (the rows of the queue), `crates/core/src/wiki/merge/browser.rs`, `crates/core/src/wiki/calls/pages.rs`. The queue of Jira stays as it is: only the names of the states are the same.
 
-**Public:** `WikiEdit { id, content, step: name, data, state }` with the states of `edits.rs`. The kinds of change are a list of `(name, &dyn Step)`, one line per feature, so nobody extends one enum; `trait Step { fn send(&self, …), fn arrived(&self, …) -> Arrived::{Yes, No, Unknown} }`, one file per kind of change; `Store::{publish(draft, message), edits, retry, drop_edit, conflict(id)}`; the steps `publish` and `rename`.
+**Public:** `WikiEdit { id, content, step: name, about, data, state, made, next_try }`, with `WikiState::{Waiting, Sending, Asks, Conflict, Unsure, Refused(Why)}`. On `Store`: `publish(content, message, now)`, `rename(content, to, now)`, `edits`, `edit`, `retry`, `drop_edit`, `restore_and_publish`, `shown(content)` (the text and title with what waits), `conflict(content)` with `solve(content, merge)`, `browser_changes(edit)` with `answer_browser(edit, BrowserAnswer::{Mine, Take(merge)}, now)`, `remarks(content)` with `clear_remarks`. `WikiCommand::Send` after each of these that changes something. `WikiEvent::{Edits, CommentsLost(page, marks)}`.
+
+**Adding a kind of change:** a line in `STEPS` (`edits.rs`) with a name that never changes and a `Step`, one file each. `Store::add_edit(content, (step, about), data, now)` puts one in the queue. `Step::send` does it with `WikiSyncer::write`, which remembers that it may have arrived. `Step::arrived` says after a lost answer `Yes`, `No` (and it can't come any more, so it goes again at once), `NotYet` (it goes again after two minutes) or `Unknown` (the person has to say). `Step::after` gets the page again when Confluence has it. `Step::replace` lets a change take the place of an earlier one.
 
 **Behaviour**
-- One queue, in order per content. Content that waits for a parent that isn't made yet waits too. Other content goes on.
-- **Publish** goes through `send_text`, like every step that sends a whole text, and works on the layers of C07.
+- One queue, in order per content. Content that Confluence doesn't have yet waits. Other content goes on. **With C58:** what waits for a parent that isn't made yet.
+- An edit that someone has to look at, so also one that was refused, holds up the later ones of that content. A text must never go before the restriction that it waited for.
+- A 5xx on one page waits longer each time, from 5 seconds to 5 minutes, and the others go on. Without a connection nothing counts as an attempt.
+- Sync stores a text through `take_texts`, which has the layers follow in the same transaction. `change_layers` gives the text that a request was based on as `site` while that request is under way, so nobody has to think of it.
+- **Publish** works on the layers of C07. The states below are `Progress` in `publish.rs`, stored with the edit.
+
 **Publishing is a row of stored states,** each written before its request, so that a restart, a lost answer and a normal answer go the same way:
 1. **Look.** Fetch title, text and version, and with `get-draft=true` what someone has in the browser. The version becomes the bottom layer, and `follow`, **also when the number is the same,** because a new inline comment puts its mark in the text without a new version. When this publish is in conflict nothing is sent, and it asks.
 2. **Ask,** when the browser has changes that aren't published. State "asks", with the page in the list of waiting changes, so it also works when the page isn't open. "Look at them", "Take them along", "Publish mine". Nothing says which version those changes started from. So for each block that differs: when the browser's is the same as that block in an earlier version, it is old, and it counts as the published one. If I changed that block too, mine stays. Otherwise it is a question, with both. A block that only the browser has, and no earlier version, is added. **A block that is published and isn't in them is a question, never a removal.** The result becomes the text of the publish layer, and `follow` brings it to the draft and the editor. "Publish mine" says that their text goes, and offers "Copy their text". The answer holds for the changes that were shown and for more typing by the same person in the next ten minutes. After that it asks again. For a live doc this isn't asked: there the published text is the bottom, and Confluence merges.
@@ -599,6 +605,23 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 5. **Tidy up,** after an answer and after 4: `arrived(sent, made)`. Then read the text of the version it was based on once more. A comment mark that wasn't in the fetched text came in between, and is put back in the newest version with another `PUT`, which goes under the layers like any version. After **both** answers of step 2, read `get-draft` again. When it still has exactly the text that was shown or taken along, the published text goes over it, because otherwise "Update" in the browser undoes mine. Measured in C09: after publishing the text of the draft, the draft had the added words twice, so it is no longer exactly that text. That counts as the same draft too. When it has more, the page says that someone still has changes on an old version.
 
 **A live doc** can come back with words of others in the same paragraph, so this rule replaces "the same words" of step 4 as well. There a request also arrives on top of later versions, so after a lost answer every version by this account since the fetched one can be it, not only the next. When every word, mark and attribute that I added or changed is in the answer, and what I removed isn't, it has arrived: `kept` is `sent`, and `made` goes under the layers. Otherwise it hasn't: the layer stays with its own `on`, `made` becomes the bottom, and `follow` sends the rest again or asks. If the same thing is missing twice, it stops and says so, also when Confluence itself changed it. Never does the text that was sent go on top of an answer that has more in it.
+
+**Decided while building:**
+- "Take them along" compares the blocks at the top of the text. A layout or table that differs is one question.
+- Changes in the browser that are exactly an earlier version aren't a question: someone opened the editor and typed nothing. They stay there.
+- At most 200 versions are read to see what is old. What is older than that is a question.
+- "The same person" is the author that Confluence gives with those changes.
+- A page that is in the trash when an answer is missing isn't sent again, because that would bring it back.
+- When the same thing is missing twice in a live doc, the publish is refused with "Confluence keeps leaving something out of this text". "Cancel" makes it the draft again.
+- Right after a change the site can still give the version before it. An older version than the copy has waits 3 seconds.
+- What the page says afterwards is a `Remark`: Confluence changed something, or old changes are still in the browser. They go when someone read them or publishes again.
+- Tidying up that is refused, or that fails six times, is left as it is. It counts its own tries, not those from before the text arrived. A comment that can't go back then is on the list "lost its place". Only when Confluence can't even be read six times does nobody hear of it.
+- What the browser has after the answer counts as the same text only when each block is one that was shown or published, or has the words of both and nothing else, in the same order. Only what is new since the text that I published on can be there twice. In doubt it stays there, with the remark, and so it does when tidying up stops halfway.
+- "Restore and publish" brings a page back once. When it goes to the trash again before the text went out, it asks again.
+- Another title takes the place of a rename that was refused or in conflict. Going back to the title that the page has takes that rename away, so what waits behind it goes. A later rename that waited behind it starts from the title that the site has.
+- An edit that can't be read is `Refused(Unreadable)`. It holds up only its own page, new texts still come in, and "Cancel" takes it away.
+- "Publish" on a page that was never published works without a change too.
+- Measured: the first publish gives version 1 a new, later time. So a lost answer there is found like any other.
 
 **A step that isn't a text** (a tick, status, owner, label) works on what the site has when its turn comes. The version that comes out goes under the layers.
 
@@ -651,6 +674,11 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 | `comment_between_get_and_put` | its mark is back within the same step. Also with a lost answer and a restart |
 | `two_labels_offline` | both, and also two ticks, two comments, and Kim added and Bob removed |
 | `signing_out_and_in` | another account never sends the edits of the first |
+| `known_words_after_the_answer` | after the answer someone types words that the page already has: they stay in the browser, with the remark |
+| `comment_after_many_tries`, `comment_that_cant_go_back` | five errors before the text arrived don't cost a comment its place, and one that can't go back is told |
+| `browser_that_cant_be_tidied` | Confluence refuses the new text for the browser: the remark is there |
+| `in_the_trash_again` | restored once, in conflict, and in the trash again: it stays there |
+| `rename_that_was_stopped`, `two_renames_and_a_stopped_one`, `unreadable_edit` | neither holds up more than it should |
 
 ### Task 15: New pages and files (C58)
 

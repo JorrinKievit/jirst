@@ -5,6 +5,7 @@ pub mod comments;
 pub mod content;
 pub mod files;
 pub mod lists;
+pub mod pages;
 pub mod people;
 pub mod spaces;
 pub mod tasks;

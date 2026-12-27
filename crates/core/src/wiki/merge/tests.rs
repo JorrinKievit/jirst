@@ -1024,3 +1024,112 @@ fn comments_of_a_text() {
     ]));
     assert_eq!(comments(&doc.doc), ["x", "y"]);
 }
+
+fn titled(title: &str, blocks: Value) -> Text {
+    Text {
+        title: title.into(),
+        ..text(blocks)
+    }
+}
+
+#[test]
+fn old_blocks_of_the_browser() {
+    let browser = titled("New", json!([p("a"), p("typed"), p("was")]));
+    let earlier = [text(json!([p("a")])), text(json!([p("was"), p("b")]))];
+    assert_eq!(old_blocks(&browser, &earlier), (vec![0, 2], false));
+    let browser = text(json!([p("typed")]));
+    assert_eq!(old_blocks(&browser, &earlier), (vec![], true));
+}
+
+#[test]
+fn take_along_asks() {
+    let published = text(json!([p("one"), p("two words"), p("three")]));
+    // I removed the second one, and they changed it, with another title.
+    let mine = text(json!([p("one"), p("three")]));
+    let browser = titled("Theirs", json!([p("one"), p("two words more"), p("three")]));
+    let asked = take_along(&published, &mine, &browser, (&[], false));
+    assert_eq!(asked.both.len(), 2);
+    let of = |choice: Choice| {
+        let mut asked = asked.clone();
+        (0..2).for_each(|n| asked.choose(n, choice));
+        let text = asked.text();
+        let words = crate::adf::content(&text.doc).iter();
+        let words = words.map(|it| plain(&holder("doc", json!([it]))).trim().to_string());
+        (text.title, words.collect::<Vec<_>>())
+    };
+    assert_eq!(of(Choice::Mine).0, "Plan");
+    assert_eq!(of(Choice::Mine).1, ["one", "three"]);
+    assert_eq!(of(Choice::Theirs).0, "Theirs");
+    assert_eq!(of(Choice::Theirs).1, ["one", "two words more", "three"]);
+
+    // An old title is no question.
+    let asked = take_along(&published, &mine, &browser, (&[], true));
+    assert_eq!((asked.both.len(), &*asked.title), (1, "Plan"));
+
+    // Both changed it: "Each" has the two of them.
+    let mine = text(json!([p("one"), p("two mine"), p("three")]));
+    let mut asked = take_along(&published, &mine, &browser, (&[], true));
+    asked.choose(0, Choice::Each);
+    let expected = json!([p("one"), p("two mine"), p("two words more"), p("three")]);
+    assert!(same(&asked.text().doc, &text(expected).doc));
+}
+
+#[test]
+fn still_what_was_shown() {
+    let is = |now: Value, shown: Value, published: Value| {
+        let on = json!([p("both"), p("x")]);
+        is_still(&text(now), &text(shown), &text(published), &text(on))
+    };
+    let shown = || json!([p("both more"), p("x")]);
+    assert!(is(shown(), shown(), json!([p("both"), p("other")])));
+    // Measured: publishing what the draft has gives its new words twice.
+    assert!(is(json!([p("both more more"), p("x")]), shown(), shown()));
+    let new = || json!([p("both"), p("new"), p("x")]);
+    assert!(is(
+        json!([p("both"), p("new"), p("new"), p("x")]),
+        new(),
+        new()
+    ));
+    let mine = || json!([p("both mine"), p("x")]);
+    let theirs = || json!([p("both theirs"), p("x")]);
+    assert!(is(json!([p("both mine theirs"), p("x")]), theirs(), mine()));
+    assert!(is(mine(), theirs(), mine()));
+
+    // The copy isn't my new block.
+    let copied = json!([p("both more"), p("x"), p("both more")]);
+    let published = json!([p("both more"), p("x"), p("mine")]);
+    assert!(!is(copied, shown(), published));
+
+    let marked = json!([{"type": "strong"}]);
+    for now in [
+        json!([p("both more x"), p("x")]),
+        json!([p("both more more more"), p("x")]),
+        json!([p("both both more"), p("x")]),
+        json!([p("more both"), p("x")]),
+        json!([p("both"), p("x")]),
+        json!([p("both more")]),
+        json!([p("both more"), p("x"), p("x x")]),
+        json!([p("both more"), p("x"), p("x")]),
+        json!([p("x"), p("both more")]),
+        json!([p("both more"), p("both more"), p("x")]),
+        json!([{"type": "heading", "attrs": {"level": 1},
+            "content": [{"type": "text", "text": "both more"}]}, p("x")]),
+        json!([{"type": "paragraph", "content": [
+            {"type": "text", "text": "both more more", "marks": marked}]}, p("x")]),
+    ] {
+        assert!(!is(now.clone(), shown(), shown()), "{now}");
+    }
+    let code = |words: &str| {
+        let code = json!([{"type": "codeBlock", "content": [{"type": "text", "text": words}]}]);
+        text(code)
+    };
+    let was = code("if a:\n b");
+    assert!(!is_still(&code("if a:\n  b"), &was, &was, &was));
+    let other = titled("Other", shown());
+    assert!(!is_still(
+        &other,
+        &text(shown()),
+        &text(shown()),
+        &text(shown())
+    ));
+}
