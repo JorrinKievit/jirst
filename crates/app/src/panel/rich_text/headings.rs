@@ -37,6 +37,7 @@ impl Draw<'_> {
 
     pub(super) fn heading(&mut self, level: u8, text: &[Inline], look: &Look) -> AnyElement {
         let id = ("heading", self.next());
+        self.near(text);
         let words = adf::heading_words(text);
         let line = match self.page {
             Some(_) => {
@@ -116,6 +117,7 @@ impl Draw<'_> {
 
     /// The text of a task. Its day is red when it is late.
     pub(super) fn task(&mut self, task: &Task) -> Line {
+        self.near(&task.text);
         let (words, is_late) = task_words(task, &self.around, self.cx);
         self.own_line(words, &task.text, false).late(is_late)
     }
@@ -153,7 +155,7 @@ impl Draw<'_> {
 /// The words of a task, and whether it is late: its day has passed and it isn't done.
 pub(super) fn task_words(task: &Task, around: &Around, cx: &App) -> (Words, bool) {
     let today = (around.today)().filter(|_| !task.done);
-    let named = with_titles(&task.text, around);
+    let named = with_titles(&task.text, around, cx);
     let extra = Extra {
         comments: &*around.comments,
         late_before: today,

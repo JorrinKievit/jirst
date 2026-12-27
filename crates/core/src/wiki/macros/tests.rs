@@ -1212,6 +1212,71 @@ fn search_boxes() {
 }
 
 #[test]
+fn searches_the_copy() {
+    let (mut copy, _) = recorded();
+    let mut all = [
+        labelled(page(9001, "Quokka of prices", Some(HOST)), &["vat"]),
+        page(9002, "Quokka elsewhere", None),
+        page(9003, "Quokka post", None),
+    ];
+    all.iter_mut().for_each(|it| it.space = C19);
+    all[2].kind = Kind::Blog;
+    copy.put(&all);
+    copy.write(9001, in_doc(json!([paragraph("How we round")])));
+    let find = |params: &[(&str, &str)], key, typed| {
+        let Out::Search(it) = copy.out(HOST, key, params) else {
+            panic!("{key}");
+        };
+        let found = search(&Within::Box(&it), typed, &copy.around(HOST)).unwrap();
+        (titles(&found), found)
+    };
+    // Half of a word, wherever it is.
+    let (all, _) = find(&[], "livesearch", "quok");
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert_eq!(
+        find(&[("labels", "vat")], "livesearch", "quok").0,
+        ["Quokka of prices"]
+    );
+    assert_eq!(
+        find(&[("type", "blogpost")], "livesearch", "quok").0,
+        ["Quokka post"]
+    );
+    assert_eq!(find(&[], "pagetreesearch", "quok").0, ["Quokka of prices"]);
+    let (_, found) = find(&[("additional", "page excerpt")], "livesearch", "prices");
+    assert!(said(&found.plain()).contains("How we round"));
+    let (_, refused) = find(&[("type", "comment")], "livesearch", "quok");
+    assert!(matches!(refused, Out::Problem(_)));
+    assert!(find(&[], "livesearch", "\"*(").0.is_empty());
+    let some = HashSet::from([9002]);
+    let found = search(&Within::These(&some), "quokka", &copy.around(HOST)).unwrap();
+    assert_eq!(titles(&found), ["Quokka elsewhere"]);
+}
+
+#[test]
+fn more_updates() {
+    let macro_of = |key, params: &[(&str, &str)]| read(&node(key, params));
+    let most = |it: &Macro| it.params.get("max").map(String::from);
+    let old = macro_of("recently-updated", &[("maxResults", "150")]);
+    let more = with_more(&old).unwrap();
+    assert_eq!(most(&more).as_deref(), Some("200"));
+    assert!(with_more(&more).is_none());
+    assert_eq!(
+        most(&with_more(&macro_of("content-by-user", &[])).unwrap()).as_deref(),
+        Some("30")
+    );
+    assert!(with_more(&macro_of("contentbylabel", &[])).is_none());
+    // Only C01 is starred.
+    let (copy, _) = recorded();
+    let dashboard = macro_of("recently-updated-dashboard", &[]);
+    let starred = of_starred_spaces(&dashboard).unwrap();
+    let all = work_out(&dashboard, &copy.around(HOST)).unwrap();
+    let starred = work_out(&starred, &copy.around(HOST)).unwrap();
+    let of_c19 = |out: &Out| titles(out).iter().any(|it| it.contains("C19"));
+    assert!(of_c19(&all));
+    assert!(!titles(&starred).is_empty() && !of_c19(&starred));
+}
+
+#[test]
 fn how_updates_look() {
     let (copy, _) = recorded();
     let pages = copy.pages(HOST, "recently-updated", &[("max", "5")]);
@@ -1434,6 +1499,19 @@ fn a_late_answer_names_a_lost_page() {
         });
     assert!(matches!(it.convert(&node), Err(NoResult::Changed)));
     assert!(it.kept(&node).is_none());
+}
+
+#[test]
+fn a_macro_of_an_app_that_is_gone() {
+    let mut it = asking();
+    let node = node("old-app-chart", &[]);
+    // Recorded on the test site.
+    let picture = r#"<img class="wysiwyg-unknown-macro" src="https://example.atlassian.net/x" />"#;
+    it.wiki.converts("old-app-chart", picture);
+    assert!(it.convert(&node).unwrap().is_unknown);
+    assert!(it.kept(&node).unwrap().is_unknown);
+    it.wiki.converts("old-app-chart", "<p>Here again</p>");
+    assert!(!it.convert(&node).unwrap().is_unknown);
 }
 
 #[test]

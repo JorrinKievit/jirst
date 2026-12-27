@@ -1,26 +1,53 @@
 //! Macros: what the screen makes of them, and otherwise a box with their name.
 
+use std::rc::Rc;
+
 use gpui_kit::{
-    AnyElement, App, Role, SharedString, Window,
+    AnyElement, App, ElementId, Role, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{ActiveTheme, Icon, h_flex, v_flex},
     div,
     prelude::*,
 };
-use jirst_core::adf::Macro;
+use jirst_core::adf::{Inline, Macro};
 
-use super::{Draw, Open, TextKind, reader, text_style, words::Words};
+use super::{Around, Draw, Open, TextKind, reader, text_style, words::Words};
 use crate::theme::ActiveRoles;
 
 /// Works out the macros of a page.
 pub trait Macros {
-    /// What to show for this one, for every frame that it is in view. `None` leaves it to the text.
-    fn view(&self, one: &Macro, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
+    /// What to show for this one, for every frame that it is near the view. `None` leaves it to the
+    /// text.
+    fn view(&self, one: &Macro, seat: Seat, window: &mut Window, cx: &mut App) -> Option<Shown>;
+
+    /// A macro in a line is near the view.
+    fn near(&self, _: &Macro, _: &mut App) {}
+
+    /// What a macro in a line says, as far as it is there. Called for every frame.
+    fn inline(&self, _: &Macro, _: &App) -> Option<Vec<Inline>> {
+        None
+    }
+}
+
+/// Where a macro is. Two of the same have each their own.
+pub struct Seat {
+    /// The block of the page, and which macro in there. It stays the same when the text changes
+    /// above it.
+    pub id: (Option<u64>, ElementId),
+    pub around: Rc<Around>,
+}
+
+/// What a macro shows.
+pub enum Shown {
+    /// This, and not what is in it.
+    Whole(AnyElement),
+    /// What is in it is text of the page, with these above and below it.
+    Around(Option<AnyElement>, Option<AnyElement>),
 }
 
 /// What people call it. The title is in the language of whoever saved the page.
-pub(super) fn name(one: &Macro) -> Option<String> {
+pub fn name(one: &Macro) -> Option<String> {
     let key = Some(&one.key).filter(|key| !key.is_empty());
     one.title.clone().or_else(|| key.cloned())
 }
@@ -28,14 +55,40 @@ pub(super) fn name(one: &Macro) -> Option<String> {
 impl Draw<'_> {
     pub(super) fn a_macro(&mut self, one: &Macro, depth: usize) -> AnyElement {
         let around = self.around.clone();
-        if let Some(macros) = around.macros.as_ref().filter(|_| !self.still)
-            && let Some(view) = macros.view(one, self.window, self.cx)
-        {
-            if let Some(page) = self.page.as_mut().filter(|_| !self.in_copy) {
+        if let Some(macros) = around.macros.as_ref().filter(|_| !self.still) {
+            let index = self.next_of("worked-out");
+            let id = ElementId::from((self.id.clone(), format!("macro-{index}")));
+            let seat = Seat {
+                id: (self.page.as_ref().map(|it| it.block), id),
+                around: around.clone(),
+            };
+            let shown = macros.view(one, seat, self.window, self.cx);
+            if shown.is_some()
+                && let Some(page) = self.page.as_mut().filter(|_| !self.in_copy)
+            {
                 page.line += usize::from(one.plain.is_some());
             }
-            one.bodies.iter().for_each(|body| self.skip(body));
-            return view;
+            match shown {
+                Some(Shown::Whole(view)) => {
+                    one.bodies.iter().for_each(|body| self.skip(body));
+                    return view;
+                }
+                Some(Shown::Around(above, below)) => {
+                    let bodies = one.bodies.iter().enumerate().map(|(at, body)| {
+                        let body = self.apart(format!("in-macro-{index}-{at}"), body, depth);
+                        div().id(("in-macro", at)).child(body)
+                    });
+                    let bodies: Vec<_> = bodies.collect();
+                    return v_flex()
+                        .id(("around-macro", index))
+                        .gap_2()
+                        .children(above)
+                        .children(bodies)
+                        .children(below)
+                        .into_any_element();
+                }
+                None => {}
+            }
         }
         // It is only a place to go to.
         if one.anchor().is_some() && self.page.is_some() {

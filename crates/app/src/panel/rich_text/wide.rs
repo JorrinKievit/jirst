@@ -456,7 +456,7 @@ impl ScrollbarHandle for CellScroll {
 }
 
 /// The scrollbar of something that can be higher than the view: at the bottom of what is in view.
-pub(super) struct AtBottom(pub AnyElement);
+pub struct AtBottom(pub AnyElement);
 
 impl Element for AtBottom {
     type RequestLayoutState = ();

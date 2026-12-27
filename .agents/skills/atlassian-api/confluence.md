@@ -168,6 +168,8 @@ Measured by C19 on 2026-12-27 in the space C19 of the test site, by converting a
 - **`toc`** has the headings in panels, expands and other macros too, but not those in a `toc-zone`. `include` and `exclude` have to match a whole heading. A wrong pattern is an error, and so is `outline` when the first heading is deeper than a later one. A skipped level gets an empty one in between, so `1.1.1`.
 - `status` without a title shows the name of its colour, and capitals unless `mixedCase` is on. `loremipsum` gives at most 30 paragraphs, and 3 for `0` or no number.
 - In ADF a page is `Title` or `KEY:Title`, a blog post `/2026/12/27/Title`, a person an account id, and spaces are `C19,C01`.
+- **What Confluence can't show** still converts with 200 (C20): a macro of an app that is gone gives `<img class="wysiwyg-unknown-macro">`, and a Forge macro with an unknown key a `transform-error` picture. Old content, `extensionType` `com.atlassian.confluence.migration` with key `legacy-content` and its storage format in `cxhtml`, comes back as proper HTML. `global-reports` gives a table with links that start with `/wiki/`, without the site.
+- `pagetree`, `livesearch`, `navmap` and others come back as `inlineExtension`, alone in a paragraph. In storage format `@self` as `root` and a bare key as `spaces` give a 500 without a reason: use `ri:page` and `ri:space`, or send ADF.
 - After saving, `info`, `section`, `code`, `status`, `panel`, `noformat` and `expand` are ordinary blocks, not macros.
 
 ## No API

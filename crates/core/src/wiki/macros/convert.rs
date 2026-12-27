@@ -41,6 +41,8 @@ pub struct Kept {
     /// Whether it is less than an hour old and of this version of the page. An old one can show
     /// until a new one is there.
     pub is_fresh: bool,
+    /// Confluence doesn't know the macro either: the app that it is from is gone.
+    pub is_unknown: bool,
 }
 
 /// Why there is no result.
@@ -57,6 +59,26 @@ pub enum NoResult {
     Changed,
     #[error("Confluence took too long. Try again later.")]
     TooLong,
+    #[error("The copy of Confluence is closed")]
+    Closed,
+}
+
+/// The copy, for as long as it takes to read or write one thing. Nobody has it open while Confluence
+/// works, because that takes seconds, and a file that is open can't be deleted on Windows.
+pub trait Reach {
+    fn with<T>(
+        &mut self,
+        act: impl FnOnce(&mut Store) -> Result<T, StoreError>,
+    ) -> Result<T, NoResult>;
+}
+
+impl Reach for Store {
+    fn with<T>(
+        &mut self,
+        act: impl FnOnce(&mut Store) -> Result<T, StoreError>,
+    ) -> Result<T, NoResult> {
+        Ok(act(self)?)
+    }
 }
 
 /// Asks Confluence. All clones wait for each other.
@@ -137,7 +159,26 @@ pub fn kept(
         is_fresh: is_same && now - result.at < FRESH,
         blocks: adf::read(&result.doc),
         at: result.at,
+        is_unknown: is_unknown(&result.doc),
     }))
+}
+
+/// Keeps this as what Confluence made of a macro, for tests of the app.
+#[doc(hidden)]
+pub fn keep(
+    it: &Macro,
+    page: u64,
+    doc: &Value,
+    html: &str,
+    store: &mut Store,
+    at: DateTime<Utc>,
+) -> Result<(), StoreError> {
+    let hash = node(it, doc).map(|it| hash(&it)).unwrap_or_default();
+    let version = changed(page, store)?;
+    let asked = store.ask_macro(page, &hash, at)?;
+    let doc = read_html(html);
+    store.answer_macro(asked, &MacroResult { doc, at, version })?;
+    Ok(())
 }
 
 impl Converter {
@@ -161,7 +202,7 @@ impl Converter {
         it: &Macro,
         page: u64,
         doc: &Value,
-        store: &mut Store,
+        copy: &mut impl Reach,
         now: DateTime<Utc>,
     ) -> Result<Kept, NoResult> {
         if is_new(page) {
@@ -170,30 +211,32 @@ impl Converter {
         // A text that changed since the macro was read doesn't have it any more.
         let node = node(it, doc).ok_or(NoResult::Changed)?;
         let hash = hash(&node);
-        let before = kept(it, page, doc, store, now)?.map(|it| it.at);
+        let mut kept = || copy.with(|store| self::kept(it, page, doc, store, now));
+        let before = kept()?.map(|it| it.at);
         let _turn = self.busy.turn(keys(&node));
         // Someone else asked the same while this one waited.
-        if let Some(new) = kept(it, page, doc, store, now)?
+        if let Some(new) = kept()?
             && new.is_fresh
             && Some(new.at) != before
         {
             return Ok(new);
         }
-        let version = changed(page, store)?;
-        let asked = store.ask_macro(page, &hash, now)?;
+        let (version, asked) =
+            copy.with(|store| Ok((changed(page, store)?, store.ask_macro(page, &hash, now)?)))?;
         let html = self.html(node, page)?;
         let result = MacroResult {
-            doc: from_html(&html),
+            doc: read_html(&html),
             at: now,
             version,
         };
-        if !store.answer_macro(asked, &result)? {
+        if !copy.with(|store| store.answer_macro(asked, &result))? {
             return Err(NoResult::Changed);
         }
         Ok(Kept {
             blocks: adf::read(&result.doc),
             at: now,
             is_fresh: true,
+            is_unknown: is_unknown(&result.doc),
         })
     }
 
@@ -253,6 +296,21 @@ fn whole_links(html: &str, site: &str) -> String {
     let html = html.replace("href='/", &format!("href='{site}"));
     // `//` was another site, or this one again.
     html.replace(&format!("{site}/"), "https://")
+}
+
+/// The class of the picture that Confluence gives for a macro of an app that isn't there.
+const UNKNOWN: &str = "wysiwyg-unknown-macro";
+
+fn read_html(html: &str) -> Value {
+    let mut doc = from_html(html);
+    if html.contains(UNKNOWN) {
+        doc["attrs"] = json!({UNKNOWN: true});
+    }
+    doc
+}
+
+fn is_unknown(doc: &Value) -> bool {
+    doc["attrs"][UNKNOWN] == true && adf::plain(doc).trim().is_empty()
 }
 
 /// When the page changed last.

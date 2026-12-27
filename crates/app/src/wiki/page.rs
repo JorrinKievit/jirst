@@ -39,6 +39,7 @@ use super::{
     copy::WikiCopy,
     header,
     links::{Link, look_of, with_shell},
+    macros::PageMacros,
     outline, side_panel,
 };
 use crate::{
@@ -231,6 +232,7 @@ pub struct PageView {
     newer: Option<Text>,
     pub reader: Entity<Reader>,
     around: Rc<Around>,
+    pub(super) macros: Rc<PageMacros>,
     titles: Rc<RefCell<HashMap<String, Option<Title>>>>,
     files: Rc<RefCell<HashMap<String, SharedString>>>,
     /// Still on the way there.
@@ -268,15 +270,23 @@ impl PageView {
         let was = places.borrow().get(&id).copied();
         let is_signed_out = shell.wiki.is_signed_out;
         let sync = shell.sync.as_ref().and_then(|it| it.wiki());
-        let questions = sync.map(|it| {
-            let questions = it.ask();
+        let questions = sync.map(|it| it.ask());
+        let common = shell.wiki.macros.clone();
+        if let Some(questions) = &questions {
+            common.asks(questions.clone());
+        }
+        let me = shell.session().account.account_id.clone();
+        let questions = questions.map(|questions| {
             let ask = move |id| questions.ask(|it| link_address(it, id)).ok();
             Arc::new(ask) as AskAddress
         });
         cx.new(|cx| {
             let reader = cx.new(|cx| Reader::new(Rc::new([]), cx));
             let (titles, files) = (Rc::default(), Rc::default());
-            let around = around(&weak, place, &site, &copy, jira, &titles, &files, cx);
+            let macros = PageMacros::new(id, &site, me, &copy, &jira, &common, cx);
+            let macros = Rc::new(macros);
+            let mut around = around(&weak, place, &site, &copy, jira, &titles, &files, cx);
+            around.macros = Some(macros.clone());
             let this = cx.weak_entity();
             reader.read(cx).list().set_scroll_handler(move |_, _, cx| {
                 // The list is still busy with it.
@@ -290,6 +300,7 @@ impl PageView {
                 cx.notify();
             });
             cx.on_release(move |page: &mut PageView, cx| {
+                page.macros.close();
                 let place = page.place(cx);
                 if page.place == Where::Main {
                     places.borrow_mut().insert(page.id, place);
@@ -310,6 +321,7 @@ impl PageView {
                 newer: None,
                 reader,
                 around: Rc::new(around),
+                macros,
                 titles,
                 files,
                 goal: None,
@@ -531,6 +543,7 @@ impl PageView {
         self.text = None;
         self.newer = None;
         self.files.borrow_mut().clear();
+        self.macros.set_text(None, cx);
         self.reader
             .update(cx, |reader, cx| reader.show(Rc::new([]), cx));
     }
@@ -560,6 +573,7 @@ impl PageView {
         if let Some(page) = self.address_by_id() {
             make_whole(&mut doc, &page, &self.site);
         }
+        self.macros.set_text(Some(&text.doc), cx);
         let blocks = adf::read(&doc).into();
         self.reader.update(cx, |reader, cx| reader.show(blocks, cx));
         self.text = Some(text);
@@ -598,7 +612,14 @@ impl PageView {
         cx.notify();
     }
 
+    /// The page isn't on the screen. It reads itself again when it is, but its macros are about other
+    /// pages. They only remember that something changed.
+    pub fn hear_hidden(&self, event: &WikiEvent, cx: &mut Context<Self>) {
+        self.macros.hear(event, cx);
+    }
+
     pub fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
+        self.macros.hear(event, cx);
         let is_own = |ids: &[u64]| ids.contains(&self.id);
         let is_near = |ids: &[u64]| self.about.as_ref().is_some_and(|it| it.has_any(ids));
         match event {

@@ -19,7 +19,10 @@ use gpui_kit::{
 use jirst_core::{
     session::Session,
     store::{DbKey, StoreError},
-    wiki::{Store, WikiCommand, WikiEvent},
+    wiki::{
+        Store, WikiCommand, WikiEvent,
+        macros::{NoResult, Reach},
+    },
 };
 
 use crate::{
@@ -80,18 +83,22 @@ impl WikiCopy {
         self.is_shut.set(false);
     }
 
+    /// For another thread, which gets nothing while the copy is shut now.
+    pub fn away(&self) -> Away {
+        Away {
+            path: self.path.clone(),
+            key: self.key.clone(),
+            reader: self.reader.clone(),
+            is_shut: self.is_shut.get(),
+        }
+    }
+
     /// Remembers that someone opened this content. It never waits for sync, which can be writing.
     pub fn visited(&self, id: u64, cx: &App) {
-        let (path, key, reader) = (self.path.clone(), self.key.clone(), self.reader.clone());
-        let is_shut = self.is_shut.get();
+        let mut away = self.away();
         cx.background_spawn(async move {
-            reader.read(|| {
-                // Without it, only the lists of what was open last miss one.
-                if !is_shut && path.exists() {
-                    let store = Store::open(&path, &key);
-                    let _ = store.and_then(|mut it| it.visit(id, Utc::now()));
-                }
-            });
+            // Without it, only the lists of what was open last miss one.
+            let _ = away.with(|store| store.visit(id, Utc::now()));
         })
         .detach();
     }
@@ -113,6 +120,46 @@ impl WikiCopy {
             });
             done.unwrap_or(Ok(None))
         })
+    }
+}
+
+/// The copy for a background thread, which opens it a moment at a time.
+#[derive(Clone)]
+pub struct Away {
+    path: PathBuf,
+    key: DbKey,
+    reader: Reader,
+    is_shut: bool,
+}
+
+impl Away {
+    /// Gives `None` while there is no copy.
+    pub fn read<T>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
+        let read = || {
+            if self.is_shut || !self.path.exists() {
+                return Ok(None);
+            }
+            read(&Store::read_only(&self.path, &self.key)?).map(Some)
+        };
+        self.reader.read(read).unwrap_or(Ok(None))
+    }
+}
+
+impl Reach for Away {
+    fn with<T>(
+        &mut self,
+        act: impl FnOnce(&mut Store) -> Result<T, StoreError>,
+    ) -> Result<T, NoResult> {
+        let act = || {
+            if self.is_shut || !self.path.exists() {
+                return Err(NoResult::Closed);
+            }
+            Ok(act(&mut Store::open(&self.path, &self.key)?)?)
+        };
+        self.reader.read(act).unwrap_or(Err(NoResult::Closed))
     }
 }
 

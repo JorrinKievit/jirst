@@ -400,6 +400,124 @@ impl SearchBox {
     }
 }
 
+/// Where to search from a page.
+pub enum Within<'a> {
+    Box(&'a SearchBox),
+    /// Only these, such as what is in a content tree.
+    These(&'a HashSet<u64>),
+}
+
+/// How many results show while someone types.
+const RESULTS: usize = 20;
+
+/// What a search box finds, best first. The last word can be half typed.
+pub fn search(within: &Within, typed: &str, around: &Around) -> Result<Out, StoreError> {
+    let site = around.all()?;
+    // Nobody chose anything for the list of results.
+    let nothing = Macro::of(&serde_json::Value::Null);
+    let on = On {
+        params: &Params::new(&nothing, &FILE.about[0]),
+        around,
+        site,
+        here: around.here()?.map(|it| it.space),
+    };
+    let below;
+    let (ids, space, labels, kinds, shows, kind) = match within {
+        Within::These(ids) => {
+            let labels = Labels::default();
+            (
+                Some(*ids),
+                None,
+                labels,
+                Kind::ALL.to_vec(),
+                Shows::Nothing,
+                None,
+            )
+        }
+        Within::Box(it) => {
+            let kind = it.kind.as_deref();
+            let kinds = match kind {
+                None => Kind::ALL.to_vec(),
+                Some("page") => vec![Kind::Page],
+                Some("blogpost") => vec![Kind::Blog],
+                Some(_) => {
+                    let why = "Jirst can only search in pages and blog posts here.";
+                    return Ok(Out::Problem(why.into()));
+                }
+            };
+            let ids = it.under.as_ref().map(|(id, _)| {
+                let all = walk(site, site.below(*id), None, |_| ());
+                all.into_iter().map(|(_, it)| it.id).collect::<HashSet<_>>()
+            });
+            below = ids;
+            let labels = Labels::any_of(&it.labels.join(","));
+            let space = it.space.as_ref().map(|it| it.0);
+            (below.as_ref(), space, labels, kinds, it.shows, kind)
+        }
+    };
+    let hits = around.store.words(typed)?;
+    let mut unknown_labels = false;
+    let fits = |it: &&Content| {
+        let fit = labels.fit(it);
+        unknown_labels |= fit.is_none();
+        ids.is_none_or(|ids| ids.contains(&it.id))
+            && space.is_none_or(|space| it.space == space)
+            && kinds.contains(&it.kind)
+            && fit == Some(true)
+    };
+    let found = hits.iter().filter_map(|hit| site.get(hit.id));
+    let mut found: Vec<&Content> = found.filter(fits).take(RESULTS + 1).collect();
+    let more = found.len() > RESULTS;
+    found.truncate(RESULTS);
+    let like = Like {
+        name: format!("Results for {}", typed.trim()),
+        listing: Listing::Bullets,
+        preview: match shows {
+            Shows::Excerpt => Preview::Top,
+            _ => Preview::None,
+        },
+        space: shows == Shows::Space,
+        labels: false,
+    };
+    let mut pages = on.pages(like, found.into_iter().map(|it| (0, it)))?;
+    pages.more = more;
+    let is_whole = around.store.texts_complete()? && !unknown_labels;
+    pages.gaps = pages.gaps.or(match (is_whole, within, kind) {
+        (false, ..) => Some(COPYING),
+        (true, Within::Box(_), None) => Some(NOT_SEARCHED),
+        _ => None,
+    });
+    pages.empty = "Nothing has these words.";
+    Ok(Out::Pages(pages))
+}
+
+/// The same list with more in it, for the ones that have "Show more" in Confluence.
+pub fn with_more(it: &Macro) -> Option<Macro> {
+    let about = FILE.about.iter().find(|about| about.key == it.key)?;
+    let is_long =
+        it.app == super::CORE && matches!(about.key, "recently-updated" | "content-by-user");
+    let now = Params::new(it, about).number("max").filter(|_| is_long)?;
+    let most = about.params.iter().find(|it| it.name == "max")?;
+    let Is::Number { most: Some(most) } = most.kind else {
+        return None;
+    };
+    let more = (now * 2).min(most as usize);
+    // An older name gives way to this one.
+    (now < more).then(|| with(it, "max", &more.to_string()))
+}
+
+/// The dashboard with the updates of the spaces that this person starred. `None` for another macro.
+pub fn of_starred_spaces(it: &Macro) -> Option<Macro> {
+    let is_dashboard = it.app == super::CORE && it.key == "recently-updated-dashboard";
+    is_dashboard.then(|| with(it, "spaces", "@favorite"))
+}
+
+fn with(it: &Macro, name: &str, value: &str) -> Macro {
+    let mut it = it.clone();
+    it.params.text.insert(name.into(), value.into());
+    it
+}
+
 fn work_out(it: &Macro, params: &Params, around: &Around) -> Result<Out, StoreError> {
     let site = around.all()?;
     let on = On {

@@ -10,6 +10,7 @@ mod header;
 pub mod hover;
 pub mod keys;
 pub mod links;
+mod macros;
 mod outline;
 pub mod page;
 pub mod screens;
@@ -50,6 +51,8 @@ pub(crate) struct Wiki {
     pub is_signed_out: bool,
     /// Looks for the work item of a link. Going somewhere else stops it.
     pub going: Option<Task<()>>,
+    /// What the macros of all pages share.
+    pub macros: macros::Common,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -63,6 +66,7 @@ impl Wiki {
             places: Places::default(),
             is_signed_out: false,
             going: None,
+            macros: macros::Common::default(),
         }
     }
 }
@@ -134,6 +138,8 @@ impl Shell {
         for page in pages.collect::<Vec<_>>() {
             if is_for_all || shown.contains(&Some(page.clone())) {
                 page.update(cx, |page, cx| page.hear(event, cx));
+            } else {
+                page.update(cx, |page, cx| page.hear_hidden(event, cx));
             }
         }
         self.look_at_other(event, main_waits, cx);

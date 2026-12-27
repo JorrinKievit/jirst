@@ -23,8 +23,8 @@ use serde_json::Value;
 use self::site::Site;
 pub use self::{
     contents::{Bullet, Contents, Flat, Heading, Place},
-    convert::{Converter, Kept, NoResult, kept},
-    lists::{SearchBox, Shows},
+    convert::{Converter, Kept, NoResult, Reach, keep, kept},
+    lists::{SearchBox, Shows, Within, of_starred_spaces, search, with_more},
     out::{Cell, Entry, Happened, Label, Listing, Out, Pages, Person, Row, Table, TableRow},
     params::Params,
 };

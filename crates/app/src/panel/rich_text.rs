@@ -41,7 +41,7 @@ use gpui_kit::{
     px, relative, rems,
 };
 use jirst_core::{
-    adf::{self, Align, Block, Cell, Inline, Marks, Media, PanelKind, Task, Width},
+    adf::{self, Align, Block, Cell, Inline, Macro, Marks, Media, PanelKind, Task, Width},
     edits::mark_in,
 };
 use serde_json::Value;
@@ -49,10 +49,17 @@ use url::Url;
 
 #[allow(unused_imports, reason = "for the editor")]
 pub use self::words::{AROUND, Look, marks, raised_or_lowered, special};
-pub use self::{macros::Macros, reader::Reader};
+pub use self::{
+    macros::{Macros, Seat, Shown, name as macro_name},
+    reader::Reader,
+};
 use self::{
     reader::{EdgeFn, Goal, Page},
     words::{Extra, Line, Words},
+};
+pub use self::{
+    wide::AtBottom,
+    words::{with_keys_elsewhere, with_menu_at_pointer, with_other_ways},
 };
 use crate::{
     new_files,
@@ -835,7 +842,7 @@ struct OnPage {
 
 /// The words of a line of the text itself, with titles for addresses.
 fn said(inlines: &[Inline], around: &Around, cx: &App) -> Words {
-    let named = with_titles(inlines, around);
+    let named = with_titles(inlines, around, cx);
     let extra = Extra {
         comments: &*around.comments,
         late_before: None,
@@ -843,33 +850,22 @@ fn said(inlines: &[Inline], around: &Around, cx: &App) -> Words {
     Words::new(named.as_deref().unwrap_or(inlines), &extra, cx)
 }
 
-/// A line with a title in the place of an address. `None` when there is none. Words that
-/// someone gave a link stay.
-fn with_titles(inlines: &[Inline], around: &Around) -> Option<Vec<Inline>> {
+/// A line with a title in the place of an address, and what a macro says in its place. `None` when
+/// there are none. Words that someone gave a link stay.
+fn with_titles(inlines: &[Inline], around: &Around, cx: &App) -> Option<Vec<Inline>> {
     let title = |inline: &Inline| {
         let url = match inline {
             Inline::Link { url } => url,
             Inline::Text { text, marks } => marks.link.as_ref().filter(|url| *url == text)?,
             _ => return None,
         };
-        Some(((around.title)(url)?, url.clone()))
-    };
-    let titles: Vec<_> = inlines.iter().map(title).collect();
-    if titles.iter().all(Option::is_none) {
-        return None;
-    }
-    let mut all = Vec::new();
-    for (inline, title) in inlines.iter().zip(titles) {
-        let Some((title, url)) = title else {
-            all.push(inline.clone());
-            continue;
-        };
+        let title = (around.title)(url)?;
         let marks = Marks {
-            link: Some(url),
+            link: Some(url.clone()),
             ..Marks::default()
         };
         let text = title.text;
-        all.push(Inline::Text { text, marks });
+        let mut all = vec![Inline::Text { text, marks }];
         if let Some((text, colour)) = title.status {
             all.push(Inline::Text {
                 text: "  ".into(),
@@ -880,8 +876,19 @@ fn with_titles(inlines: &[Inline], around: &Around) -> Option<Vec<Inline>> {
                 colour: colour.into(),
             });
         }
+        Some(all)
+    };
+    let instead = |inline: &Inline| match inline {
+        Inline::Macro(it) => around.macros.as_ref()?.inline(it, cx),
+        _ => title(inline),
+    };
+    let instead: Vec<_> = inlines.iter().map(instead).collect();
+    if instead.iter().all(Option::is_none) {
+        return None;
     }
-    Some(all)
+    let all = inlines.iter().zip(instead);
+    let all = all.flat_map(|(inline, instead)| instead.unwrap_or_else(|| vec![inline.clone()]));
+    Some(all.collect())
 }
 
 impl<'a> Draw<'a> {
@@ -989,8 +996,22 @@ impl<'a> Draw<'a> {
         line.beside(self.around.beside.clone())
     }
 
+    /// Has the macros in a line worked out.
+    fn near(&mut self, inlines: &[Inline]) {
+        let around = self.around.clone();
+        let Some(macros) = around.macros.as_ref().filter(|_| !self.still) else {
+            return;
+        };
+        for inline in inlines {
+            if let Inline::Macro(it) = inline {
+                macros.near(it, self.cx);
+            }
+        }
+    }
+
     /// Words of the text itself, which count as a line of it.
     fn text(&mut self, inlines: &[Inline]) -> Line {
+        self.near(inlines);
         let words = said(inlines, &self.around, self.cx);
         self.own_line(words, inlines, false)
     }
@@ -1003,7 +1024,7 @@ impl<'a> Draw<'a> {
                 (is_heading && here == Some(wanted)).then_some(0)
             }
             goal => {
-                let named = with_titles(inlines, &self.around);
+                let named = with_titles(inlines, &self.around, self.cx);
                 // A title takes the place of what has the goal.
                 let part = |all: &[Inline]| all.iter().position(|it| goal.is(it));
                 let start = part(inlines).map(|_| 0);
@@ -1012,6 +1033,10 @@ impl<'a> Draw<'a> {
             }
         });
         let line = self.line(words);
+        if self.page.is_none() {
+            // In a macro of a page.
+            return line.spoken(!is_heading && self.around.macros.is_some());
+        }
         // What is in a copy isn't text of this page.
         let Some(page) = self.page.as_mut().filter(|_| !self.in_copy) else {
             return line;
@@ -1027,7 +1052,30 @@ impl<'a> Draw<'a> {
         })
     }
 
+    /// The macro in a paragraph with nothing else, when its result isn't a line. Confluence saves a
+    /// content tree and a search box like that.
+    fn alone<'b>(&self, inlines: &'b [Inline]) -> Option<&'b Macro> {
+        let macros = self.around.macros.as_ref().filter(|_| !self.still)?;
+        let is_blank = |it: &Inline| match it {
+            Inline::Text { text, .. } => text.trim().is_empty(),
+            Inline::Break => true,
+            _ => false,
+        };
+        let mut all = inlines.iter().filter(|it| !is_blank(it));
+        let (Some(Inline::Macro(one)), None) = (all.next(), all.next()) else {
+            return None;
+        };
+        let is_line = one.anchor().is_some() || macros.inline(one, self.cx).is_some();
+        (!is_line).then_some(one)
+    }
+
     fn block(&mut self, block: &Block, depth: usize) -> AnyElement {
+        if let Block::Paragraph { text, .. } = block
+            && let Some(one) = self.alone(text)
+        {
+            self.skip(std::slice::from_ref(block));
+            return self.a_macro(one, depth);
+        }
         match block {
             Block::Paragraph { text, look } => match self.page {
                 Some(_) => self.aligned(text, look),

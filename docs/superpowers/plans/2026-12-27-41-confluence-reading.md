@@ -87,7 +87,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
 - States: gone or not allowed, in the trash, archived (with the bar of Confluence), draft, offline with the time of the copy, a restricted parent.
 - Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
-- **With C31:** comments. **With C25:** details. **With C28:** editing. **With C20:** macros. **With C23, C54 and C55:** pictures and files, the card on a name, smart links and embeds. Whoever lands last joins them.
+- **With C31:** comments. **With C25:** details. **With C28:** editing. **With C23, C54 and C55:** pictures and files, the card on a name, smart links and embeds. Whoever lands last joins them.
 
 **Decided**
 - "Behind" is a queue: what someone opened first comes first when the side panel closes. A page that a work item takes the place of comes back too. "Next (2)" says how many wait: in the side panel, in the panel of a work item, and on the page itself when nothing is at the side. "Open as main screen" shows the next one.
@@ -230,7 +230,36 @@ Left out, because the text of the page has another way to show it: first line an
 - Old content in a `legacy-content` macro shows through the same way.
 - A page with 200 macros asks for them when they come near the view.
 
-**Help** (`legacy-editor-content-in-the-cloud-editor`, `the-legacy-content-macro`, `use-macros-to-…`).
+**As built**
+- `Works` in `wiki/macros.rs` is there once per page. It collects the macros that come near the view, works them out together on another thread, and asks Confluence for at most four at once. A macro that is on the page twice is worked out once.
+- What sync brings in works them out again, at most once per second, and what shows stays until then. The macros of a page that is out of view hear it too, and wait until they come into view. When something left the copy, all results go at once, and an answer from before that is thrown away, because it can have a title that this person lost.
+- The copy isn't open while Confluence works. `convert` takes a `Reach`, which opens the file only to read and to keep the answer.
+- An error waits for "Try again". Without a connection it also goes on by itself once there is one.
+- What is in a macro that Jirst doesn't know stays text of the page until there is a result, and stays when the app is gone. For `excerpt` and `details` that is all until C50, and a hidden one shows nothing.
+- Confluence saves some macros in a line, also a content tree and a search box. One that is alone in its paragraph shows as any other. Between words it shows when its result is one line, and else its name, which opens the browser. An anchor draws nothing.
+- **With C18:** "Find more results" of the content report opens the browser, and will open "Advanced search".
+
+**Help** (all pages of F233, F234 and F241 in [plan 44](2026-12-27-44-confluence-help-pages.md)), read on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| Contents as a list or in a row, with numbers, bullets, indent, separator, and above or below a zone | Built. They change when the text on the screen does |
+| Anchors | Built by C17. Here they take no room |
+| Content tree: root, order, depth at the start, excerpts, expand and collapse all, search box, where you are | Built. It is one tab stop with arrows |
+| Live search and content tree search: while typing, space, labels, kinds, size, words in the empty box, space or text below a result | Built over the copy, 20 results. Comments and descriptions of spaces aren't in the copy, and the box says so |
+| Page index, navigation map | Built, with the letters on top as links, and as a grid |
+| Child pages, filter by label, blog posts, favourite pages, search results | Built, with headings, excerpts and whole posts |
+| Recent updates and content by user: themes, "Show more" | Built. Pictures of people are their letters. "Show more" stops at the most that the macro allows |
+| Recently updated dashboard: all, favourite spaces, network | The first two. The network has no API |
+| Content report table: columns, order, pages of 20 | Built |
+| Global reports, wiki markup and macros of apps | Confluence's own result |
+| Info, tip, note, warning, panel, expand, code, noformat, section, column, status | Blocks of the page since C05 and C19 |
+| Cheese, lorem ipsum | Built |
+| Legacy content | Confluence's own result. It has no comments in a line, as in Confluence |
+| Macros on the phone | Left out, there is no app for it |
+| Adding, changing and removing macros, their width, and the old editor | C36 for the first three. The old editor is gone from Confluence |
+
+**Left out:** going to a heading in a macro of formatting goes to that macro, not to the heading in it.
 
 | Test | Asserts |
 |---|---|
@@ -238,6 +267,13 @@ Left out, because the text of the page has another way to show it: first line an
 | `offline` | known ones work, the rest shows what was kept or the name |
 | `failed_twice` | an error asks once more on "Try again", not by itself on each frame |
 | `spoken` | name and number of results |
+| `a_page_that_is_gone_leaves_the_list` | its title is off the screen at once |
+| `asks_when_it_comes_near` | 200 macros: only the ones near the view go to Confluence |
+| `press_a_result`, `results_stay_in_the_window` | the results are outside the box, and above it when there is no room below |
+| `macros_in_macros` | the macros in two old panels keep what someone does in each |
+| `nothing_stays_of_a_closed_page`, `out_of_view`, `keyboard_goes_on` | memory, pages that are hidden, and the focus after "Try again" and "Show more" |
+| `menu_in_a_tree`, `map_with_the_keyboard` | the link menu is about the page under the pointer or the cursor, and boxes scroll into view |
+| `what_is_in_a_macro_stays_readable` | offline, and when its app is gone |
 
 ### Task 6: Home, recent, starred and the sidebar (C21)
 

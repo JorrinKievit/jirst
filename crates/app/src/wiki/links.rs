@@ -85,6 +85,15 @@ impl How {
             _ => How::Here,
         }
     }
+
+    /// For a link in a text. `None` for a plain press.
+    pub fn beside(self) -> Option<Beside> {
+        match self {
+            How::Here => None,
+            How::Side => Some(Beside::Side),
+            How::Behind => Some(Beside::Behind),
+        }
+    }
 }
 
 /// An address that someone pressed.

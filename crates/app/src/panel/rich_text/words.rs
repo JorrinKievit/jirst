@@ -152,10 +152,12 @@ pub fn special(inline: &Inline, cx: &App) -> Option<(String, Look)> {
         Inline::Macro(_) | Inline::Unknown { .. } => {
             link(&mut look, cx);
             look.style.color = Some(roles.text_muted);
-            super::cannot_show(match inline {
-                Inline::Unknown { kind, .. } => kind,
-                _ => "inlineExtension",
-            })
+            match inline {
+                Inline::Macro(it) => super::macro_name(it),
+                Inline::Unknown { kind, .. } => Some(super::cannot_show(kind)),
+                _ => None,
+            }
+            .unwrap_or_else(|| super::cannot_show("inlineExtension"))
         }
     };
     Some((words, look))
@@ -255,6 +257,8 @@ impl Words {
                     // The comments of a link are in the list of comments too.
                     (text, look, link.or(comments))
                 }
+                // Only a place to go to.
+                Inline::Macro(it) if it.anchor().is_some() => continue,
                 _ => {
                     let Some((text, mut look)) = special(inline, cx) else {
                         continue;
@@ -420,6 +424,8 @@ pub struct Line {
     beside: Option<Rc<BesideFn>>,
     align: Align,
     page: Option<OnPage>,
+    /// Text in a macro, that nothing around it says to a screen reader.
+    is_spoken: bool,
 }
 
 /// What a line on a page has to do more.
@@ -472,7 +478,13 @@ impl Line {
             beside: None,
             align: Align::Start,
             page: None,
+            is_spoken: false,
         }
+    }
+
+    pub(super) fn spoken(mut self, is_spoken: bool) -> Line {
+        self.is_spoken = is_spoken;
+        self
     }
 
     pub(super) fn beside(mut self, open: Option<Rc<BesideFn>>) -> Line {
@@ -599,7 +611,7 @@ impl Line {
                         }
                     })
                     .when_some(beside, |target, beside| {
-                        with_other_ways(target, bounds, &to, beside)
+                        with_other_ways(target, move || bounds.bottom_left(), &to, beside)
                     })
                     // One stop for the keyboard, also when the link goes on in the next row.
                     .when(row == 0, |target| {
@@ -627,10 +639,34 @@ impl Line {
     }
 }
 
-/// The menu of a link and the keys that open it elsewhere.
-fn with_other_ways(
+/// The menu of a link and the keys that open it elsewhere. `place` is where the menu comes.
+pub fn with_other_ways(
     target: Stateful<Div>,
-    bounds: Bounds<Pixels>,
+    place: impl Fn() -> gpui_kit::Point<Pixels> + 'static,
+    to: &Open,
+    beside: Rc<BesideFn>,
+) -> Stateful<Div> {
+    let target = with_menu_at_pointer(target, to, beside.clone());
+    with_keys_elsewhere(target, place, to, beside)
+}
+
+/// Only the menu that comes with the right mouse button.
+pub fn with_menu_at_pointer<E: InteractiveElement>(
+    target: E,
+    to: &Open,
+    beside: Rc<BesideFn>,
+) -> E {
+    let to = to.clone();
+    target.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        cx.stop_propagation();
+        beside(&to, Beside::Menu(event.position), window, cx);
+    })
+}
+
+/// Only the keys, for a list that has the keyboard in the place of its rows.
+pub fn with_keys_elsewhere(
+    target: Stateful<Div>,
+    place: impl Fn() -> gpui_kit::Point<Pixels> + 'static,
     to: &Open,
     beside: Rc<BesideFn>,
 ) -> Stateful<Div> {
@@ -642,15 +678,13 @@ fn with_other_ways(
         }
     };
     let (side, behind) = (open(Beside::Side), open(Beside::Behind));
-    let menu = open(Beside::Menu(bounds.bottom_left()));
-    let (at_pointer, to) = (beside.clone(), to.clone());
+    let (menu, menu_to) = (beside.clone(), to.clone());
     target
         .on_action(move |_: &OpenAtSide, window, cx| side(window, cx))
         .on_action(move |_: &OpenBehind, window, cx| behind(window, cx))
-        .on_action(move |_: &LinkMenu, window, cx| menu(window, cx))
-        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        .on_action(move |_: &LinkMenu, window, cx| {
             cx.stop_propagation();
-            at_pointer(&to, Beside::Menu(event.position), window, cx);
+            menu(&menu_to, Beside::Menu(place()), window, cx);
         })
 }
 
@@ -775,8 +809,8 @@ impl Element for Line {
     }
 
     fn a11y_role(&self) -> Option<Role> {
-        let page = self.page.as_ref()?;
-        page.is_spoken.then_some(Role::Label)
+        let is_spoken = self.page.as_ref().map_or(self.is_spoken, |it| it.is_spoken);
+        is_spoken.then_some(Role::Label)
     }
 
     fn write_a11y_info(&self, node: &mut gpui_kit::accesskit::Node) {

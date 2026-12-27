@@ -4,8 +4,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use chrono::NaiveDate;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Div, Entity, MouseButton,
-    Pixels, Point, Render, Role, ScrollDelta, TestAppContext, Window,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Div, Entity, MouseButton, Pixels, Point,
+    Render, Role, ScrollDelta, TestAppContext, Window,
     base::{Root, TextSelection},
     div, point, px, size,
     test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt},
@@ -958,9 +958,10 @@ fn tab_scrolls(cx: &mut TestAppContext) {
 struct Answers;
 
 impl Macros for Answers {
-    fn view(&self, one: &Macro, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+    fn view(&self, one: &Macro, _: Seat, _: &mut Window, _: &mut App) -> Option<macros::Shown> {
         let known: Div = div().h(px(33.));
-        (one.key == "toc").then(|| known.id("answer").test_support().into_any_element())
+        let known = known.id("answer").test_support().into_any_element();
+        (one.key == "toc").then_some(macros::Shown::Whole(known))
     }
 }
 

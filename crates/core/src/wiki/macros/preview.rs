@@ -6,6 +6,7 @@ use super::Around;
 use crate::{
     adf::{self, Block, Inline, Marks},
     store::StoreError,
+    wiki::links::{link_to, make_whole},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +51,20 @@ pub(super) fn preview(
         Preview::Start => Some(top(without_macros(&text.doc))),
         Preview::Whole => Some(without_macros(&text.doc)),
     };
-    Ok(Some(doc.map(|doc| adf::read(&doc)).unwrap_or_default()))
+    let Some(mut doc) = doc else {
+        return Ok(Some(Vec::new()));
+    };
+    // Its links are about that page, and this is another one.
+    let site = around.all()?;
+    let content = site.get(page);
+    let key = content.and_then(|it| site.space(it.space));
+    let address = content
+        .zip(key)
+        .and_then(|(it, space)| link_to(around.site, &space.key, it, None, None));
+    if let Some(address) = address {
+        make_whole(&mut doc, &address, around.site);
+    }
+    Ok(Some(adf::read(&doc)))
 }
 
 /// The first excerpt macro in a text.

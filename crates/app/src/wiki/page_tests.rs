@@ -31,19 +31,19 @@ use crate::{
 const SITE: &str = "https://example.atlassian.net";
 const OTHER: &str = "https://elsewhere.example/page";
 
-fn at(minutes: i64) -> DateTime<Utc> {
+pub(super) fn at(minutes: i64) -> DateTime<Utc> {
     let start = DateTime::parse_from_rfc3339("2026-12-01T09:00:00Z").unwrap();
     start.to_utc() + TimeDelta::minutes(minutes)
 }
 
-fn version(number: u64) -> Version {
+pub(super) fn version(number: u64) -> Version {
     Version {
         number,
         at: at(number as i64),
     }
 }
 
-fn content(id: u64, title: &str) -> Content {
+pub(super) fn content(id: u64, title: &str) -> Content {
     Content {
         id,
         kind: Kind::Page,
@@ -65,11 +65,11 @@ fn content(id: u64, title: &str) -> Content {
     }
 }
 
-fn line(words: &str) -> Value {
+pub(super) fn line(words: &str) -> Value {
     json!({"type": "paragraph", "content": [{"type": "text", "text": words}]})
 }
 
-fn heading(words: &str) -> Value {
+pub(super) fn heading(words: &str) -> Value {
     json!({"type": "heading", "attrs": {"level": 2},
         "content": [{"type": "text", "text": words}]})
 }
@@ -79,7 +79,7 @@ fn link(words: &str, url: &str) -> Value {
         "marks": [{"type": "link", "attrs": {"href": url}}]}]})
 }
 
-fn text(title: &str, content: Vec<Value>, number: u64) -> Text {
+pub(super) fn text(title: &str, content: Vec<Value>, number: u64) -> Text {
     Text {
         title: title.into(),
         doc: json!({"type": "doc", "version": 1, "content": content}),
@@ -88,24 +88,24 @@ fn text(title: &str, content: Vec<Value>, number: u64) -> Text {
 }
 
 /// Lines that say which one they are, so that a place in the page can be recognised.
-fn long(count: usize) -> Vec<Value> {
+pub(super) fn long(count: usize) -> Vec<Value> {
     (0..count).map(|at| line(&format!("Line {at}"))).collect()
 }
 
-fn wiki(app: &mut TestApp, act: impl FnOnce(&mut Store)) {
+pub(super) fn wiki(app: &mut TestApp, act: impl FnOnce(&mut Store)) {
     let shell = app.shell();
     let session = app.cx.read(|cx| shell.read(cx).session().clone());
     let mut store = Store::open(&session.wiki_path(), &session.db_key).unwrap();
     act(&mut store);
 }
 
-fn says(app: &mut TestApp, event: WikiEvent) {
+pub(super) fn says(app: &mut TestApp, event: WikiEvent) {
     app.sync_says(SyncEvent::Wiki(event));
 }
 
 /// Work items 1 to 5, and a space with an overview (1), a long page (2), one with links (3) and a page
 /// below the long one (4).
-fn open(cx: &mut TestAppContext) -> TestApp<'_> {
+pub(super) fn open(cx: &mut TestAppContext) -> TestApp<'_> {
     let items = (1..=5).map(|id| item(id, TO_DO, json!({})));
     let mut app = start(cx, settings("10"), items.collect());
     fill(&mut app);
@@ -166,7 +166,7 @@ fn fill(app: &mut TestApp) {
     });
 }
 
-fn with<R>(
+pub(super) fn with<R>(
     app: &mut TestApp,
     act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
 ) -> R {
@@ -177,7 +177,7 @@ fn with<R>(
 }
 
 /// Scrolling to a place takes a few frames.
-fn settle(app: &mut TestApp) {
+pub(super) fn settle(app: &mut TestApp) {
     app.settle();
     for _ in 0..8 {
         app.window(|window, _| window.refresh());
@@ -185,7 +185,7 @@ fn settle(app: &mut TestApp) {
     }
 }
 
-fn go(app: &mut TestApp, id: u64) {
+pub(super) fn go(app: &mut TestApp, id: u64) {
     follow(
         app,
         &format!("{SITE}/wiki/pages/viewpage.action?pageId={id}"),
@@ -201,7 +201,7 @@ fn follow(app: &mut TestApp, url: &str, how: How) {
 }
 
 /// The id of the page on the main screen.
-fn main(app: &mut TestApp) -> Option<u64> {
+pub(super) fn main(app: &mut TestApp) -> Option<u64> {
     with(app, |shell, _, cx| {
         shell.open_page().map(|it| it.read(cx).id)
     })
@@ -213,7 +213,7 @@ fn side(app: &mut TestApp) -> Option<u64> {
     })
 }
 
-fn on_page<R>(
+pub(super) fn on_page<R>(
     app: &mut TestApp,
     act: impl FnOnce(&mut PageView, &mut Context<PageView>) -> R,
 ) -> R {
@@ -226,7 +226,7 @@ fn on_page<R>(
 }
 
 /// The words of the block at the top of the window.
-fn top(app: &mut TestApp) -> String {
+pub(super) fn top(app: &mut TestApp) -> String {
     on_page(app, |page, cx| {
         let row = page.place(cx).item_ix;
         let blocks = page.reader.read(cx).blocks().clone();
@@ -242,7 +242,7 @@ fn top(app: &mut TestApp) -> String {
     })
 }
 
-fn scroll_to(app: &mut TestApp, block: usize) {
+pub(super) fn scroll_to(app: &mut TestApp, block: usize) {
     on_page(app, |page, cx| {
         let place = gpui_kit::ListOffset {
             item_ix: block + 1,
@@ -252,7 +252,7 @@ fn scroll_to(app: &mut TestApp, block: usize) {
     });
 }
 
-fn click_id(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) {
+pub(super) fn click_id(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) {
     let id = id.into();
     app.window(|window, cx| window.click(id, cx));
     settle(app);
@@ -262,7 +262,7 @@ fn count(app: &mut TestApp, id: &'static str) -> usize {
     app.window(|window, _| window.find_all(id).len())
 }
 
-fn resize(app: &mut TestApp, width: f32, height: f32) {
+pub(super) fn resize(app: &mut TestApp, width: f32, height: f32) {
     let window = gpui_kit::VisualTestContext::from_window(app.handle, app.cx);
     window.simulate_resize(size(px(width), px(height)));
     settle(app);
