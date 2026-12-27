@@ -27,8 +27,6 @@ They say how a swarm works in any project. This page has what is only true here.
 
 Each looks after its own queue. Together they have at most five blocks `busy` or in `review`, because they share this computer and two accounts. The owner chose five on 2026-12-27: with eight, checks were slow and finished blocks waited hours to land.
 
-Temporary, since 2026-12-27: start nothing new until at most two blocks are in `review`. The orchestrator that sees that removes this paragraph.
-
 What each queue works towards: every row of the [feature map](feature-map.md) outside "Browser" is `done`.
 
 ## Here
