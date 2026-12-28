@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     panel::rich_text::{COLUMN, FULL, NUMBERS, PARTS, TEXT, WIDE, Widths, cell, widths},
-    theme::{ActiveRoles, chosen_background, lifted_shadow, selection},
+    theme::{ActiveRoles, chosen_background, lifted_shadow, seen, selection, unseen},
 };
 
 /// A column doesn't get narrower than this by hand.
@@ -809,7 +809,7 @@ impl RichText {
             .size(px(4.))
             .rounded_full()
             .bg(roles.text_muted)
-            .group_hover("add", |it| it.opacity(0.));
+            .group_hover("add", unseen);
         let plus = div()
             .size_full()
             .flex()
@@ -817,8 +817,8 @@ impl RichText {
             .justify_center()
             .rounded_full()
             .bg(roles.accent)
-            .opacity(0.)
-            .group_hover("add", |it| it.opacity(1.))
+            .map(unseen)
+            .group_hover("add", seen)
             .child(
                 Icon::new(IconName::Plus)
                     .size_3()

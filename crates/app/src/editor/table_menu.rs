@@ -36,7 +36,7 @@ use super::{
 use crate::{
     message::Notification,
     panel::rich_text::{FULL, TEXT, WIDE, Widths},
-    theme::{ActiveRoles, chosen_background, chosen_line},
+    theme::{ActiveRoles, chosen_background, chosen_line, selection},
     ui::Hint,
 };
 
@@ -1034,7 +1034,7 @@ impl RichText {
                             } else {
                                 roles.line_input
                             })
-                            .when(is_in, |it| it.bg(roles.accent_text.alpha(0.2))),
+                            .when(is_in, |it| it.bg(selection(cx))),
                     )
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         this.choose_size(row, column, cx);

@@ -492,9 +492,10 @@ fn starts_in_progress() {
 #[gpui_kit::test]
 fn cycle_time(cx: &mut TestAppContext) {
     let work = [
-        // Six days in the weeks before, and one in this week.
+        // Six days in the weeks before, and one in this week. That is done now, because a moment
+        // ago is last week just after midnight on a Monday.
         went(1, 40., &[(30., DOING), (24., DONE)]),
-        went(2, 40., &[(1.01, DOING), (0.01, DONE)]),
+        went(2, 40., &[(1., DOING), (0., DONE)]),
     ];
     let mut app = open(cx, team(), &[], &work);
     in_space(&mut app);

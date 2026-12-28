@@ -44,13 +44,13 @@ What each queue works towards: every row of the [feature map](feature-map.md) ou
 The owner wants Confluence finished before 09:00 on 2026-12-28 and chose this for it at 00:10. These rules go before the skills, and C59 does what they postpone.
 
 - **Seven blocks** are open at most, instead of five.
-- **Landing** checks formatting and clippy. Every fourth block also runs all tests (`~/.cache/jirst/fast` counts). If those fail, the thread that lands fixes it, also when another block broke it. Never say that the full check passed when `check.sh` said that the tests were not run.
+- **Landing** checks formatting and clippy. After every fourth block all tests run, when it is on `main` and others can land already (`~/.cache/jirst/fast` counts). If those fail, that thread fixes it, also when another block broke it, and lands the fix. Never say that the full check passed when `check.sh` said that the tests were not run.
 - **Workers** write tests but don't run them. Run `scripts/quiet.sh clippy --workspace --all-targets -- -D warnings` once before the offer and once after the fixes: it also compiles the tests. The one exception is code in `crates/core` that stores or sends someone's edits: run only its own tests, with `-p jirst-core --lib` and a narrow filter. Never run tests of `-p jirst`, also not after a fix: clippy compiles them and the landing runs them. In your report, say which tests you didn't run.
 - **Not now:** trying the app on Windows, screenshots, the design review and measuring speed. Write what someone should try in `docs/later/<block>.md`, a few lines: what to do and what should happen. A row may be `done` with tests only, if that file names it.
 - **Reviews:** one code review. A second one only after a fix for lost or wrong data.
 - **Limits:** the owner wants both accounts used (2026-12-28), whatever number `usage.sh` allows. New blocks go on `claudeAgent_work2` first, at most two open there, until it is at 96% of its week or 85% of its five hours. The rest go on `claudeAgent`, until that is at 60% of its week or 85% of its five hours. When neither has room, the orchestrator starts nothing new and tells the owner.
 - **Order:** C47, C46, C45, C57 and C56 start last.
-- **C59** does one pass: first `scripts/check.sh full`, then the files in `docs/later`, then its own list. It fixes what loses data, crashes or blocks a feature, and lists the rest for the owner. It removes `~/.cache/jirst/fast`, puts `ROOM` back to 5 and deletes this section and `docs/later`. The release build for the owner is made from code that passed all tests.
+- **C59** does one pass: first `scripts/check.sh full`, then the files in `docs/later`, then its own list. It fixes what loses data, crashes or blocks a feature, and lists the rest for the owner. It removes `~/.cache/jirst/fast` and `fast-due`, puts `ROOM` back to 5 and deletes this section and `docs/later`. The release build for the owner is made from code that passed all tests.
 
 ## Limits
 
