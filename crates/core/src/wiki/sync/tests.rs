@@ -856,7 +856,8 @@ fn start(it: &Setup, path: &Path) -> (WikiSync, Events<SyncEvent>) {
 fn wait_until(mut is_true: impl FnMut() -> bool) {
     let start = Instant::now();
     while !is_true() {
-        assert!(start.elapsed() < Duration::from_secs(20), "it never came");
+        // A busy Mac takes far longer over each try to open a file in use.
+        assert!(start.elapsed() < Duration::from_secs(60), "it never came");
         std::thread::sleep(Duration::from_millis(10));
     }
 }

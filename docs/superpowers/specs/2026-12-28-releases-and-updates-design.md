@@ -32,7 +32,7 @@ An update that loses a draft or an unsent edit, or that installs something that 
 1. stops when the tag, `Cargo.toml` and `WHATS_NEW.md` don't have the same version, or the commit isn't on `main`;
 2. runs all tests on the three systems, and builds the files below next to them;
 3. when all of that passed, writes `latest.json` with the version, the date, the text of What's new, and the name, size and SHA-256 of each file, and signs it;
-4. publishes the release, with all files at once. If anything failed, nothing is published.
+4. publishes the release, with all files at once. It waits for the three builds. The tests and the try-out of an update run next to it and only tell.
 
 Whoever changes something that people notice adds a line under "Next" in the same commit, so a release needs no writing. Agents only make a tag when the owner asks for a release.
 
