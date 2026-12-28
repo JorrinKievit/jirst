@@ -206,7 +206,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let is_free = !self.shows_side() && self.panel.read(cx).item().is_none();
-        if how == How::Behind && !is_free {
+        // Nothing waits behind it next to the docs of a space in Jira.
+        if how == How::Behind && !is_free && self.open_docs().is_none() {
             self.wiki.side.behind.push_back(Waits::Item(item, part));
             return self.say_behind(cx);
         }

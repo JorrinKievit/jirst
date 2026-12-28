@@ -35,7 +35,6 @@ use crate::{
     shell::Shell,
     theme::ActiveRoles,
     ui::{self, Hint},
-    wiki::side::Side,
 };
 
 /// Where Confluence has a space.
@@ -514,7 +513,7 @@ pub fn top_row(cx: &App) -> gpui_kit::Div {
 
 /// The other parts of the space in the sidebar, and the space of this person.
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
-    if shell.screens.side() != Side::Confluence {
+    if !shell.has_tree_here() {
         return Vec::new();
     }
     let mut all = Vec::new();
@@ -614,7 +613,11 @@ impl Shell {
 
     /// The overview of a space is a page, so it opens as that when the copy has it. Then there is
     /// only one of it, with one editor and one place for "Back".
-    pub(crate) fn settled(&self, spot: Spot) -> Spot {
+    pub(crate) fn settled(&self, mut spot: Spot) -> Spot {
+        if let Screen::Docs { space, content, .. } = &mut spot.screen {
+            *content = self.settled_docs(space, content.as_deref());
+            return spot;
+        }
         let to_content = |id: u64| {
             Screen::Wiki(WikiScreen::Content {
                 id: id.to_string(),

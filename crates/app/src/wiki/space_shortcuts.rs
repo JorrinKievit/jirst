@@ -988,7 +988,7 @@ impl Render for ShortcutForm {
 
 /// For the page that someone reads, and the dialog.
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
-    let is_here = shell.screens.side() == super::side::Side::Confluence;
+    let is_here = shell.has_tree_here();
     let tree = shell.wiki.tree.as_ref().filter(|_| is_here);
     let Some(tree) = tree.map(|it| it.read(cx)).filter(|it| it.space().is_some()) else {
         return Vec::new();

@@ -47,7 +47,7 @@ pub mod page;
 pub mod page_files;
 mod page_labels;
 pub mod people;
-mod pick;
+pub(crate) mod pick;
 pub mod present;
 pub mod profile;
 mod related;
@@ -88,6 +88,8 @@ mod action_tests;
 mod comments_tests;
 #[cfg(test)]
 mod create_tests;
+#[cfg(test)]
+mod docs_tests;
 #[cfg(test)]
 mod edit_media_tests;
 #[cfg(test)]
@@ -157,9 +159,10 @@ use jirst_core::{
     wiki::{WikiCommand, WikiEvent, WikiSync},
 };
 
-use self::{copy::WikiCopy, finder::Finder, page::PageView, side::Side, tree_view::TreeView};
+use self::{copy::WikiCopy, finder::Finder, page::PageView, tree_view::TreeView};
 use crate::{
     shell::{LocalCopy, Shell},
+    space::docs::Docs,
     theme::ActiveRoles,
     ui,
 };
@@ -216,6 +219,8 @@ pub(crate) struct Wiki {
     /// Spaces that were made since the start. Their overview can come later than they do.
     pub fresh: HashSet<u64>,
     pub templates: templates::Common,
+    /// The tab "Docs" of a space in Jira.
+    pub docs: Docs,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -259,6 +264,7 @@ impl Wiki {
             dropped: Arc::default(),
             fresh: HashSet::new(),
             templates: Default::default(),
+            docs: Docs::default(),
         }
     }
 }
@@ -317,7 +323,7 @@ impl Shell {
         let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki()) else {
             return;
         };
-        if self.screens.side() != Side::Confluence {
+        if !self.has_tree_here() {
             return;
         }
         let [main, side] = self.shown_pages().map(|it| it.map(|it| it.read(cx)));

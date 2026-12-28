@@ -675,7 +675,7 @@ impl Shell {
 }
 
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
-    if shell.screens.side() != Side::Confluence {
+    if !shell.has_tree_here() {
         return Vec::new();
     }
     let space = Command {

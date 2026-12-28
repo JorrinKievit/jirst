@@ -355,12 +355,42 @@ Tests: `not_enabled`, `lost_answer_adding` (the fake shows the entry ten seconds
 
 **Behaviour**
 - A tab "Docs" on a space in Jira, with the content tree of a Confluence space that you choose. The API doesn't say which one Jira shows there, so the choice is yours, on this computer, and the first time the space with the same name is on top.
-- Pages open next to the tree, without leaving the Jira side. Search in it, and **with C29** new pages.
+- Pages open next to the tree, without leaving the Jira side. Search in it, and make new pages.
 - Without Confluence on the site there is no tab.
 
-**Help** (`use-docs-in-jira-cloud`).
+**Decided while building**
+- The tree is the one of the sidebar and a page is the view of the Confluence side, so search, order, menus, dragging and new pages (C29) are the same. Only one of the two places shows at a time. The sidebar goes back to its own space.
+- The tab opens what was open last in it, or else the overview. A page is a step for "Back".
+- A page of the chosen space opens next to the tree, wherever someone chose it while the tab is open. Everything else of Confluence, such as another space, goes to the Confluence side, and "Back" comes back.
+- There is no side panel for pages here, because the tree is in its place. A work item opens in the panel of Jira.
+- With the keyboard in the tree or the page, the keys are those of Confluence. Elsewhere on the screen they are those of Jira.
+- With less than 720 pixels, the tree and the page take turns. The one with the keyboard stays.
+- When the chosen space is gone, the tab says so and asks for another one. While Jirst is copying Confluence it says that instead, and the choice stays. Someone who is writing keeps the page until they close the editor.
+- An archived page opens from the tree or a link, but not by itself the next time.
+- When Confluence goes, the board opens, with a message.
 
-Tests: `chosen_space_disappears`, `no_confluence`, `two_spaces_one_name`, `back_to_the_board`, `keyboard`, `narrow`.
+**Help** (`use-docs-in-jira-cloud`, and the two pages it links to: `enable-and-disable-pages` and `pages-for-next-gen-projects`), read on 2026-12-28.
+
+| In Jira | Here |
+|---|---|
+| Docs is a tab in the navigation of the space | Built |
+| An admin of the space adds the tab with "+" | Left out: the tab is there on every site with Confluence, because the choice is only yours |
+| Connect a Confluence space, one at a time | Built, on this computer |
+| Connect a folder or a page | Left out: the task is about a space. The tree remembers what is open in it |
+| Make a new Confluence space from here | Left out: "Create space" is on the Confluence side, and then the list has it |
+| "Manage connection" | "Choose another space" in the menu of the space and in the palette |
+| All pages and folders below it show | Built, as the content tree |
+| Restrictions of Confluence hold | Built: the copy has only what this person may see |
+| Someone without Confluence is asked to try or join it | Left out: there is no tab then |
+| Search | Built, by title |
+| Filter by type: pages and live docs, whiteboards, folders | Left out: the icon says the type, and the Confluence side has a search with that filter |
+| Sort by the alphabet or the default order | Built, with "My visits" and "Last updated" |
+| An item opens beside the list, to edit, comment and share | Built |
+| Open it in a new tab | "Open in Confluence" for the other side of the window, and "Open in browser" |
+| "Create", and "+" on an item, for a live doc, page or whiteboard | Built. A whiteboard is made in the browser |
+| Templates | Built with a new page (C41) |
+
+Tests: `chosen_space_disappears`, `space_that_is_not_here_yet`, `no_confluence`, `two_spaces_one_name`, `space_with_the_same_name_is_on_top`, `back_to_the_board`, `sidebar_keeps_its_own_space`, `keyboard`, `narrow`, `new_page`, `archived_page`, `unreadable_copy`, `list_is_new_each_time`, `space_goes_while_writing`.
 
 ### Task 12: Final check of Confluence (C59)
 

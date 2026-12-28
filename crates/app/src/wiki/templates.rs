@@ -51,7 +51,6 @@ use super::{
     copy::{Away, WikiCopy},
     links::with_shell,
     screens::WikiScreen,
-    side::Side,
     space::top_row,
     template_form::{Answered, TemplateForm},
 };
@@ -1477,7 +1476,7 @@ impl Shell {
 }
 
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
-    if shell.screens.side() != Side::Confluence {
+    if !shell.has_tree_here() {
         return Vec::new();
     }
     let mut all = vec![Command {

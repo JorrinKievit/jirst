@@ -601,7 +601,7 @@ fn found(nodes: &[(Part, Node)], filter: &Filter) -> Vec<(bool, bool)> {
 }
 
 /// Fills in the place of every row among its neighbours.
-fn count(rows: &mut [Row]) {
+pub(super) fn count(rows: &mut [Row]) {
     // The rows so far with the same parent, per level.
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut done = Vec::new();

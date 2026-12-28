@@ -52,6 +52,7 @@ use crate::{
     panel::{date_text, rich_text::Beside, time_text},
     shell::Shell,
     shortcuts::LIST,
+    space::docs,
     theme::{ActiveRoles, ring},
     ui::{Hint, LONG_NAME, READING, person, section},
 };
@@ -876,6 +877,11 @@ impl Shell {
         if let Ok(blog) = view.clone().downcast::<BlogView>() {
             let blog = blog.read(cx);
             return blog.has_rows().then(|| blog.focus.clone());
+        }
+        if let Ok(start) = view.clone().downcast::<docs::Start>() {
+            // With a space, only the tree has something to do.
+            let is_open = self.open_docs().is_some();
+            return (!is_open).then(|| start.focus_handle(cx));
         }
         if let Ok(tasks) = view.clone().downcast::<TasksPage>() {
             return Some(tasks.focus_handle(cx));

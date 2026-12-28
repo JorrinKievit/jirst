@@ -2,6 +2,7 @@
 //! these are all it has.
 
 pub mod calendar;
+pub mod docs;
 pub mod list;
 pub mod summary;
 pub mod views;

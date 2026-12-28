@@ -50,7 +50,6 @@ use super::{
     page::{Goal, Where},
     pick::{self, Choice, Found, Look, Source},
     screens::WikiScreen,
-    side::Side,
     space::{COPYING, message},
 };
 use crate::{
@@ -1362,7 +1361,7 @@ impl Shell {
 
 /// Whose tasks to see, besides those of the page, which is an action of that page.
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
-    if shell.screens.side() != Side::Confluence {
+    if !shell.has_tree_here() {
         return Vec::new();
     }
     type Run = fn(&mut Shell, &mut Window, &mut Context<Shell>);

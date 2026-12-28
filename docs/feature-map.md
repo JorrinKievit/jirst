@@ -215,7 +215,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F116 | Program board | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-does-the-program-board-show/) |
 | F202 | Summary, calendar, dependencies and releases of a plan | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-summary-view-of-your-plan/) |
 | F203 | Capacity per person across the site | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/plan-individual-capacity-for-your-team/) |
-| F117 | Docs in a space | 8 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-docs-in-jira-cloud/) |
+| F117 | Docs in a space | 8 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-docs-in-jira-cloud/) |
 | F118 | Forms | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-forms-and-what-can-they-do/) |
 | F119 | Development and deployments pages | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-development-in-jira-cloud/) |
 

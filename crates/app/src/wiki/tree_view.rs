@@ -46,12 +46,12 @@ use super::{
     create::{self, Below, What},
     drafts::untitled,
     hover::{self, About},
-    links::{How, look_of},
+    links::{How, look_of, with_shell},
     page::{Where, has_text},
     screens::WikiScreen,
     space,
     space_shortcuts::{Shortcut, Shortcuts},
-    tree::{Filter, Key, Look, Order, Row, Shows, Step, Tree, about, letters, lock, title},
+    tree::{Filter, Key, Look, Order, Row, Shows, Step, Tree, about, count, letters, lock, title},
     tree_drag::{
         self, DeleteRow, Drag, Held, MoveRowDown, MoveRowIn, MoveRowOut, MoveRowUp, RenameRow,
         Renaming,
@@ -101,13 +101,13 @@ pub const ROW_ACTIONS: &[RowAction] = &[
     RowAction {
         name: "Open in side panel",
         icon: IconName::PanelRight,
-        is_there: |_, _| true,
+        is_there: |tree, _| tree.docs.is_none(),
         run: |tree, id, window, cx| tree.open_row(Key::Content(id), How::Side, window, cx),
     },
     RowAction {
         name: "Open behind side panel",
         icon: IconName::CopyPlus,
-        is_there: |_, _| true,
+        is_there: |tree, _| tree.docs.is_none(),
         run: |tree, id, window, cx| tree.open_row(Key::Content(id), How::Behind, window, cx),
     },
     RowAction {
@@ -264,6 +264,8 @@ pub struct TreeView {
     /// That is only about "My visits", and another order works.
     lacks_visits: bool,
     shown: Shown,
+    /// It is in the tab "Docs" of a space in Jira, which always shows this space.
+    docs: Option<u64>,
     /// It is on the main screen, and the tree doesn't have it yet.
     waits_for: Option<u64>,
     /// The same for a whole space.
@@ -371,6 +373,7 @@ impl TreeView {
                 trouble: None,
                 lacks_visits: false,
                 shown: Shown::Nothing,
+                docs: None,
                 waits_for: None,
                 waits_for_space: None,
                 shows_soon: None,
@@ -568,6 +571,23 @@ impl TreeView {
 
     // Reading.
 
+    /// It comes in the docs of a space in Jira, or goes back to the sidebar.
+    fn be_in_docs(&mut self, docs: Option<u64>, cx: &mut Context<Self>) {
+        let was = std::mem::replace(&mut self.docs, docs);
+        if was.is_some() == docs.is_some() {
+            return;
+        }
+        if docs.is_none() {
+            // The sidebar has the space that someone had open there.
+            match self.last_space() {
+                Ok(Some(space)) => self.show_space(space, cx),
+                Ok(None) => {}
+                Err(error) => self.fail(&error, cx),
+            }
+        }
+        self.arrange(cx);
+    }
+
     /// Another screen opened.
     fn follow(&mut self, shown: Shown, cx: &mut Context<Self>) {
         self.shown = shown;
@@ -585,11 +605,12 @@ impl TreeView {
                 content.map(|it| it.space)
             }),
         };
-        match space {
+        match space.map(|space| self.docs.or(space)) {
             Ok(Some(space)) => {
                 self.show_space(space, cx);
-                // Only what someone opened is remembered, and not what Jirst chose.
-                if self.space() == Some(space) {
+                // Only what someone opened is remembered, and not what Jirst chose. The docs of a
+                // space in Jira have a setting of their own.
+                if self.space() == Some(space) && self.docs.is_none() {
                     self.save(SPACE, &space.to_string());
                 }
             }
@@ -613,6 +634,10 @@ impl TreeView {
     }
 
     fn show_last(&mut self, cx: &mut Context<Self>) {
+        if self.docs.is_some() {
+            // The tab asks for another one.
+            return cx.notify();
+        }
         match self.last_space() {
             Ok(Some(space)) => self.show_space(space, cx),
             Ok(None) => {
@@ -896,7 +921,13 @@ impl TreeView {
 
     /// The same, with this row in its place instead.
     fn arrange_around(&mut self, hold: Option<Key>, cx: &mut Context<Self>) {
-        let rows = self.tree.rows(&self.look, self.filter.as_ref());
+        let mut rows = self.tree.rows(&self.look, self.filter.as_ref());
+        if self.docs.is_some() {
+            // Jira shows no blog there, and an overview that this person can't see opens nothing.
+            let has_home = self.content_of(Key::Overview).is_some();
+            rows.retain(|it| it.key != Key::Blog && (has_home || it.key != Key::Overview));
+            count(&mut rows);
+        }
         let old = std::mem::replace(&mut self.rows, rows);
         self.keep_marks_in_view();
         let first = self.first_in_view();
@@ -1211,6 +1242,10 @@ impl TreeView {
         self.cursor = Some(key);
         self.hide_card();
         cx.notify();
+        let how = match self.docs {
+            Some(_) => How::Here,
+            None => how,
+        };
         if let Some(id) = self.content_of(key).filter(|_| how != How::Here) {
             return self.in_shell(window, cx, move |shell, window, cx| {
                 shell.open_content(id, None, how, Where::Main, window, cx);
@@ -1733,7 +1768,7 @@ impl TreeView {
         // Until Jirst knows it, a click could do the opposite.
         .disabled(is_starred.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.press_star(cx)));
-        let in_dialog = cx.weak_entity();
+        let (in_dialog, in_docs) = (cx.weak_entity(), self.docs.is_some());
         let (shell, about) = (
             self.shell.clone(),
             space::About {
@@ -1751,6 +1786,29 @@ impl TreeView {
             .hint("More actions")
             .dropdown_menu(move |menu, _, _| {
                 let in_dialog = in_dialog.clone();
+                type Act = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+                let docs: [(&str, IconName, Act); 2] = [
+                    (
+                        "Choose another space",
+                        IconName::BookOpen,
+                        Shell::choose_other_docs,
+                    ),
+                    (
+                        "Open in Confluence",
+                        IconName::Repeat,
+                        Shell::docs_to_confluence,
+                    ),
+                ];
+                let menu =
+                    docs.into_iter()
+                        .filter(|_| in_docs)
+                        .fold(menu, |menu, (name, icon, act)| {
+                            let (item, shell) =
+                                (PopupMenuItem::new(name).icon(icon), shell.clone());
+                            menu.item(item.on_click(move |_, window, cx| {
+                                with_shell(&shell, act, window, cx);
+                            }))
+                        });
                 let add = PopupMenuItem::new("Add a shortcut").icon(IconName::Bookmark);
                 let menu = menu.item(add.on_click(move |_, window, cx| {
                     let _ = in_dialog.update(cx, |this, cx| this.edit_shortcut(None, window, cx));
@@ -2067,7 +2125,7 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         |shell, window, cx| shell.order_tree(Order::Title, window, cx),
     ];
     let tree = shell.wiki.tree.as_ref().map(|it| it.read(cx));
-    let tree = tree.filter(|it| shell.screens.side() == Side::Confluence && it.space.is_some());
+    let tree = tree.filter(|it| shell.has_tree_here() && it.space.is_some());
     let Some(tree) = tree else { return Vec::new() };
     let orders = Order::ALL.into_iter().zip(ORDERS);
     let orders = orders.filter(|(order, _)| *order != tree.order());
@@ -2118,7 +2176,9 @@ impl Shell {
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut TreeView, &mut Window, &mut Context<TreeView>) + 'static,
     ) {
-        if !self.shows_sidebar() {
+        if self.open_docs().is_some() {
+            self.show_docs_tree(window, cx);
+        } else if !self.shows_sidebar() {
             self.toggle_sidebar(window, cx);
         }
         let Some(tree) = self.wiki.tree.clone() else {
@@ -2132,7 +2192,8 @@ impl Shell {
 
     /// Has the tree show the space and the row of the open screen.
     pub(crate) fn follow_in_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screens.side() != Side::Confluence {
+        let docs = self.follow_docs(cx);
+        if docs.is_none() && self.screens.side() != Side::Confluence {
             return;
         }
         let tree = match &self.wiki.tree {
@@ -2142,8 +2203,15 @@ impl Shell {
                 self.wiki.tree.insert(tree).clone()
             }
         };
-        let shown = Shown::of(self.screens.wiki());
-        tree.update(cx, |tree, cx| tree.follow(shown, cx));
+        let shown = match docs {
+            Some((_, Some(id))) => Shown::Content(id),
+            Some((space, None)) => Shown::Space(space),
+            None => Shown::of(self.screens.wiki()),
+        };
+        tree.update(cx, |tree, cx| {
+            tree.be_in_docs(docs.map(|it| it.0), cx);
+            tree.follow(shown, cx);
+        });
     }
 
     /// The copy has another star, so sync sends it, and the screens show it.

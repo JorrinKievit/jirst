@@ -1554,7 +1554,7 @@ pub fn open_files(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell
 
 /// For the page or the space that someone looks at.
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
-    if shell.screens.side() != Side::Confluence {
+    if !shell.has_tree_here() {
         return Vec::new();
     }
     let mut all = Vec::new();

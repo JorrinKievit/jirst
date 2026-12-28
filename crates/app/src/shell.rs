@@ -1206,6 +1206,8 @@ impl Shell {
         self.is_sidebar_hidden = !self.is_sidebar_hidden;
         let gone = [&self.list_focus, &self.account_focus];
         let tree = self.wiki.tree.as_ref();
+        // The docs of a space in Jira have it on the main screen.
+        let tree = tree.filter(|_| self.open_docs().is_none());
         let in_tree = tree.is_some_and(|it| it.read(cx).has_keyboard(window, cx));
         if self.is_sidebar_hidden && (in_tree || gone.iter().any(|it| it.is_focused(window))) {
             self.toggle_focus.focus(window, cx);
@@ -1973,9 +1975,16 @@ impl Shell {
     pub(crate) fn lists_changed(&mut self, cx: &mut Context<Self>) {
         let had_screen = self.screens.here.is_some();
         let side = self.screens.side();
+        let docs = match self.screens.here.as_ref().map(|it| &it.screen) {
+            Some(Screen::Docs { space, board, .. }) => Some((space.clone(), board.clone())),
+            _ => None,
+        };
         self.load();
         if side == Side::Confluence && !self.has_confluence() {
             self.leave_confluence(cx);
+        }
+        if let Some(docs) = docs.filter(|_| !self.has_confluence()) {
+            self.leave_docs(docs, cx);
         }
         if had_screen && self.screens.here.is_none() {
             // It is deleted. Nothing is left to fill the window, or to show a card of.
@@ -2880,15 +2889,15 @@ impl Shell {
         let view = self.screens.view();
         let view = view.or_else(|| board.map(|_| self.board_area.clone().into()));
         match view {
-            Some(view) => area
-                .child(
-                    div()
-                        .track_focus(&self.view_focus)
-                        .flex_1()
-                        .min_h_0()
-                        .child(view),
-                )
-                .children(self.several_bar(cx)),
+            Some(view) => {
+                let view = div()
+                    .track_focus(&self.view_focus)
+                    .flex_1()
+                    .min_h_0()
+                    .child(view);
+                area.child(self.beside_docs_tree(view.into_any_element(), cx))
+                    .children(self.several_bar(cx))
+            }
             None => {
                 let (title, text) = self.nothing_open();
                 let header = EmptyHeader::new()

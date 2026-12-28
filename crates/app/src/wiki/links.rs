@@ -293,6 +293,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // There is no side panel next to the docs of a space in Jira.
+        let how = match self.open_docs() {
+            Some(_) => How::Here,
+            None => how,
+        };
         match (how, from) {
             (How::Here, Where::Main) => {
                 let screen = super::screens::WikiScreen::Content {
@@ -443,6 +448,7 @@ impl Shell {
         let count = match self.goes(&link.url) {
             None => 0,
             Some(Goes::Search(_)) => 1,
+            Some(Goes::Content(..)) if self.open_docs().is_some() => 1,
             Some(_) => here.len(),
         };
         let all: Vec<_> = here.into_iter().take(count).chain(anywhere).collect();

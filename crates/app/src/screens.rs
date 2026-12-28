@@ -52,7 +52,7 @@ use crate::{
         self,
         blog::BlogView,
         home::HomePage,
-        page::PageView,
+        page::{PageView, Where},
         page_files::FilesPage,
         profile::ProfileView,
         screens::WikiScreen,
@@ -119,6 +119,12 @@ pub enum Screen {
         board: Option<String>,
         only: Option<Only>,
     },
+    /// The pages of the Confluence space that someone chose for this one.
+    Docs {
+        space: String,
+        board: Option<String>,
+        content: Option<String>,
+    },
     /// The versions of a space, or the page of one.
     Releases {
         space: String,
@@ -149,6 +155,7 @@ impl Screen {
             | Screen::Timeline { space, board }
             | Screen::Calendar { space, board }
             | Screen::SpaceList { space, board, .. }
+            | Screen::Docs { space, board, .. }
             | Screen::Releases { space, board, .. }
             | Screen::Components { space, board } => Some((space, board.as_deref())),
             Screen::Board(_)
@@ -206,6 +213,7 @@ const TABS: &[Tab] = &[
     reports::REPORTS,
     releases::RELEASES,
     components::COMPONENTS,
+    space::docs::DOCS,
 ];
 
 const BOARD: Tab = Tab {
@@ -437,8 +445,10 @@ impl Screens {
     pub fn content_is_made(&mut self, was: u64, now: u64) -> bool {
         let rename = |screen: &mut Screen| {
             let is_it = content_of(screen) == Some(was);
-            if let Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id }) =
-                screen
+            if let Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id })
+            | Screen::Docs {
+                content: Some(id), ..
+            } = screen
                 && is_it
             {
                 *id = now.to_string();
@@ -544,9 +554,10 @@ impl Screens {
 /// The page or other content of Confluence that a screen is about.
 fn content_of(screen: &Screen) -> Option<u64> {
     match screen {
-        Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id }) => {
-            id.parse().ok()
-        }
+        Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id })
+        | Screen::Docs {
+            content: Some(id), ..
+        } => id.parse().ok(),
         _ => None,
     }
 }
@@ -607,6 +618,12 @@ fn make(
             let list = cx.new(|cx| List::new(of, false, shell, window, cx, this));
             Some(list.into())
         }
+        Screen::Docs { space, content, .. } => {
+            Some(match content.as_ref().and_then(|it| it.parse().ok()) {
+                Some(id) => PageView::new(id, Where::Main, shell, cx).into(),
+                None => space::docs::Start::new(space, shell, window, cx).into(),
+            })
+        }
         Screen::Releases {
             space,
             board,
@@ -654,7 +671,11 @@ fn shown(
         Some(space) => store.features(space)?,
         None => Features::default(),
     };
-    let tabs = tabs.iter().filter(|tab| (tab.shown)(settings, &features));
+    let has_docs = store.has_confluence()?;
+    let tabs = tabs.iter().filter(|tab| {
+        let is_there = has_docs || tab.name != space::docs::DOCS.name;
+        is_there && (tab.shown)(settings, &features)
+    });
     let screen = |tab: &Tab| (tab.screen)(settings, space.unwrap_or_default());
     let tabs = tabs.map(|tab| (tab.name, screen(tab)));
     let tabs: Vec<_> = tabs.filter(|(_, it)| !it.is_about_nothing()).collect();
@@ -664,6 +685,15 @@ fn shown(
 impl Shell {
     /// Opens a screen. "Back" returns to the one that is open now.
     pub fn go(&mut self, to: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = self.within_docs(&to) {
+            let to = Spot {
+                board: self.board_of(&to),
+                screen: to,
+                side: Side::Jira,
+            };
+            self.go_to_spot(to, window, cx);
+            return self.show_docs_page(window, cx);
+        }
         let board = self.board_of(&to);
         let side = match &to {
             Screen::Wiki(_) => Side::Confluence,
@@ -736,6 +766,7 @@ impl Shell {
             | Screen::Timeline { board, .. }
             | Screen::Calendar { board, .. }
             | Screen::SpaceList { board, .. }
+            | Screen::Docs { board, .. }
             | Screen::Releases { board, .. }
             | Screen::Components { board, .. } => board.clone(),
             #[cfg(test)]
@@ -768,6 +799,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(mut to) = self.screens.here.clone()
+            && let Screen::Docs { space, content, .. } = &mut to.screen
+        {
+            // Its overview, next to the same tree.
+            *content = None;
+            self.forget_docs_page(space, cx);
+            let to = self.settled(to);
+            return self.show(to, window, cx);
+        }
         let side = Side::Confluence;
         let is_near = self.screens.before.last().is_some_and(|it| it.side == side);
         let before = is_near.then(|| self.next_spot(|screens| &mut screens.before));
@@ -801,7 +841,9 @@ impl Shell {
     }
 
     pub(crate) fn is_there(&self, spot: &Spot) -> bool {
-        if spot.side == Side::Confluence && !self.has_confluence() {
+        let needs_confluence =
+            spot.side == Side::Confluence || matches!(spot.screen, Screen::Docs { .. });
+        if needs_confluence && !self.has_confluence() {
             return false;
         }
         if let Screen::Plan { id } = &spot.screen {
@@ -876,7 +918,7 @@ impl Shell {
         }
     }
 
-    fn show(&mut self, mut to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, mut to: Spot, window: &mut Window, cx: &mut Context<Self>) {
         // It would be behind that, such as after a press on a person in the page.
         self.end_presenting(window, cx);
         let crossing = (self.screens.side() != to.side).then(|| self.leave_side(&to, window, cx));
@@ -946,6 +988,10 @@ impl Shell {
                 reports.update(cx, |source, cx| source.follow_lanes(board, cx));
             }
             let views = &mut self.screens.views;
+            if let Screen::Docs { content: None, .. } = screen {
+                // Its list of spaces and what is chosen in it can be old.
+                views.retain(|(it, _)| *it != screen);
+            }
             let old = views.iter().position(|(it, _)| *it == screen);
             let view = match old.map(|at| views.remove(at)) {
                 Some((_, view)) => {

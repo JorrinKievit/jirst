@@ -5,6 +5,7 @@ use gpui_kit::App;
 use crate::{
     palette::Command,
     shell::Shell,
+    space::docs,
     wiki::{
         actions, create, database, details, drafts, edit, inline, page, page_files, present,
         profile, search, side, space, space_shortcuts, tasks, templates, tree_view, versions,
@@ -34,4 +35,5 @@ pub const COMMANDS: &[fn(&Shell, &App) -> Vec<Command>] = &[
     tasks::commands,
     templates::commands,
     profile::commands,
+    docs::commands,
 ];

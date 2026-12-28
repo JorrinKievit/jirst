@@ -154,6 +154,10 @@ _Avoid_: Mode, product, app
 **Confluence space**:
 A container of content in Confluence, with a name, a key, an overview and a content tree. On the Confluence side of the screen it says "space", in code `wiki::Space`. It is unrelated to a space in Jira, unless someone chose it as the docs of one.
 
+**Docs**:
+The tab of a space in Jira with the content tree of a Confluence space. You choose which one, on this computer.
+_Avoid_: Pages, its old name in Jira
+
 **Content**:
 Anything in the content tree of a Confluence space or in its blog: a page, live doc, blog post, folder, whiteboard, database, smart link or slides.
 

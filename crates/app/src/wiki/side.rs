@@ -120,9 +120,17 @@ impl Shell {
     /// Whose shortcuts work now. A work item has those of Jira wherever it is open.
     pub(crate) fn side_of_keys(&self, window: &Window, cx: &App) -> Side {
         let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
-        match in_panel {
-            true => Side::Jira,
-            false => self.screens.side_of_keys(),
+        // In the docs of a space in Jira, someone reads and writes as in Confluence.
+        let tree = self.wiki.tree.as_ref().filter(|_| !in_panel);
+        let tree = tree.filter(|_| self.open_docs().is_some());
+        let in_docs = tree.is_some_and(|it| {
+            let in_page = self.view_focus.contains_focused(window, cx);
+            in_page || it.read(cx).has_keyboard(window, cx)
+        });
+        match (in_panel, in_docs) {
+            (true, _) => Side::Jira,
+            (_, true) => Side::Confluence,
+            _ => self.screens.side_of_keys(),
         }
     }
 

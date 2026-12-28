@@ -16,7 +16,6 @@ use jirst_core::{
 
 use super::{
     edit::{EditPage, NOT_NOW, TO_UNDO},
-    side::Side,
     space,
 };
 use crate::{edit::comment::confirm, palette::Command, screens::LAST, shell::Shell};
@@ -292,7 +291,7 @@ impl Shell {
                         shell.on_wiki(WikiEvent::Tree(space), cx);
                         shell.show_drafts(cx);
                         shell.send_wiki_edits(cx);
-                        if was_open && shell.screens.side() == Side::Confluence {
+                        if was_open && shell.has_tree_here() {
                             shell.edit_content(id, window, cx);
                         }
                     })

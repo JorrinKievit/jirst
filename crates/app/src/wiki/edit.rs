@@ -2296,7 +2296,11 @@ impl PageView {
         }
         // The same page can be open beside this one.
         let id = self.id;
-        self.shell_later(move |shell, cx| shell.read_page_again(id, cx), cx);
+        let then = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+            shell.read_page_again(id, cx);
+            shell.docs_after_editor(cx);
+        };
+        self.shell_later(then, cx);
         cx.notify();
     }
 
@@ -2305,6 +2309,7 @@ impl PageView {
         if let Some(editor) = self.editor.take() {
             editor.update(cx, |it, _| it.ends());
             self.macros_of_page(cx);
+            self.shell_later(|shell, cx| shell.docs_after_editor(cx), cx);
         }
         self.read(cx);
     }
