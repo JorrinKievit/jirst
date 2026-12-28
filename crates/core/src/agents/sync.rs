@@ -153,6 +153,14 @@ impl Syncer {
         }))
     }
 
+    /// Jira can't read the query with sessions. Once it can again, sync asks for what it missed.
+    pub(crate) fn refuse_sessions(&mut self) -> Result<(), StoreError> {
+        self.agents.refused = true;
+        let sql = "DELETE FROM setting WHERE name = ?1";
+        self.store.db.execute(sql, [CAUGHT_UP])?;
+        Ok(())
+    }
+
     /// How long until it's time to look at what agents do, besides the normal rounds. `None` when
     /// nobody waits for that.
     pub(crate) fn sessions_due(&self) -> Option<Duration> {
@@ -204,7 +212,7 @@ impl Syncer {
         let jql = format!("{} AND {condition}", self.scope()?);
         let page = match self.client.search(&jql, field, PAGE, next) {
             Err(error @ ApiError::Refused { status: 400, .. }) => {
-                self.agents.refused = true;
+                self.refuse_sessions()?;
                 return Err(error.into());
             }
             page => page?,
@@ -248,7 +256,7 @@ impl Syncer {
             return Ok(());
         }
         let missed = format!(
-            "({name}[stateCategory] in (WORKING, NEEDS_INPUT) OR {name}[lastStateChangeAt] >= -28d)"
+            "({name}[stateCategory] in (WORKING, NEEDS_INPUT) OR {name}[lastStateChangeAt] >= -365d)"
         );
         let mut next = None;
         loop {

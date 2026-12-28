@@ -715,11 +715,9 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| {
                     shell.close_floating(window, cx);
                     let steps = shell.assignments(&items, who.clone(), cx);
-                    let is_agent = who.as_ref().is_some_and(|it| is_agent(&it.id, cx));
-                    if !is_agent || steps.len() < 2 {
+                    let Some(title) = shell.asks_about_agents(&steps, cx) else {
                         return shell.save_all(steps, cx);
-                    }
-                    let title = format!("This can start {} agent sessions", steps.len());
+                    };
                     let weak = cx.weak_entity();
                     let act = move |_: &mut Window, cx: &mut App| {
                         let _ = weak.update(cx, |shell, cx| shell.save_all(steps.clone(), cx));
@@ -733,6 +731,14 @@ impl Shell {
         // The line below the list is drawn here.
         cx.observe(&list, |_, _, cx| cx.notify()).detach();
         self.float(What::Assignee(list), window, cx);
+    }
+
+    /// What to ask before this gives several to an agent: each one starts a session, and those
+    /// aren't free. In a plan nothing starts yet, and its review shows each change first.
+    pub(crate) fn asks_about_agents(&self, steps: &[Step], cx: &App) -> Option<String> {
+        let is_for_agent = |step: &&Step| matches!(&step.change, Change::Assignee { to: Some(to), .. } if is_agent(&to.id, cx));
+        let count = steps.iter().filter(is_for_agent).count();
+        (count > 1 && !self.in_plan()).then(|| format!("This can start {count} agent sessions"))
     }
 
     pub(crate) fn assign_all(

@@ -1156,6 +1156,14 @@ impl NoticeStore for Store {
     fn begin(&mut self) -> Result<Transaction<'_>, StoreError> {
         Ok(self.change()?)
     }
+
+    /// Sync asks for the name of an agent after it told what that agent did.
+    fn complete(&self, notice: &mut Notice) -> Result<(), StoreError> {
+        if let (NoticeKind::Agent { .. }, Some(by)) = (&notice.kind, &mut notice.by) {
+            by.name = known_agents(&self.db)?.name_of(&by.id);
+        }
+        Ok(())
+    }
 }
 
 impl Store {

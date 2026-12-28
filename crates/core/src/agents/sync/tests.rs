@@ -173,9 +173,13 @@ fn refused_query_falls_back() {
     assert_eq!(has_sessions(&s), [true, false]);
     s.syncer.round().unwrap();
     assert_eq!(has_sessions(&s), [false]);
+    // What an agent did meanwhile is longer ago than the next query looks back.
+    s.fake
+        .set_sessions(1, session("FINISHED", TimeDelta::minutes(30)));
     s.syncer.refresh_references().unwrap();
     s.syncer.round().unwrap();
-    assert_eq!(has_sessions(&s), [true]);
+    assert!(has_sessions(&s).iter().all(|it| *it));
+    assert_eq!(s.state(1), Some(State::Finished));
 }
 
 #[test]
@@ -453,7 +457,9 @@ fn old_copy_catches_up_once() {
     s.fake
         .set_sessions(130, session("NEEDS_INPUT", TimeDelta::days(40)));
     s.fake
-        .set_sessions(140, session("FINISHED", TimeDelta::days(40)));
+        .set_sessions(140, session("FINISHED", TimeDelta::days(400)));
+    s.fake
+        .set_sessions(141, session("FINISHED", TimeDelta::days(100)));
     s.syncer.round().unwrap();
     assert_eq!(s.state(1), None);
     s.fake.set_references(RefKind::Field, vec![field()]);
@@ -464,6 +470,7 @@ fn old_copy_catches_up_once() {
     assert_eq!(s.state(120), Some(State::Finished));
     assert_eq!(s.state(130), Some(State::NeedsInput));
     assert_eq!(s.state(140), None);
+    assert_eq!(s.state(141), Some(State::Finished));
     let catches_up = |line: &&String| line.contains("stateCategory");
     assert_eq!(s.searches().iter().filter(catches_up).count(), 2);
     let store = s.syncer.store.again().unwrap();

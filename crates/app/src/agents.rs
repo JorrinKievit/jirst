@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Global, SharedString};
+use jirst_core::edits::Person;
 
 use crate::shell::LocalCopy;
 
@@ -16,15 +17,21 @@ struct Agents(HashMap<String, SharedString>);
 impl Global for Agents {}
 
 /// Reads them again, because sync found another one or the site is another one.
+/// Those of another site stay: an account is the same person or agent on every site.
 pub fn load(copy: &LocalCopy, cx: &mut App) {
     let store = copy.store.borrow();
     let Some(Ok(all)) = store.as_ref().map(|store| store.agents()) else {
         // What was known stays.
         return;
     };
-    let all = all.into_iter().map(|it| (it.id, it.name.into())).collect();
     drop(store);
-    cx.set_global(Agents(all));
+    learn(all, cx);
+}
+
+/// Also those that did nothing here yet, such as the agent of a column.
+pub fn learn(agents: Vec<Person>, cx: &mut App) {
+    let all = agents.into_iter().map(|it| (it.id, it.name.into()));
+    cx.default_global::<Agents>().0.extend(all);
 }
 
 /// The name of this agent. `None` for a person.

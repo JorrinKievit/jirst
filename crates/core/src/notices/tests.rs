@@ -1229,6 +1229,19 @@ fn my_agent_tells_how_it_goes() {
     assert_eq!(kind, NoticeKind::Agent { session });
 }
 
+/// Sync hears of an agent and what it did at once, and asks for its name after that.
+#[test]
+fn agent_gets_its_name_later() {
+    let mut s = with_agents();
+    let robin = json!({"accountId": "robin", "displayName": "Robin"});
+    let people = json!({"values": [robin], "isLast": true});
+    s.fake.set_answer("/rest/api/3/user/bulk", 200, people);
+    s.fake
+        .set_sessions(OTHER, session(ACCOUNT_ID, "FINISHED", "COMPLETED", 0));
+    s.sync();
+    assert_eq!(words(&mut s), ["Robin finished!"]);
+}
+
 #[test]
 fn agents_of_others_are_quiet() {
     let mut s = with_agents();

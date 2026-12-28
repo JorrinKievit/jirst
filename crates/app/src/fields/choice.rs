@@ -19,6 +19,7 @@ use jirst_core::{
 use serde_json::{Value, json};
 
 use crate::{
+    agents::{AGENT, is_agent},
     edit::{ask, why},
     shell::thousands,
     theme::ActiveRoles,
@@ -493,8 +494,12 @@ impl Picks {
         self.chosen.iter().any(|it| it.id == id)
     }
 
-    /// The email address of a person only when someone else in the list has the same name.
-    fn detail(&self, pick: &Pick) -> Option<SharedString> {
+    /// That it's an agent. The email address of a person only when someone else in the list has the
+    /// same name.
+    fn detail(&self, pick: &Pick, cx: &App) -> Option<SharedString> {
+        if pick.look == Look::Person && is_agent(&pick.id, cx) {
+            return Some(AGENT.into());
+        }
         let is_double = || {
             let picks = self.rows.iter().flatten().filter_map(|row| match row {
                 Row::Pick(it) => Some(it),
@@ -600,7 +605,7 @@ impl ListDelegate for Picks {
                     }
                     look => look.draw(who, Some(&it.id), cx),
                 };
-                (look, self.detail(it))
+                (look, self.detail(it, cx))
             }
             Row::New(_) => (Some(plus()), None),
             Row::Nothing(_) => (self.offer.look.draw(None, None, cx), None),
@@ -648,11 +653,11 @@ impl ListDelegate for Picks {
         Some(item.child(line))
     }
 
-    fn item_accessibility_label(&self, at: IndexPath, _: &App) -> Option<SharedString> {
+    fn item_accessibility_label(&self, at: IndexPath, cx: &App) -> Option<SharedString> {
         let row = self.row(at)?;
         let mut label = self.text(row).to_string();
         if let Row::Pick(it) = row
-            && let Some(detail) = self.detail(it)
+            && let Some(detail) = self.detail(it, cx)
         {
             label += &format!(", {detail}");
         }

@@ -892,7 +892,7 @@ impl Syncer {
             let jql = format!("{scope} AND {changed} ORDER BY updated DESC");
             let page = match self.client.search(&jql, "*all", PAGE, next.as_deref()) {
                 Err(ApiError::Refused { status: 400, .. }) if changed != updated => {
-                    self.agents.refused = true;
+                    self.refuse_sessions()?;
                     (changed, next) = (updated.clone(), None);
                     continue;
                 }

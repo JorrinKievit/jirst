@@ -630,6 +630,42 @@ fn several_to_an_agent_asks_first(cx: &mut TestAppContext) {
     assert_eq!(edits(&mut app).len(), 6);
 }
 
+#[gpui_kit::test]
+fn fields_of_several_to_an_agent_ask_first(cx: &mut TestAppContext) {
+    let mut app = six(cx);
+    super::know_robin(&mut app);
+    let assignee = field("assignee", "Assignee", false, FieldKind::Person);
+    let fake = Fake {
+        people: Mutex::new(vec![super::robin()]),
+        edit_form: Mutex::new(Some(vec![assignee])),
+        ..Fake::default()
+    };
+    jira(&mut app, fake);
+    select(&mut app, &[1, 2, 3]);
+    app.click("several-fields");
+    choose(&mut app, "assignee", "Change to");
+    type_text(&mut app, "robin");
+    app.wait(Duration::from_secs(1));
+    assert!(has_label(&mut app, "Robin, Agent"));
+    press(&mut app, "enter");
+    app.wait(Duration::from_secs(1));
+    app.click("save-fields");
+    app.wait(Duration::from_secs(1));
+    assert!(has_label(&mut app, "This can start 3 agent sessions"));
+    assert!(edits(&mut app).is_empty());
+    press(&mut app, "escape");
+    app.wait(Duration::from_secs(1));
+    assert!(is_on_screen(&mut app, "save-fields"));
+
+    app.click("save-fields");
+    app.wait(Duration::from_secs(1));
+    assert!(has_label(&mut app, "This can start 3 agent sessions"));
+    app.click("ok");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(edits(&mut app).len(), 3);
+    assert!(!is_on_screen(&mut app, "save-fields"));
+}
+
 /// Changes the priority of these with one press.
 fn assign_all(app: &mut TestApp, ids: &[u64]) -> Vec<Edit> {
     select(app, ids);

@@ -6,6 +6,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{AppContext, Context, SharedString};
 
 use super::BoardArea;
+use crate::agents::learn;
 
 /// How long an answer counts. Someone rarely gives a column an agent.
 const COUNTS: TimeDelta = TimeDelta::minutes(10);
@@ -38,12 +39,13 @@ impl BoardArea {
         });
         cx.spawn(async move |this, cx| {
             let Ok(found) = asking.await else { return };
-            let names = found.into_iter().map(|(column, agents)| {
-                let names = agents.into_iter().map(|it| it.name.into()).collect();
-                (column, names)
+            let names = found.iter().map(|(column, agents)| {
+                let names = agents.iter().map(|it| it.name.clone().into()).collect();
+                (column.clone(), names)
             });
             let names = names.collect();
             let _ = this.update(cx, |this, cx| {
+                learn(found.into_iter().flat_map(|it| it.1).collect(), cx);
                 this.column_agents.insert(board, (now, names));
                 cx.notify();
             });
