@@ -831,6 +831,11 @@ impl RenderOnce for Card {
                 let is_tinted = ![roles.raised, roles.raised_hover].contains(&background);
                 face::linked(all, is_current, is_tinted, self.on_links, cx)
             }))
+            .children(
+                face.agent
+                    .as_ref()
+                    .map(|it| face::agent_row(it, px(10.), cx)),
+            )
             .when_some(self.on_click, |card, act| {
                 card.on_click(move |click, window, cx| act(click, window, cx))
             })

@@ -464,6 +464,16 @@ fn card_says_what_the_agent_does(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(signs(&mut app), ["Robin: Needs input", "Robin: Working"]);
+    // On a row of its own, from edge to edge below everything else.
+    app.window(|window, _| {
+        let card = window.find("card-AB-1").bounds();
+        let row = window.within("card-AB-1").find("agent").bounds();
+        let key = window.within("card-AB-1").find("key").bounds();
+        let person = window.within("card-AB-1").find("person").bounds();
+        assert!(row.top() >= key.bottom() && row.top() >= person.bottom());
+        assert_eq!((row.left(), row.right()), (card.left(), card.right()));
+        assert_eq!(row.bottom(), card.bottom());
+    });
 
     // It shows by itself what sync noticed.
     store(&mut app, |store| {

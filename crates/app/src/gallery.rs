@@ -44,6 +44,7 @@ use jirst_core::{
 };
 
 use crate::{
+    agents::learn,
     assets::LOGO,
     board::{
         LinkedItem,
@@ -148,6 +149,13 @@ impl Gallery {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Gallery {
+        let agent = |id: &str, name: &str| Person {
+            id: id.into(),
+            name: name.into(),
+            email: None,
+        };
+        let agents = vec![agent("robin", "Robin"), agent("writer", LONG)];
+        learn(agents, cx);
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
         });
@@ -782,7 +790,10 @@ impl Gallery {
             face: Face {
                 agent: Some(Session {
                     id: "s".into(),
-                    agent: "robin".into(),
+                    agent: match state {
+                        State::NeedsInput => "writer".into(),
+                        _ => "robin".into(),
+                    },
                     by: None,
                     state,
                     start: Start::Assigned,
