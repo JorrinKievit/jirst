@@ -26,6 +26,8 @@ struct Setup {
     events: Receiver<SyncEvent>,
     /// The app's own connection to the local copy.
     app: Store,
+    path: std::path::PathBuf,
+    key: DbKey,
     _dir: TempDir,
 }
 
@@ -72,6 +74,8 @@ fn setup(count: u64) -> Setup {
         syncer,
         events,
         app,
+        path,
+        key,
         _dir: dir,
     }
 }
@@ -1101,6 +1105,54 @@ fn forms_of_the_open_board() {
     let later = Utc::now() + TimeDelta::hours(60);
     assert!(s.syncer.fetch_forms(later).is_err());
     assert!(s.app.may("1").unwrap().unwrap().edit);
+}
+
+/// Such as from a page. The next one can be without a connection.
+#[test]
+fn forms_of_where_someone_creates() {
+    let mut s = setup(1);
+    forms_of_a_space(&s.fake, "1");
+    let new = crate::edits::NewItem {
+        space: json!({"id": "1", "key": "AB", "name": "AB", "projectTypeKey": "software"}),
+        work_type: json!({"id": "5", "name": "Task"}),
+        fields: json!({"summary": "New"}).as_object().unwrap().clone(),
+        status: StatusRef::of(&status("1")).unwrap(),
+        chosen: false,
+    };
+    let id = crate::edits::new_id();
+    let new = Change::Create(new);
+    s.app.add_edit(id, new, Utc::now()).unwrap();
+    assert!(s.app.create_types("1").unwrap().is_none());
+    s.syncer.fetch_forms(Utc::now()).unwrap();
+    assert!(s.app.create_types("1").unwrap().is_some());
+
+    // Also after a restart they don't get old.
+    let store = Store::open(&s.path, &s.key).unwrap();
+    let mut again = Syncer::new(
+        s.fake.client(),
+        store,
+        account(),
+        async_channel::unbounded().0,
+    );
+    s.fake.forget_requests();
+    again
+        .fetch_forms(Utc::now() + TimeDelta::hours(25))
+        .unwrap();
+    let asked = s.fake.requests();
+    assert!(asked.iter().any(|line| line.contains("createmeta")));
+
+    // A space that is gone isn't asked for again.
+    let url = "/rest/api/3/project/1/statuses";
+    s.fake.set_answer(url, 404, json!({}));
+    again
+        .fetch_forms(Utc::now() + TimeDelta::hours(50))
+        .unwrap();
+    again.forms.not_before.clear();
+    s.fake.forget_requests();
+    again
+        .fetch_forms(Utc::now() + TimeDelta::hours(75))
+        .unwrap();
+    assert!(s.fake.requests().is_empty());
 }
 
 #[test]

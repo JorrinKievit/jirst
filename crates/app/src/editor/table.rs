@@ -780,7 +780,9 @@ impl RichText {
             .on_drag(moving, move |moving, _, _, cx| {
                 let _ = view.update(cx, |this, cx| this.pick_up_lines(cx));
                 cx.new(|_| moving.clone())
-            });
+            })
+            // Someone drags along the handles, which are outside the table.
+            .on_drop(cx.listener(Self::drop_lines));
         let places = [Some((at, false)), is_last.then_some((at + 1, true))];
         for (to, is_end) in places.into_iter().flatten() {
             handle = handle.child(self.adder(table, is_row, to, is_end, cx));

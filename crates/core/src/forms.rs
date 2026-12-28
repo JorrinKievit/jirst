@@ -1,7 +1,7 @@
 //! What Jira lets this person fill in and do, kept per space so it's known without asking.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
@@ -22,13 +22,16 @@ use crate::{
     goals::{Goal, HomeKind},
     history::Event,
     model::Reference,
-    store::{Store, StoreError, set_setting},
+    store::{Store, StoreError, read_setting, set_setting},
     sync::{RETRY_PART, SyncError, SyncEvent, Syncer, or_stop},
 };
 
 /// How long the forms and permissions of a space stay. A refusal ends it sooner.
 const KEEP: TimeDelta = TimeDelta::days(1);
 const LEVELS: &str = "site.levels";
+/// The spaces where someone creates work items, also without a board of theirs. Their forms have to
+/// be here for the next time without a connection, and stay new.
+const CREATES_IN: &str = "forms.creates_in";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Purpose {
@@ -311,6 +314,29 @@ fn named(value: &Value) -> Option<Named> {
     })
 }
 
+/// Where someone created something, see [`CREATES_IN`].
+fn creates_in(db: &Connection) -> Result<BTreeSet<String>, StoreError> {
+    let all = read_setting(db, CREATES_IN)?;
+    Ok(all.map_or_else(BTreeSet::new, |json| from_json(&json).unwrap_or_default()))
+}
+
+/// Someone creates a work item in this space, or it is gone.
+pub(crate) fn keep_creates_in(
+    db: &Connection,
+    space: &str,
+    is_there: bool,
+) -> Result<(), StoreError> {
+    let mut all = creates_in(db)?;
+    let is_other = match is_there {
+        true => all.insert(space.into()),
+        false => all.remove(space),
+    };
+    if is_other {
+        set_setting(db, CREATES_IN, &to_json(&all)?)?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// What someone can fill in. Both are ids. `None` when Jirst has to ask first, also after an
     /// update of Jirst that knows more kinds of fields.
@@ -520,7 +546,7 @@ pub(crate) struct Forms {
     pub learned: LearnedSlot,
     /// When sync itself last fetched the web links of a work item.
     pub web_links_at: HashMap<u64, Instant>,
-    not_before: HashMap<String, Instant>,
+    pub(crate) not_before: HashMap<String, Instant>,
 }
 
 impl Syncer {
@@ -567,17 +593,25 @@ impl Syncer {
         Ok(())
     }
 
-    /// Fetches what someone can create and do in the spaces on the screen, once a day. An
-    /// error of Jira is none here, because without them Jirst asks when someone needs them.
+    /// Fetches what someone can create and do in the spaces on the screen, and where they created
+    /// something, once a day. An error of Jira is none here, because without them Jirst asks when
+    /// someone needs them.
     pub(crate) fn fetch_forms(&mut self, now: DateTime<Utc>) -> Result<(), SyncError> {
-        for space in self.boards.spaces() {
+        let mut all: BTreeSet<String> = self.boards.spaces().into_iter().collect();
+        all.extend(creates_in(&self.store.db)?);
+        for space in all {
             let waits = self.forms.not_before.get(&space);
             if waits.is_some_and(|at| *at > Instant::now())
                 || !self.store.is_space_due(&space, now)?
             {
                 continue;
             }
-            if or_stop(self.fetch_forms_of(&space, now))?.is_some() {
+            if let Some(error) = or_stop(self.fetch_forms_of(&space, now))? {
+                if matches!(error, SyncError::Api(ApiError::NotFound)) {
+                    // To a dead token, everything is gone.
+                    self.check_sign_in()?;
+                    keep_creates_in(&self.store.db, &space, false)?;
+                }
                 let later = Instant::now() + RETRY_PART;
                 self.forms.not_before.insert(space, later);
             }

@@ -1,8 +1,10 @@
 //! "On this page": the headings, beside the text or behind a button.
 
+use std::ops::Range;
+
 use gpui_kit::{
-    AnyElement, Context, FocusHandle, KeyDownEvent, Pixels, Role, ScrollHandle, SharedString,
-    Window,
+    AnyElement, Context, FocusHandle, KeyDownEvent, Pixels, Role, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     component::{
@@ -14,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
+    px, uniform_list,
 };
 use jirst_core::adf::Anchor;
 
@@ -27,7 +29,7 @@ pub const WIDTH: Pixels = px(220.);
 /// The list, which is one stop for Tab.
 pub struct Outline {
     pub focus: FocusHandle,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     /// The line that the keyboard is on.
     cursor: usize,
 }
@@ -36,7 +38,7 @@ impl Outline {
     pub fn new(cx: &mut Context<PageView>) -> Outline {
         Outline {
             focus: cx.focus_handle().tab_stop(true),
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             cursor: 0,
         }
     }
@@ -68,7 +70,9 @@ impl PageView {
             .position(|it| Some(it.0) == self.heading);
         if let Some(line) = here {
             self.outline.cursor = line;
-            self.outline.scroll.scroll_to_item(line);
+            self.outline
+                .scroll
+                .scroll_to_item(line, ScrollStrategy::Nearest);
         }
     }
 
@@ -106,7 +110,9 @@ impl PageView {
             }
             _ => return,
         };
-        self.outline.scroll.scroll_to_item(self.outline.cursor);
+        self.outline
+            .scroll
+            .scroll_to_item(self.outline.cursor, ScrollStrategy::Nearest);
         cx.stop_propagation();
         cx.notify();
     }
@@ -121,14 +127,14 @@ pub fn column(
     if !is_useful(&all) {
         return None;
     }
-    let roles = cx.roles();
     let has_keyboard = page.outline.focus.is_focused(window) && window.last_input_was_keyboard();
-    let cursor = page.outline.cursor.min(all.len() - 1);
     let count = all.len();
-    let lines = all
-        .into_iter()
-        .enumerate()
-        .map(|(line, (at, heading, depth))| {
+    // Only what is in view, because all of it is drawn again for each step of the wheel.
+    let lines = cx.processor(move |page: &mut PageView, range: Range<usize>, _, cx| {
+        let roles = cx.roles();
+        let cursor = page.outline.cursor.min(count - 1);
+        let lines = range.filter_map(|line| Some((line, all.get(line)?.clone())));
+        let lines = lines.map(|(line, (at, heading, depth))| {
             let is_here = page.heading == Some(at);
             let words = SharedString::from(heading.words);
             let (name, tip) = (heading.name, words.clone());
@@ -143,7 +149,7 @@ pub fn column(
                 .when(line == cursor, |it| it.aria_active_descendant())
                 .test_support()
                 .relative()
-                .flex_shrink_0()
+                .w_full()
                 .py_1()
                 .pr_2()
                 .pl(px(10. + 12. * depth.min(4) as f32))
@@ -175,6 +181,8 @@ pub fn column(
                 }))
                 .a11y_disabled(false)
         });
+        lines.collect::<Vec<_>>()
+    });
     let list = v_flex()
         .id("on-this-page")
         .role(Role::List)
@@ -185,9 +193,11 @@ pub fn column(
         .on_key_down(cx.listener(PageView::press_in_outline))
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&page.outline.scroll)
-        .children(lines);
+        .child(
+            uniform_list("outline-lines", count, lines)
+                .size_full()
+                .track_scroll(&page.outline.scroll),
+        );
     let column = v_flex()
         .w(WIDTH)
         .flex_shrink_0()

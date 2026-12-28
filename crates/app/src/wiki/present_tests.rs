@@ -36,7 +36,7 @@ fn page_down(app: &mut TestApp) {
     settle(app);
 }
 
-const KEY: &str = "secondary-alt-r";
+const KEY: &str = "secondary-alt-p";
 
 fn put(app: &mut TestApp, body: Vec<Value>, number: u64) {
     wiki(app, |store| {

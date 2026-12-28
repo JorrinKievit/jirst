@@ -462,11 +462,17 @@ fn macros_of_the_other_page() {
     let hidden = body("details", &[("hidden", "true")], json!([text("Not this")]));
     let panel = json!({"type": "panel", "attrs": {"panelType": "info"},
         "content": [node("children", &[])]});
-    copy.write(50, in_doc(json!([panel, line, chart, unknown, hidden])));
+    let wrapped = json!({"type": "extension", "attrs": {"extensionType": "com.example",
+        "extensionKey": "__confluenceADFMigration__", "parameters": {}}});
+    copy.write(
+        50,
+        in_doc(json!([panel, line, chart, unknown, wrapped, hidden])),
+    );
     let it = copy.reused(HOST, "include", &[("", "Parent there")]);
     assert_eq!(
         said(&it.blocks),
-        "Child there Of Only named. Chart, on Parent there Poll, on Parent there"
+        "Child there Of Only named. Chart, on Parent there Poll, on Parent there \
+            Macro, on Parent there"
     );
     // The same in what has text of its own, and in a task.
     let list = || node("children", &[]);

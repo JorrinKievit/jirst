@@ -71,6 +71,7 @@ const OFFERS: &[(&str, &str, &str, bool)] = &[
         "1",
         false,
     ),
+    (JIRA_LIST, "A list of work items in Jira", "1", false),
     ("jirachart", "A chart of work items in Jira", "1", false),
     ("excerpt", "A part that other pages can show", "1", true),
     ("details", "A table that a report can collect", "1", true),
@@ -197,6 +198,7 @@ const BY_LABEL: &str = "contentbylabel";
 const REPORT: &str = "detailssummary";
 /// These find their content with CQL.
 const WITH_QUERY: [&str; 3] = [BY_LABEL, REPORT, DECISIONS];
+const JIRA_LIST: &str = "jira";
 const JIRA_CHART: &str = "jirachart";
 /// The spaces and pages of a task report together, as `space:HR,page:12`.
 const PLACES: &str = "spaceAndPage";
@@ -237,6 +239,9 @@ pub fn attrs(about: &About, chosen: &[(&str, &str)]) -> Value {
             .entry("statType")
             .or_insert(json!({"value": "statuses"}));
         // It names the site of Jira, and without a name it has no work items.
+        params.insert("server".into(), json!({"value": "System Jira"}));
+    }
+    if about.key == JIRA_LIST {
         params.insert("server".into(), json!({"value": "System Jira"}));
     }
     // Without a choice, a task report is about the whole site.
@@ -287,16 +292,28 @@ fn name_places(params: &mut Value) {
 pub struct Settings {
     pub about: &'static About,
     parameters: Value,
+    /// Of Jira: it was about one work item, or only how many there are, when the form opened.
+    is_one_item: bool,
+    is_count: bool,
 }
 
 impl Settings {
     /// `None` for a macro of an app, and for one that Jirst doesn't know.
     pub fn of(it: &Macro) -> Option<Settings> {
         let about = about_of(it)?;
-        let it = Settings {
+        let mut it = Settings {
             about,
             parameters: it.params.raw.clone(),
+            is_one_item: false,
+            is_count: false,
         };
+        if about.key == JIRA_LIST {
+            // Without its key it is one too, see `set`.
+            let has_key = it.parameters["macroParams"].get("key").is_some();
+            it.is_one_item =
+                it.stored("key").is_some() || has_key && it.stored("jqlQuery").is_none();
+            it.is_count = !it.is_one_item && it.stored("count").is_some();
+        }
         // A form without what it can't say would throw that away.
         it.query()?;
         Some(it)
@@ -308,8 +325,22 @@ impl Settings {
         if self.about.key == JIRA_CHART {
             all.retain(|it| self.is_for_chart(it.name));
         }
+        if self.about.key == JIRA_LIST {
+            all.retain(|it| self.is_for_list(it.name));
+        }
         all.sort_by_key(|it| !it.required);
         all
+    }
+
+    /// One work item, a number and a list are the same macro. Confluence puts the first two in a line
+    /// of text, so it stays what it was, also while someone types another key.
+    fn is_for_list(&self, name: &str) -> bool {
+        match name {
+            "key" | "showSummary" => self.is_one_item,
+            "count" => self.is_count,
+            "jqlQuery" | "columns" | "maximumIssues" => !self.is_one_item,
+            _ => false,
+        }
     }
 
     /// Each kind of chart has choices of its own.
@@ -390,6 +421,11 @@ impl Settings {
         {
             all.remove(*old);
         }
+        if self.is_one_item && param.name == "key" {
+            // Without it this would be a list the next time that the form opens.
+            all.insert(param.name.into(), json!({"value": value}));
+            return;
+        }
         match value.is_empty() || value == param.default {
             true => _ = all.remove(param.name),
             false => _ = all.insert(param.name.into(), json!({"value": value})),
@@ -420,6 +456,7 @@ impl Settings {
             Is::Cql => it.required && self.query().is_none_or(|it| it.is_empty()),
             // One of the two is enough.
             Is::SpaceKeys if self.stored("pages").is_some() => false,
+            _ if self.is_one_item => it.name == "key" && self.value(it).is_empty(),
             _ => it.required && self.value(it).is_empty(),
         })
     }
@@ -614,6 +651,7 @@ mod tests {
                 "excerpt-include",
                 "iframe",
                 "include",
+                "jira",
                 "jirachart",
                 "listlabels",
                 "popular-labels",
@@ -710,7 +748,8 @@ mod tests {
         for about in known().chain(MORE) {
             let start = attrs(about, &[]);
             let mut form = Settings::of(&Macro::of(&start)).unwrap();
-            let is_open = |it: &&Param| about.key != JIRA_CHART || it.name != "server";
+            let is_jira = [JIRA_CHART, JIRA_LIST].contains(&about.key);
+            let is_open = |it: &&Param| !is_jira || it.name != "server";
             for param in about.params.iter().filter(is_open) {
                 // A chart of Jira names its defaults.
                 let is_named = about.key == JIRA_CHART && form.get(param) == param.default;
@@ -800,6 +839,44 @@ mod tests {
         assert_eq!(names(&form).len(), 7);
         form.set(param_of(&form, "chartType"), "pie");
         assert_eq!(form.get(param_of(&form, "chartType")), "pie");
+    }
+
+    #[test]
+    fn list_of_work_items() {
+        let names = |it: &Settings| -> Vec<_> { it.params().iter().map(|it| it.name).collect() };
+        let mut form = new(JIRA_LIST);
+        assert_eq!(names(&form), ["jqlQuery", "columns", "maximumIssues"]);
+        assert_eq!(form.missing().unwrap().name, "jqlQuery");
+        form.set(param_of(&form, "jqlQuery"), "project = HR");
+        assert!(form.missing().is_none());
+        assert_eq!(
+            form.parameters()["macroParams"]["server"]["value"],
+            "System Jira"
+        );
+        // One work item stays one.
+        let one = attrs(about(JIRA_LIST).unwrap(), &[("key", "HR-1")]);
+        let one = Settings::of(&Macro::of(&one)).unwrap();
+        assert_eq!(names(&one), ["key", "showSummary"]);
+        assert!(one.missing().is_none());
+        // It stays one while someone types another key.
+        let mut one = one;
+        one.set(param_of(&one, "key"), "");
+        assert_eq!(names(&one), ["key", "showSummary"]);
+        assert_eq!(one.missing().unwrap().name, "key");
+        // Also when the form opens again.
+        let mut again = attrs(about(JIRA_LIST).unwrap(), &[]);
+        again["parameters"] = one.parameters().clone();
+        let again = Settings::of(&Macro::of(&again)).unwrap();
+        assert_eq!(names(&again), ["key", "showSummary"]);
+        one.set(param_of(&one, "key"), "HR-2");
+        assert!(one.missing().is_none());
+        let count = attrs(
+            about(JIRA_LIST).unwrap(),
+            &[("jqlQuery", "a"), ("count", "true")],
+        );
+        let mut count = Settings::of(&Macro::of(&count)).unwrap();
+        count.set(param_of(&count, "count"), "false");
+        assert!(names(&count).contains(&"count"));
     }
 
     #[test]
@@ -920,8 +997,17 @@ mod tests {
         };
         let widget = |params| page(node("extension", "widget", params));
         let url = json!({"value": "https://youtu.be/a"});
+        let profile = json!({"user": {"value": "70121:kim"}});
+        let profile = page(node("extension", "profile", profile));
+        let mut drawn = profile.clone();
+        drawn["content"][0]["attrs"]["parameters"]["macroOutput"] = json!("<div>Kim</div>");
+        let emoji = json!({"type": "emoji", "attrs": {"shortName": ":rocket:", "text": "🚀"}});
+        let mut known = emoji.clone();
+        known["attrs"]["id"] = json!("1f680");
         for (sent, back) in [
             (sent, back),
+            (page(emoji), page(known)),
+            (profile, drawn),
             (
                 one(r#"label in ("a b","c")"#),
                 one(r#"label in ( "a b" , "c" )"#),

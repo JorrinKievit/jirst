@@ -1060,6 +1060,9 @@ fn add_or_merge(
         }
         create.id = insert(saving, &create)?;
         create::save_row(saving, &create)?;
+        if let Some(space) = new.space["id"].as_str() {
+            crate::forms::keep_creates_in(saving, space, true)?;
+        }
         return Ok(Some(create.id));
     }
     check_readers(saving, item, &change)?;

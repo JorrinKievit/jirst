@@ -820,6 +820,12 @@ fn date_and_status(cx: &mut TestAppContext) {
     page.choose("2025-12-26");
     assert!(!page.has("popup"));
     assert_eq!(day(&mut page), "1766707200000");
+    // And another day with only the keyboard.
+    page.put((0, 3), (0, 3));
+    page.press("shift-right enter");
+    page.press("right enter");
+    assert!(!page.has("popup"));
+    assert_eq!(day(&mut page), "1766793600000");
 
     let status = half(&mut page, 3 + ATOM.len_utf8() + 1);
     press(&mut page, status);

@@ -667,8 +667,13 @@ pub fn advanced(
             at: from + error.at,
             ..error
         };
-        let typed = Typed::new(&words).map_err(further)?;
-        let whole = Typed::joined(&words, Join::All).map_err(further)?;
+        let whole = || Typed::joined(&words, Join::All).map_err(further);
+        // Every word has to be in a title, as in Confluence. Someone can delete all that it finds.
+        let typed = match in_titles {
+            true => whole()?,
+            false => Typed::new(&words).map_err(further)?,
+        };
+        let whole = whole()?;
         Ok((typed, whole, !words.trim().is_empty(), rest, in_titles))
     };
     let (typed, whole, has_words, rest, in_titles) = match read() {

@@ -64,7 +64,7 @@ impl Panel {
             parts.collect::<Vec<_>>().join(", ")
         });
         let label = match &about {
-            Some(about) => format!("{title}, {about}, opens in the side panel"),
+            Some(about) => format!("{title}, {about}, opens in Jirst"),
             None => format!("{title}, opens in the browser"),
         };
         let icon = page

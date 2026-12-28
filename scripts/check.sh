@@ -8,9 +8,9 @@ cd "$(git rev-parse --show-toplevel)"
 export PATH="$HOME/.cargo/bin:$PATH"
 passed="$HOME/.cache/jirst/passed"
 code_of() { git ls-tree HEAD -- crates DESIGN.md Cargo.toml Cargo.lock rust-toolchain.toml | sha256sum | cut -d' ' -f1; }
-# Fast mode, on while this file exists: every fourth block that lands runs all tests, once it is on main
+# Fast mode, off unless someone makes this file: every fourth block that lands runs all tests, once it is on main
 # and others can land. "due" says that they have to run. After a failure it names the worktree that
-# fixes it, so nobody else runs them on code that can't pass. See docs/swarm.md.
+# fixes it, so nobody else runs them on code that can't pass. The owner had it on for one night, 2026-12-28.
 fast="$HOME/.cache/jirst/fast" due="$HOME/.cache/jirst/fast-due"
 if [[ ${1-} == after ]]; then # land.sh, once the block is on main and others can land
   # New dependencies or build settings: new worktrees start with them from now on. They compiled GPUI again for a day because nobody did this.

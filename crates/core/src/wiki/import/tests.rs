@@ -956,10 +956,10 @@ fn folders_that_stay_closed() {
         ("readme.md", b"words"),
         ("shut/b.md", b"b"),
     ]);
-    let shut = folder.path().join("shut");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let shut = folder.path().join("shut");
         fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
         let pages = read(folder.path());
         fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();

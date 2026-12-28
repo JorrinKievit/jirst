@@ -225,6 +225,38 @@ impl Store {
         all.filter_map(Result::transpose).collect()
     }
 
+    /// Which of these someone moved again, after a move from the first places to the second.
+    pub fn moved_since(
+        &self,
+        was: &[(u64, Target)],
+        put: &[(u64, Target)],
+    ) -> Result<HashSet<u64>, StoreError> {
+        let was: HashMap<u64, &Target> = was.iter().map(|(id, it)| (*id, it)).collect();
+        let mut places = Places::default();
+        let mut moved = HashSet::new();
+        for (id, put) in put {
+            let Some(now) = places.of(self, *id)? else {
+                continue;
+            };
+            let mut parent = put.parent;
+            if let Some(it) = parent {
+                // A new folder can have its real id by now.
+                let real = real_id(&self.db, it)?;
+                // Without its parent it went up by itself.
+                if places.of(self, real)?.is_none() {
+                    continue;
+                }
+                parent = Some(real);
+            }
+            // It is back already when Confluence refused the move.
+            let is_back = |it: &&Target| (it.space, it.parent) == (now.space, now.parent);
+            if (now.space, now.parent) != (put.space, parent) && !was.get(id).is_some_and(is_back) {
+                moved.insert(*id);
+            }
+        }
+        Ok(moved)
+    }
+
     /// The space that it is in once everything is sent.
     pub fn space_shown(&self, id: u64) -> Result<Option<u64>, StoreError> {
         let id = real_id(&self.db, id)?;

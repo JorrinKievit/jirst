@@ -65,7 +65,8 @@ pub const KEYS: Keys = Keys {
             name: "Present the page",
             side: Some(Side::Confluence),
             place: Place::Main,
-            keys: &["secondary-alt-r"],
+            // The first is the one on Windows, the second the one on a Mac.
+            keys: &["secondary-alt-p", "secondary-alt-r"],
             action: || Box::new(Present),
         }],
     },
@@ -744,7 +745,7 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
     vec![Command {
         name: "Present this page".into(),
         icon: IconName::Presentation,
-        keys: Some("secondary-alt-r"),
+        keys: Some("secondary-alt-p"),
         run: Shell::present_read_page,
     }]
 }

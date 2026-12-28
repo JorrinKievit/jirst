@@ -62,7 +62,9 @@ pub(super) const FILE: File = File {
             name: "Work items",
             group: Group::Data,
             params: &[
-                param("jqlQuery", "Query", Is::Text).old(&["jql"]),
+                param("jqlQuery", "Query", Is::Text)
+                    .old(&["jql"])
+                    .required(),
                 param("key", "Work item", Is::Text),
                 param("columns", "Columns", Is::Several(COLUMN_NAMES)).or(COLUMNS),
                 param("columnIds", "Columns by id", Is::Text),
@@ -71,8 +73,9 @@ pub(super) const FILE: File = File {
                 param("showSummary", "Show summary", Is::Switch).or("true"),
                 param("server", "Site", Is::Text),
             ],
-            // The list of today took its place.
-            can_insert: false,
+            // The list of today took its place in the browser, but Confluence still takes this one
+            // and shows it the same. Tried on 2026-12-28.
+            can_insert: true,
         },
         About {
             key: "jirachart",

@@ -69,7 +69,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | `beside` | with the keyboard and the menu a page opens in the side panel, the main screen stays, and Escape goes back to the row |
 | `spoken` | "Rounding, page, level 2, 3 of 7, closed" |
 
-**Open:** the 100 ms of `twenty_thousand` isn't measured yet. The test checks what is drawn, and the time needs a release build on a quiet computer.
+The test checks what is drawn. The time was measured in a release build: 36 ms to read 17,000 pages, see task 12 of [plan 43](2026-12-27-43-confluence-rest.md).
 
 ### Task 2: A page on screen (C17)
 
@@ -533,7 +533,7 @@ A page of the test site shows its pictures: tried in the Windows app with "C23 p
 |---|---|---|
 | `charts-and-connected-data` | the three types, axes, series, adding up, height, colours, points, smooth lines, direction, titles, legend and its place, following the table, also one in an expand | inserting, changing and removing one: C36. A line chart that lies down: nobody reads time downwards |
 | `insert-the-chart-macro` | pie, bar, line, area, scatter; direction for bars, stacked, shapes, height, data before or after, titles, labels, legend, orientation of the data, language, colours | xy, time series and gantt, chosen tables or columns: Confluence draws them. 3D, opacity, exploded parts, width, picture format, background, border, bounds, ticks, angles and the label of a part: how Confluence paints its picture, and Jirst has its own way. `country` and `forgive`: the table itself tells. Attachments: they save that picture |
-| `insert-the-jira-issues-macro` | lists of today and of before, by query or filter, columns, one work item with or without its summary, a count with a link | inserting, choosing columns and a new work item from the editor: C36. The count view of today shows as a list |
+| `insert-the-jira-issues-macro` | lists of today and of before, by query or filter, columns, one work item with or without its summary, a count with a link | inserting and choosing columns: C59 does both with the macro from before, "Work items", which Confluence still takes and shows. Changing the list of today, turning a pasted search into a list and a new work item from the editor aren't built. The count view of today shows as a list |
 | `insert-the-jira-chart-macro` | the three charts with their fields, period, days, adding up, open work items, versions and rows | width, border and the text below the chart: a chart is as wide as the page, and its numbers are in it |
 | `insert-the-jira-timeline-macro` | the link that it is | the timeline in the page: see task 14 |
 | `use-gadgets-to-add-dynamic-content`, `add-the-activity-stream-gadget` | the name of the gadget and "Open in browser" | what it showed: Confluence gives an error since 2022, and dashboards have them |
@@ -717,7 +717,7 @@ Tests: `addresses`, `old_addresses`, `a_place_in_a_page`, `short_links`, `short_
 
 Tests: `person_with_their_work`, `person_without_email`, `group_you_may_not_see`, `former_user`, `dead_login_is_no_former_user`, `offline`, `search_people`, `card_on_a_name`, `no_cards`, `mentions`, `own_profile`, `work_of_a_person`, `keyboard`, `spoken`, `accounts_of_every_kind`, `names_of_accounts`, `apps_are_known`, `app_goes_from_an_open_list`, `people_in_a_field`, `name_in_a_dialog`, `picture_in_a_row`, `link_to_a_profile`.
 
-**Open:** nobody saw it running yet and no test of it ran, see [docs/later/C54.md](../../later/C54.md).
+Its tests ran on 2026-12-28, and the final check (C59) tried it.
 
 ### Task 14: Smart links, embeds and macros with files (C55)
 

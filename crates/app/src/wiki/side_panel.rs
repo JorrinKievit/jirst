@@ -98,6 +98,12 @@ impl Shell {
         self.wiki.side.front.clone()
     }
 
+    /// Whether a page can open beside this screen. Not beside one of Jira, nor its docs: it would
+    /// close the work item and show nowhere.
+    pub(crate) fn has_side(&self) -> bool {
+        self.screens.wiki().is_some() && self.open_docs().is_none()
+    }
+
     pub(crate) fn shows_side(&self) -> bool {
         self.side_page().is_some()
     }

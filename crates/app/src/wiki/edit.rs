@@ -89,6 +89,15 @@ const ONLY_READ: &str = "Only read a live doc, or edit it again";
 pub const NOT_NOW: &str = "Jirst can't change its copy now. Try it again";
 /// How long someone can take back that they threw their changes away.
 pub const TO_UNDO: Duration = Duration::from_secs(10);
+
+/// The same for a change to so many. Confluence does about one per second, and as long as it goes on
+/// someone can see that it was the wrong list.
+pub fn to_undo(count: usize) -> Duration {
+    match count {
+        0 | 1 => TO_UNDO,
+        _ => TO_UNDO * 2 + Duration::from_secs(count.min(500) as u64),
+    }
+}
 /// How high the row with buttons above the text is.
 pub const TOOLS: Pixels = px(33.);
 

@@ -358,6 +358,9 @@ fn syntax_of_the_help_page() {
         })
     };
     assert_eq!(site.ids(&titles("invoice")), [2, -21]);
+    // All of the words, because someone can delete everything that it finds.
+    assert_eq!(site.ids(&titles("cafe menu")), [4]);
+    assert!(site.ids(&titles("cafe zebra")).is_empty());
     // A label isn't a title.
     assert!(site.ids(&titles("vat")).is_empty());
 }

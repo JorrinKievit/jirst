@@ -249,6 +249,15 @@ fn drag_rows_and_columns(cx: &mut TestAppContext) {
     assert!(page.has("drop-line"), "again");
     page.let_go(end);
     assert_eq!(page.rows()[0], "Sold Left Fruit");
+    // Along the handles themselves.
+    let (first, second) = (
+        page.middle(("column-handle", 0_usize)),
+        page.middle(("column-handle", 1_usize)),
+    );
+    let end = second + point(px(8.), px(0.));
+    page.hold(first, end);
+    page.let_go(end);
+    assert_eq!(page.rows()[0], "Left Sold Fruit");
 }
 
 #[gpui_kit::test]

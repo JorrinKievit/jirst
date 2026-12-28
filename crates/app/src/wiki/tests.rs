@@ -572,6 +572,6 @@ fn bracket_on_a_german_keyboard(cx: &mut TestAppContext) {
         window.dispatch_event(PlatformInput::KeyDown(event), cx);
     });
     assert_eq!(here(&mut app), before);
-    let is_hidden = with(&mut app, |shell, _, _| shell.is_sidebar_hidden);
+    let is_hidden = with(&mut app, |shell, _, _| !shell.shows_sidebar());
     assert!(is_hidden);
 }

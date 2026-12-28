@@ -497,3 +497,39 @@ fn a_star_stays(cx: &mut TestAppContext) {
     assert!(stars.contains("12"));
     assert!(has_label(&mut app, "Remove star: Minutes"));
 }
+
+#[gpui_kit::test]
+fn writes_an_instruction(cx: &mut TestAppContext) {
+    let (mut app, _) = start(cx);
+    screen(&mut app, Some(7));
+    click_id(&mut app, "new-space-template");
+    settle(&mut app);
+    type_text(&mut app, "Plan");
+    press(&mut app, "enter");
+    type_text(&mut app, "/instruction");
+    press(&mut app, "enter");
+    settle(&mut app);
+    // It asks for its words.
+    type_text(&mut app, "Write the goal");
+    press(&mut app, "enter");
+    settle(&mut app);
+    stored(&mut app);
+    let kept = wiki(&mut app, |store| store.template_drafts().unwrap().pop());
+    let inline = &kept.unwrap().1.says.doc["content"][0]["content"];
+    let wanted = json!({"type": "placeholder", "attrs": {"text": "Write the goal"}});
+    assert_eq!(inline[0]["type"], wanted["type"]);
+    assert_eq!(inline[0]["attrs"]["text"], wanted["attrs"]["text"]);
+}
+
+/// The press goes to the button and not to its row, which would take the keyboard.
+#[gpui_kit::test]
+fn question_before_deleting_has_the_keyboard(cx: &mut TestAppContext) {
+    let (mut app, _) = start(cx);
+    screen(&mut app, Some(7));
+    click_label(&mut app, "Delete Our plan");
+    settle(&mut app);
+    assert!(has_label(&mut app, "Delete for good"));
+    press(&mut app, "escape");
+    settle(&mut app);
+    assert!(!has_label(&mut app, "Delete for good"));
+}

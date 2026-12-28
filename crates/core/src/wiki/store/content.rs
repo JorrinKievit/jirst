@@ -13,7 +13,9 @@ use super::{
     from_json, from_time,
     layout::Feature,
     new::real_id,
-    pack, time, to_json,
+    pack,
+    people::person,
+    time, to_json,
     tree_edits::{is_going, is_in_tree, with_edits},
     unpack,
 };
@@ -543,14 +545,34 @@ pub(crate) fn read_text(db: &Connection, id: u64) -> Result<Option<Text>, StoreE
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
+    let mut doc = unpack(row.get_ref(3)?.as_blob().map_err(|_| StoreError::Damaged)?)?;
+    name_mentions(db, &mut doc)?;
     Ok(Some(Text {
         title: row.get(0)?,
         version: Some(Version {
             number: row.get::<_, i64>(1)? as u64,
             at: from_time(row.get(2)?)?,
         }),
-        doc: unpack(row.get_ref(3)?.as_blob().map_err(|_| StoreError::Damaged)?)?,
+        doc,
     }))
+}
+
+/// Confluence leaves out who a mention is when it gives many texts at once. Someone that Jirst
+/// doesn't know yet stays without a name.
+fn name_mentions(db: &Connection, node: &mut Value) -> Result<(), StoreError> {
+    if node["type"] == "mention" && node["attrs"]["text"].as_str().is_none_or(str::is_empty) {
+        if let Some(id) = node["attrs"]["id"].as_str()
+            && let Some(name) = person(db, id)?
+        {
+            node["attrs"]["text"] = format!("@{name}").into();
+        }
+        return Ok(());
+    }
+    let inside = node.get_mut("content").and_then(Value::as_array_mut);
+    for child in inside.into_iter().flatten() {
+        name_mentions(db, child)?;
+    }
+    Ok(())
 }
 
 /// See [`Store::put_text`].

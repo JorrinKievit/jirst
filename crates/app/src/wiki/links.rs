@@ -293,11 +293,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // There is no side panel next to the docs of a space in Jira.
-        let how = match self.open_docs() {
-            Some(_) => How::Here,
-            None => how,
-        };
+        let how = if self.has_side() { how } else { How::Here };
         match (how, from) {
             (How::Here, Where::Main) => {
                 let screen = super::screens::WikiScreen::Content {

@@ -60,6 +60,9 @@ pub struct Rows {
     pub open: Option<String>,
     /// The row and column that the keyboard is at.
     pub chosen: Option<(usize, usize)>,
+    /// The entry that someone chose is gone, and this one took its place. Enter does nothing until
+    /// someone goes to a cell, or it would change an entry that nobody chose.
+    pub is_other: bool,
     /// Where that cell was drawn.
     pub chosen_at: Rc<Shared<Bounds<Pixels>>>,
 }
@@ -480,7 +483,11 @@ impl DatabaseView {
                 let entry = entry?;
                 let entry = made.get(&entry).cloned().unwrap_or(entry);
                 let shown = &rows.data.shown;
-                let row = shown.entries.iter().position(|it| it.id == entry)?;
+                let last = shown.entries.len().checked_sub(1)?;
+                // Without it, the one that took its place, so the keyboard doesn't start again.
+                let row = shown.entries.iter().position(|it| it.id == entry);
+                rows.is_other |= row.is_none();
+                let row = row.unwrap_or(rows.chosen.map_or(0, |it| it.0).min(last));
                 let at = shown
                     .fields
                     .iter()
@@ -514,7 +521,9 @@ impl DatabaseView {
             TableEvent::SelectCell(row, column) => {
                 let chosen = Some((*row, *column));
                 self.table.update(cx, |table, cx| {
-                    table.delegate_mut().chosen = chosen;
+                    let rows = table.delegate_mut();
+                    rows.is_other &= rows.chosen == chosen;
+                    rows.chosen = chosen;
                     cx.notify();
                 });
             }

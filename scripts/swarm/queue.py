@@ -14,7 +14,7 @@ It only changes files. Commit and push yourself.
 """
 import argparse, functools, pathlib, re, subprocess, sys
 
-ROOM = 7  # 5 again after C59 (docs/swarm.md, Fast mode); together, over all queues: they share this computer, and with 8 checks were slow and reviews piled up
+ROOM = 5  # together, over all queues: they share this computer, and with 8 checks were slow and reviews piled up
 STATUS = ("todo", "busy", "review", "done", "blocked", "owner")
 ID, NEEDS, STATE, NOTES = 0, 4, 5, 6  # columns
 

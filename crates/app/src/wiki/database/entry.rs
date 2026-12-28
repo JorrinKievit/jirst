@@ -253,6 +253,9 @@ impl DatabaseView {
         let Some(entry) = self.entry_at(row) else {
             return;
         };
+        self.table.update(cx, |table, _| {
+            table.delegate_mut().is_other = false;
+        });
         let field = column.checked_sub(1);
         let Some(field) = field.and_then(|it| self.data.shown.fields.get(it)).cloned() else {
             if by_key {

@@ -511,6 +511,28 @@ fn one_choice_or_the_other(cx: &mut TestAppContext) {
     assert_eq!(all, json!({"all": {"value": "true"}}));
 }
 
+/// One work item stays one while someone types another key, also with the field empty for a moment.
+#[gpui_kit::test]
+fn another_work_item(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    form_of(&mut app, makro("jira", &[("key", "HR-1")]));
+    click_id(&mut app, "edit-macro-key");
+    presses(&mut app, "secondary-a backspace");
+    app.wait(std::time::Duration::from_secs(1));
+    settle(&mut app);
+    assert!(is_on_screen(&mut app, "edit-macro-key"));
+    assert!(!is_on_screen(&mut app, "edit-macro-jqlQuery"));
+    // Also after closing it like that.
+    in_page(&mut app, EditPage::end_form);
+    in_page(&mut app, EditPage::set_up_here);
+    settle(&mut app);
+    click_id(&mut app, "edit-macro-key");
+    types(&mut app, "HR-2");
+    presses(&mut app, "enter");
+    assert!(!has_form(&mut app));
+    assert_eq!(macros(&mut app)[0].1["key"]["value"], "HR-2");
+}
+
 /// "Filter by label" of long ago has no query, and doesn't lose its labels.
 #[gpui_kit::test]
 fn labels_of_long_ago(cx: &mut TestAppContext) {

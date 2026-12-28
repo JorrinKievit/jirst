@@ -1376,6 +1376,10 @@ fn changeable(inline: &Inline) -> Option<Value> {
         Inline::Link { url } if adf::is_safe_link(url) => {
             json!({"type": "inlineCard", "attrs": {"url": url}})
         }
+        // An instruction in a template.
+        Inline::Placeholder(text) if !text.trim().is_empty() => {
+            json!({"type": "placeholder", "attrs": {"text": text}})
+        }
         _ => return None,
     })
 }

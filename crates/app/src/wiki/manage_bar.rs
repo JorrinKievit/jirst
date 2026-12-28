@@ -1,6 +1,6 @@
 //! What can be done with the chosen ones of [`ManageView`], how far that is, and a file of the list.
 
-use std::{env, path::PathBuf, rc::Rc, time::Duration};
+use std::{env, path::PathBuf, rc::Rc};
 
 use chrono::{DateTime, Utc};
 use gpui_kit::{
@@ -31,7 +31,7 @@ use jirst_core::{
 
 use super::{
     actions::{PUBLISH_FIRST, Refusal, Target, ask, plainly},
-    edit::NOT_NOW,
+    edit::{NOT_NOW, to_undo},
     links::{look_of, with_shell},
     manage::{ManageView, items},
     owner,
@@ -48,8 +48,6 @@ use crate::{
     ui::name,
 };
 
-/// Someone needs a moment to see what happened to so many.
-const TO_UNDO: Duration = Duration::from_secs(20);
 /// More labels than this aren't offered. Typing finds the others.
 const LABELS: usize = 100;
 
@@ -600,9 +598,10 @@ impl Shell {
             let done = changing.await;
             let _ = shell.update(cx, |shell, cx| match done {
                 Ok(undo) => {
+                    let time = to_undo(all.len());
                     all.iter().for_each(|id| shell.wiki.details.forget(*id));
                     shell.on_wiki(WikiEvent::Changed(all), cx);
-                    shell.say_changed_for(TO_UNDO, first, said, undo, cx);
+                    shell.say_changed_for(time, first, said, undo, cx);
                 }
                 Err(why) => shell.say_not_changed(&why, cx),
             });

@@ -441,7 +441,10 @@ impl Page<'_> {
     fn worked_out(&self, it: &Macro) -> Result<Vec<Block>, StoreError> {
         Ok(match work_out_any(it, self.around)? {
             Out::Ask | Out::Search(_) => {
-                let name = it.title.as_deref().unwrap_or(&it.key);
+                // Confluence wraps some in one of its own, whose key says nothing to a person.
+                let is_word = !it.key.starts_with("__");
+                let key = if is_word { &*it.key } else { "Macro" };
+                let name = it.title.as_deref().unwrap_or(key);
                 vec![self.see(name)]
             }
             // These have the text that is in the macro, with its own macros.

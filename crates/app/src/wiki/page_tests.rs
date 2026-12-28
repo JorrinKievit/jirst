@@ -1119,6 +1119,16 @@ fn long_outline_and_labels(cx: &mut TestAppContext) {
         (window.find("on-this-page").bounds(), mark.unwrap().bounds())
     });
     assert!(here.top() >= list.top() && here.bottom() <= list.bottom());
+    // Those out of view aren't drawn, or a page with many headings scrolls slowly.
+    let has_fifth = |app: &mut TestApp| is_on_screen(app, ("outline", 5_usize));
+    assert!(!has_fifth(&mut app));
+    with(&mut app, |shell, window, cx| {
+        let page = shell.open_page().unwrap();
+        page.read(cx).outline.focus.clone().focus(window, cx);
+    });
+    press(&mut app, "home");
+    settle(&mut app);
+    assert!(has_fifth(&mut app));
 
     // In the narrowest panel everything keeps its place.
     with(&mut app, |shell, _, cx| {

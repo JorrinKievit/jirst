@@ -103,7 +103,9 @@ impl Content {
     pub fn may_make_below(&self) -> bool {
         let is_there = matches!(self.status, Life::Current | Life::Draft);
         let all = self.operations.as_ref().filter(|_| !is_new(self.id));
-        let may = all.is_none_or(|it| it.iter().any(|it| it == "create page"));
+        // About a page, "create page" is only called "create", see `calls::operations_in`.
+        let is_it = |it: &String| it == "create page" || self.kind == Kind::Page && it == "create";
+        let may = all.is_none_or(|it| it.iter().any(is_it));
         self.kind != Kind::Blog && is_there && may
     }
 }

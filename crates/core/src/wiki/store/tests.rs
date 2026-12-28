@@ -615,6 +615,32 @@ fn two_open_a_new_file_at_once() {
     }
 }
 
+/// Many texts at once come without the names in their mentions.
+#[test]
+fn mention_without_a_name() {
+    let mut it = copy();
+    it.store.put_content(&[page(1, "Leave")]).unwrap();
+    let mention = |id: &str, text: &str| {
+        let attrs = json!({"id": id, "text": text});
+        json!({"type": "mention", "attrs": attrs})
+    };
+    let line = json!([mention("kim", ""), mention("x", ""), mention("bo", "@Bo B")]);
+    let line = json!({"type": "paragraph", "content": line});
+    let cell = json!({"type": "panel", "content": [line]});
+    let text = Text {
+        doc: json!({"type": "doc", "content": [cell]}),
+        ..text("Leave", "", version(1, 1))
+    };
+    assert!(it.store.put_text(1, &text).unwrap());
+    // They can come in after the text.
+    let people = [("kim".into(), "Kim".into()), ("bo".into(), "Bo".into())];
+    it.store.put_people(&people).unwrap();
+    let doc = it.store.text(1).unwrap().unwrap().doc;
+    let line = &doc["content"][0]["content"][0]["content"];
+    let name = |at: usize| line[at]["attrs"]["text"].as_str().unwrap();
+    assert_eq!([name(0), name(1), name(2)], ["@Kim", "", "@Bo B"]);
+}
+
 #[test]
 fn names_of_accounts() {
     let mut it = copy();
@@ -1145,6 +1171,50 @@ fn new_content_is_everywhere() {
         let is_known = new::TEMPORARY.contains(&(table, column)) || others.contains(&&**table);
         assert!(!points || is_known, "{table} keeps a temporary id");
     }
+}
+
+/// Undo leaves what someone moved again, and only that.
+#[test]
+fn moved_since() {
+    use crate::wiki::edits::Target;
+    let mut it = copy();
+    let to = |parent| Target {
+        space: page(1, "").space,
+        parent: Some(parent),
+        before: None,
+    };
+    let folder = new_id();
+    let all = [page(1, "Old"), page(2, "Other"), page(folder, "Folder")];
+    it.store.put_content(&all).unwrap();
+    let put = |it: &mut Copy, parent| {
+        it.store.put_content(&[below(parent, 7, "Moved")]).unwrap();
+    };
+    let is_moved = |it: &Copy| {
+        let moved = it.store.moved_since(&[(7, to(1))], &[(7, to(folder))]);
+        moved.unwrap().contains(&7)
+    };
+    put(&mut it, folder);
+    assert!(!is_moved(&it));
+    put(&mut it, 2);
+    assert!(is_moved(&it));
+    // Confluence refused it, so it is back.
+    put(&mut it, 1);
+    assert!(!is_moved(&it));
+    // The folder has its real id by now.
+    let change = it.store.change().unwrap();
+    new::take_real_id(&change, folder, &page(9, "Folder")).unwrap();
+    change.commit().unwrap();
+    put(&mut it, 9);
+    assert!(!is_moved(&it));
+    put(&mut it, 2);
+    assert!(is_moved(&it));
+    // The folder is gone, and what was in it went up.
+    let gone = Content {
+        status: Life::Trashed,
+        ..page(9, "Folder")
+    };
+    it.store.put_content(&[gone]).unwrap();
+    assert!(!is_moved(&it));
 }
 
 #[test]

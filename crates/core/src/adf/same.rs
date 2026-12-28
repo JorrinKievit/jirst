@@ -108,6 +108,8 @@ fn normal_attrs(kind: &str, attrs: &Map<String, Value>) -> Map<String, Value> {
     match kind {
         // The person's real name comes in. A line break can only have one text.
         "mention" | "hardBreak" => drop(attrs.remove("text")),
+        // Its name says which one it is.
+        "emoji" => drop(attrs.remove("id")),
         "orderedList" => leave_out(&mut attrs, "order", json!(1)),
         "status" => leave_out(&mut attrs, "style", json!("bold")),
         "date" => {
@@ -140,6 +142,8 @@ fn normal_attrs(kind: &str, attrs: &Map<String, Value>) -> Map<String, Value> {
             if let Some(all) = attrs.get_mut("parameters").and_then(Value::as_object_mut) {
                 // Its id, its title in someone's language and its version.
                 all.remove("macroMetadata");
+                // What it draws, such as the card of a person. It comes in after publishing.
+                all.remove("macroOutput");
                 if let Some(all) = all.get_mut("macroParams").and_then(Value::as_object_mut) {
                     all.remove("_parentId");
                     all.remove("legacyAnchorId");

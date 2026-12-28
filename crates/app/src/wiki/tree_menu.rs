@@ -39,7 +39,7 @@ use super::{
     actions::{PUBLISH_FIRST, Refusal, Target, plainly},
     copy::WikiCopy,
     drafts::untitled,
-    edit::{NOT_NOW, TO_UNDO},
+    edit::{NOT_NOW, TO_UNDO, to_undo},
     links::look_of,
     manage::items,
     page::has_text,
@@ -707,23 +707,28 @@ impl Shell {
             let said = plainly(moved_text(store, &before, &goal).map(Ok))?;
             let now = begin(store, "move", ids.len())?;
             plainly(store.move_to(&ids, &goal, &agreed, now))?;
-            Ok(Ok((before, goal.space, said)))
+            let after = plainly(store.places_of(&ids).map(Ok))?;
+            Ok(Ok((before, after, said)))
         };
         let about = (first, spaces.clone());
-        type Done = Result<(Vec<(u64, Goal)>, u64, String), &'static str>;
+        type Places = Vec<(u64, Goal)>;
+        type Done = Result<(Places, Places, String), &'static str>;
         let then = move |shell: &mut Shell, done: Done, _: &mut Window, cx: &mut Context<Shell>| {
-            let (before, space, said) = match done {
+            let (before, after, said) = match done {
                 Ok(done) => done,
                 Err(why) => return shell.say(why.into(), cx),
             };
+            let space = after.first().map_or(0, |it| it.1.space);
             shell.follow_moved(first, space, cx);
+            let time = to_undo(before.len());
             let undo = move |shell: &mut Shell, cx: &mut Context<Shell>| {
-                let before = before.clone();
+                let (before, after) = (before.clone(), after.clone());
                 let was_in = before.first().map_or(space, |it| it.1.space);
                 let back = move |store: &mut Store| {
                     // The last one first, because each goes in front of the one behind it. One that
                     // can't doesn't stop the others.
                     let now = begin(store, "undo", before.len())?;
+                    let elsewhere = plainly(store.moved_since(&before, &after).map(Ok))?;
                     let mut stay = Vec::new();
                     let mut behind: HashMap<u64, Option<u64>> = HashMap::new();
                     for (id, place) in before.iter().rev() {
@@ -732,8 +737,13 @@ impl Shell {
                         while let Some(next) = place.before.and_then(|it| behind.get(&it)) {
                             place.before = *next;
                         }
-                        let to = store.move_to(&[*id], &place, &Agreed::NotAsked, now);
-                        if let Err(why) = plainly(to) {
+                        // Someone moved it again since, here or in Confluence.
+                        let to = if elsewhere.contains(id) {
+                            Err(Refusal::Said("This has moved again since".into()))
+                        } else {
+                            plainly(store.move_to(&[*id], &place, &Agreed::NotAsked, now))
+                        };
+                        if let Err(why) = to {
                             behind.insert(*id, place.before);
                             stay.push(why);
                         }
@@ -756,7 +766,7 @@ impl Shell {
                 };
                 shell.change_tree((first, spaces.clone()), back, then, cx);
             };
-            shell.say_with_undo_for((TO_UNDO, first), "undo-move", said, undo, cx);
+            shell.say_with_undo_for((time, first), "undo-move", said, undo, cx);
         };
         self.change_tree(about, act, then, cx);
     }
@@ -858,9 +868,13 @@ impl Shell {
         if ids.len() == 1 && below.direct == 0 && is_undone {
             return self.trash_content(ids, Agreed::NotAsked, cx);
         }
+        let (goes, it) = match ids.len() {
+            1 => ("It goes", "it"),
+            _ => ("They go", "them"),
+        };
         let mut lines: Vec<SharedString> = vec![match below.is_for_good {
-            true => "It goes to the trash of the space. Only the browser can bring a whiteboard or database back.".into(),
-            false => "It goes to the trash of the space, where you can bring it back.".into(),
+            true => format!("{goes} to the trash of the space. Only the browser can bring a whiteboard or database back.").into(),
+            false => format!("{goes} to the trash of the space, where you can bring {it} back.").into(),
         }];
         if below.is_archived {
             let text = "What is archived now comes back in the tree, and not in the archive.";
@@ -928,10 +942,11 @@ impl Shell {
             if is_for_good {
                 return shell.say(said, cx);
             }
+            let time = to_undo(went.len());
             let undo = move |shell: &mut Shell, cx: &mut Context<Shell>| {
                 shell.undo_trash(went.clone(), in_these.clone(), cx);
             };
-            shell.say_with_undo_for((TO_UNDO, first), "undo-delete", said, undo, cx);
+            shell.say_with_undo_for((time, first), "undo-delete", said, undo, cx);
         };
         self.change_tree((first, spaces), act, then, cx);
     }

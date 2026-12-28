@@ -344,6 +344,63 @@ fn read_only_field(cx: &mut TestAppContext) {
     assert!(said.contains("doesn't allow you"), "{said}");
 }
 
+/// Nobody pressed a cell yet, such as after the palette.
+#[gpui_kit::test]
+fn keyboard_from_the_start(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    press(&mut app, "shift");
+    let view = view(&mut app);
+    app.window(|window, cx| {
+        let focus = view.read(cx).focus(cx);
+        focus.focus(window, cx);
+    });
+    settle(&mut app);
+    assert_eq!(chosen(&mut app), Some((0, 1)));
+    press(&mut app, "down");
+    assert_eq!(chosen(&mut app), Some((1, 1)));
+    press(&mut app, "o");
+    settle(&mut app);
+    assert!(read(&mut app, |it| it.panel == Some(Panel::Entry("b".into()))));
+}
+
+/// The keyboard goes on from the same place when the chosen entry is gone.
+#[gpui_kit::test]
+fn chosen_entry_deleted_elsewhere(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    choose(&mut app, 1, 2);
+    let mut left = three();
+    left.remove(1);
+    put(&mut app, Some(fields()), Some(left));
+    assert_eq!(shown(&mut app), ["a", "c"]);
+    assert_eq!(chosen(&mut app), Some((1, 2)));
+    // The last one goes to the one above it.
+    put(&mut app, Some(fields()), Some(three()[..1].to_vec()));
+    assert_eq!(chosen(&mut app), Some((0, 2)));
+}
+
+/// The one that takes its place isn't changed by the next Enter, also when someone holds the key.
+#[gpui_kit::test]
+fn enter_changes_only_what_someone_chose(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    change(&mut app, |view| {
+        let open = rule("done", "Done", Test::Is, Wanted::Checked(false));
+        view.filters = Filter::All(vec![open]);
+    });
+    choose(&mut app, 1, 5);
+    for _ in 0..3 {
+        press(&mut app, "enter");
+        settle(&mut app);
+    }
+    assert_eq!(shown(&mut app), ["a", "c"]);
+    assert_eq!(chosen(&mut app), Some((1, 5)));
+    assert_eq!(edits(&mut app).len(), 1);
+    // After going to a cell it does.
+    press(&mut app, "up");
+    press(&mut app, "enter");
+    settle(&mut app);
+    assert_eq!(shown(&mut app), ["c"]);
+}
+
 #[gpui_kit::test]
 fn keyboard(cx: &mut TestAppContext) {
     let mut app = start(cx);

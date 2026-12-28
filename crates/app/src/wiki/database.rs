@@ -332,6 +332,7 @@ impl DatabaseView {
                 editing: None,
                 open: None,
                 chosen: None,
+                is_other: false,
                 chosen_at: Rc::default(),
             };
             let table = Self::new_table(rows, window, cx);
@@ -1343,6 +1344,15 @@ impl Render for DatabaseView {
         if other.is_focused(window) || had_panel {
             focus.focus(window, cx);
         }
+        // Without a chosen cell its arrows do nothing. With the mouse, the press chooses one.
+        let has_none = self.table.read(cx).delegate().chosen.is_none();
+        if has_none
+            && window.last_input_was_keyboard()
+            && !self.data.shown.entries.is_empty()
+            && self.table.focus_handle(cx).is_focused(window)
+        {
+            self.go(0, 1, cx);
+        }
         let nothing = self.nothing(cx);
         let has_entries = self.has == Has::Entries;
         let panel = self.panel.clone().filter(|_| has_entries);
@@ -1407,7 +1417,8 @@ impl Render for DatabaseView {
             })
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(|this, _: &EditCell, window, cx| {
-                if let Some((row, column)) = this.table.read(cx).delegate().chosen {
+                let rows = this.table.read(cx).delegate();
+                if let Some((row, column)) = rows.chosen.filter(|_| !rows.is_other) {
                     this.press_cell(row, column, true, window, cx);
                 }
             }))

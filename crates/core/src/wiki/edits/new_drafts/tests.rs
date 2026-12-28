@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     fake_wiki::{Trouble, doc},
     wiki::{
+        calls::operations_in,
         editing::Writing,
         edits::{
             Agreed, Why, WikiState,
@@ -393,6 +394,15 @@ fn right_missing() {
     assert!(!row.may_make_below());
     row.operations = Some(vec!["create page".into()]);
     assert!(row.may_make_below());
+    // As Confluence says it about a page that someone opened.
+    let said = json!({"operations": {"results": [{"operation": "create", "targetType": "page"}]}});
+    row.operations = operations_in(&said, "page");
+    assert!(row.may_make_below());
+    let said =
+        json!({"operations": {"results": [{"operation": "create", "targetType": "comment"}]}});
+    row.operations = operations_in(&said, "page");
+    assert!(!row.may_make_below());
+    row.operations = None;
     row.status = Life::Archived;
     assert!(!row.may_make_below());
 }

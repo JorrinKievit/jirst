@@ -904,7 +904,7 @@ Also left out:
 | `escape_closes_find_first` | and only then leaves the page |
 | `columns_and_small_text`, `narrow_toolbar` | the commands of "Columns", and what moves to "More formatting" |
 
-None of these has run yet, see [docs/later/C49.md](../../later/C49.md).
+All of these ran and passed on 2026-12-28.
 
 ### Task 16: Changes to a space, without a screen (C52)
 

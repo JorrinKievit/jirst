@@ -173,7 +173,7 @@ Built: the list next to a new page, live doc and blog post, that goes when you t
 
 **Help** (`create-a-page-from-a-template`, `create-a-template`, `edit-a-template`, `delete-or-disable-a-template`, `create-and-manage-block-templates`, `insert-the-create-from-template-macro`). Left out: promoting and turning off those of Confluence (browser).
 
-Tests: `templates_of_a_lost_space` (nothing of them stays, also not offline), `template_changed_meanwhile`, `template_answer_lost`, `template_came_back_different`, `variables_everywhere`, `convert_fails` (the page stays empty and says so), `variable_survives_editing`, `offline_used_before`, `template_deleted_meanwhile`, `not_allowed`, `typed_while_it_was_sent`, `keeps_what_someone_else_did`, `screen_lacks_what_someone_else_did`, `goes_on_after_it_is_saved`, `one_draft_for_one_template`, `one_by_its_id` and `unsent_has_changed_templates`. These are in the core and ran. On the screen, in `wiki/template_tests.rs`: starting from one with the keyboard only, a page with text and undo, a conversion that fails, the button (also of another space and offline), writing one, a conflict, the change of someone else, a draft of a lost space, and who may change what. Nobody has seen it in the running app, see [later/C43.md](../../later/C43.md).
+Tests: `templates_of_a_lost_space` (nothing of them stays, also not offline), `template_changed_meanwhile`, `template_answer_lost`, `template_came_back_different`, `variables_everywhere`, `convert_fails` (the page stays empty and says so), `variable_survives_editing`, `offline_used_before`, `template_deleted_meanwhile`, `not_allowed`, `typed_while_it_was_sent`, `keeps_what_someone_else_did`, `screen_lacks_what_someone_else_did`, `goes_on_after_it_is_saved`, `one_draft_for_one_template`, `one_by_its_id` and `unsent_has_changed_templates`. These are in the core and ran. On the screen, in `wiki/template_tests.rs`: starting from one with the keyboard only, a page with text and undo, a conversion that fails, the button (also of another space and offline), writing one, a conflict, the change of someone else, a draft of a lost space, and who may change what. The final check (C59) tried it in the running app.
 
 ### Task 5: Making and setting up a space (C44)
 
@@ -309,7 +309,7 @@ Tests: `stop_halfway`, `stop_at_a_picture`, `half_a_file` (`disk_full` and `file
 **Files:** Create `crates/app/src/wiki/present.rs`, `crates/core/src/wiki/present.rs`.
 
 **Behaviour**
-- Full screen from the menu, the palette and Ctrl+Alt+R, the key of Confluence. (Ctrl+Alt+P goes to the previous comment.) A part per heading, table, layout and rule, as in Confluence. Next: right, down, Enter, Space, a click. Previous: left, up. A list of parts, Home and End.
+- Full screen from the menu, the palette and Ctrl+Alt+P, the key of Confluence. Ctrl+Alt+R is the one on a Mac and works everywhere. A part per heading, table, layout and rule, as in Confluence. Next: right, down, Enter, Space, a click. Previous: left, up. A list of parts, Home and End.
 - Larger letters, wide tables that fit, macros and pictures. A light on the pointer, dark or light, a clock.
 - The computer doesn't turn off its screen, as for the wallboard. No notifications on the desktop meanwhile.
 - A QR code with the address of the page, made here with the crate `qrcode` without default features.
@@ -456,6 +456,65 @@ Follow the skill `swarm-final-check`.
 - The targets of the design, in a release build with `make_wiki_site`, on a quiet computer.
 - One day as a user: write a page with everything in it in Jirst, look at it in Confluence in the browser, change it there, and compare.
 
+**Done on 2026-12-28**, in one pass: the help pages of rows F206 to F282 and F304 next to the code, and four testers in the Windows app on the test site, with the lists that the blocks had left. Nothing crashed and nothing that was published got lost.
+
+**Fixed**
+
+| What went wrong | Now |
+|---|---|
+| Nothing could be made below a page that Jirst had opened: "You can't make a page below …" | It can. Confluence says "create" about the page itself, and Jirst looked for "create page" |
+| "Search titles" in "Manage content" found any of the words, so "Select all" and "Delete" took too much | All words have to be in the title, as in Confluence |
+| "Undo" after deleting or moving many pages was gone after 10 seconds, while that still went on | It stays 20 seconds and one more for each page, up to 500 |
+| A page with "User profile" or a new emoji gave "Confluence changed something", and the next publish asked about changes nobody made | What Confluence adds to those doesn't count as a change |
+| A page that a work item links to closed the work item and showed nowhere, on the side of Jira | It opens on the main screen |
+| A list of work items could not be put in a page | "Work items" in the list of macros, with a query, columns and rows. It is the macro from before, which Confluence still shows |
+| `/instruction` in a template did nothing | It asks for its words |
+| Enter in the calendar of a date did nothing, and what someone typed next was gone | It chooses the day |
+| A database had no chosen cell until someone clicked in it, so the arrows did nothing | The first cell is chosen when the keyboard comes there |
+| No work item from a page without a connection in a space whose board was never open | Sync fetches the forms of a space where someone creates something |
+| Mentions said "@Unknown" on pages that came with many at once | The name from the copy |
+| In a database, the chosen cell was gone when its entry went, and the keyboard started again at the top | The entry that takes its place is chosen, and Enter changes it only after someone goes to a cell |
+| A page with many headings scrolled slowly | "On this page" draws only the lines in view |
+| One test that only Windows builds didn't build, so none of the app's tests ran there | It builds, and all of them run |
+| The question before deleting a template lost the keyboard, a column could not be dropped on its own bar, a wrapped macro showed its key as a name | Fixed |
+
+**Open, with what is there.** None of these loses data.
+
+- Work items: turning a pasted search into a list, changing a list of today, and its count view. A page made from a work item opens the browser. Each work item from a page gets a web link of Jirst next to the one that Confluence makes itself.
+- Notifications: Jira can tell of an old mention again after someone loses and gets back a work item that last changed more than 90 days ago. Confluence keeps who read what (`wiki/store/notices.rs`), Jira doesn't.
+- "Undo" of a move takes a page back when someone since gave it another place below the same parent. Below another parent or in another space it stays.
+- Editor: the language, line numbers and wrapping of code; panels with a colour or emoji of their own; `:)`; guides while someone pulls at a picture; the content of your own block template; mentions of a team; the colours of the slices of a pie chart. The day that the arrows choose in a calendar can't be seen.
+- "Create from template" can't be inserted or set up, and its button always makes a page. A copy of a synced block is pasted as text.
+- Macros: "Show all updates", "Display full list", five columns of the contributors summary, a list of excerpts to choose from, comments and descriptions of spaces in the live search, two labels at once in "Filter by label".
+- Comments: pictures, editing one of someone else as an administrator, and a word about comments on pictures.
+- Finding: archived pages in the search, "Archived" next to a link to one, addresses of labels, recent spaces, a list of what you watch, making a personal space, a line that drafts of the browser aren't in "Drafts".
+- Archived pages: labels and restrictions can be changed in Confluence, not here. The free plan can't try it.
+- Spaces: who has access by name, what a role allows, "Export space", classification of whiteboards and databases, a new page in an archived space.
+- `file_that_doesnt_open` waited in vain for 20 seconds once in the run of all tests on Windows, while a release build ran. Alone it passed six times out of six. The test reads the file while sync deletes it, which Windows can refuse.
+- Database: "Cover image" never has a picture, because the API gives no files of a database.
+- Looks: a message at the top right covers the buttons of a page. A refused role or restriction still says "changed" for a moment. A sideways scrollbar lies over the last row of a table. Dates in notifications are "2027-02-10". At 720 wide the buttons at the words lie over the sidebar.
+
+**Speed,** in a release build on the owner's computer on 2026-12-28, with the made-up site of 20,000 pages. Nothing else of the swarm ran, but the programs of the owner did.
+
+| Action | Target | Measured |
+|---|---|---|
+| Switch between Jira and Confluence | 50 ms | 26 to 57 ms in the quietest run, with 107 the first time and once 190. In the last run 37 to 72 ms, half of them above 50. The side of Jira was at "All work" with 10,000 work items |
+| Open a usual page, 24 KB on average | 100 ms | 20 to 52 ms, and once 96 and once 159 ms |
+| Open a page of 2,000 blocks | 200 ms | 113 to 174 ms, and once 239 ms, the first time |
+| Scroll in that page | 60 frames per second | 30 ms per step with the driver, and 27 ms on a usual page. The driver itself takes 18 to 22 ms of that. It was 52 ms, because "On this page" drew all 180 headings each time. The frames themselves can't be counted with the driver |
+| Tree of a space with 17,000 pages | 100 ms | 36 ms to read it |
+| Quick search, per letter | 50 ms | 19 to 29 ms, and 52 ms at most in a busier run |
+| A keypress while writing | 16 ms | 9 to 14 ms, with one of 21 ms, in a usual page and in the one of 2,000 blocks |
+| The whole tree after the first sign-in | 60 s | 15 s, with 100 ms per request |
+| All texts after that | 15 minutes | 1,700 in 30 s, so about 6 minutes for 20,000 |
+| Someone else's change to the open page | 20 s | 13 s on the test site |
+
+A page with 20 macros over 20,000 pages takes 153 to 181 ms, and [plan 41](2026-12-27-41-confluence-reading.md) wanted 100. More than half is the first list of pages below a page, which reads the whole tree. Switching and this one are open.
+
+**One day as a user,** by one tester on the test site: pages written from nothing and from a template, with tables, macros and pictures, then published, moved, commented on and changed from both sides. The stored text and what Confluence shows were what Jirst showed. Changes that came through the API while someone wrote went together with the draft, and "Keep both" kept both.
+
+**Not tried by anyone:** what needs a second person, a paid plan or a window of Windows itself. So: exporting to a file and importing one, dropping files from Explorer, the clipboard with pictures, other keyboards, a screen reader, a second screen, messages on the desktop, and signing out with drafts. Tests cover these, except for the windows of Windows itself.
+
 ### Task 13: Keyboard shortcuts and small jobs (C61)
 
 Split off from task 12, so that this is built while other blocks still run.
@@ -493,7 +552,7 @@ Split off from task 12, so that this is built while other blocks still run.
 | Ctrl+] for the comments in the text, and for the panel with comments | The panel. Its menu and the palette hide the colours |
 | Watch Ctrl+Alt+W, share S, labels A, star F, details Ctrl+Shift+I | Built. Sharing is by email, as in the menu |
 | Files with Win+Alt+T | `T`, for the same reason as `C` |
-| Presenter mode Ctrl+Alt+P | C47 |
+| Presenter mode Ctrl+Alt+P | Built |
 | Select comment Ctrl+Alt+E | Left out: Ctrl+. opens a comment with the keyboard in it. While editing the key aligns |
 | Focus the handle of a table with Ctrl+Alt+Shift+R | Opens "Column width", which does the same with a number |
 | Select a row or column with Ctrl+Alt+Shift and an arrow | Left out: in Jira's editor these move a row or column, and one key does one thing in both. Shift and the arrows select cells |

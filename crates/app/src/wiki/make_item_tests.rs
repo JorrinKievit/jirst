@@ -333,3 +333,35 @@ fn page_of_a_work_item(cx: &mut TestAppContext) {
     assert_eq!(app.cx.opened_url(), None);
     assert!(!has_label(&mut app, "Page, opens in the browser"));
 }
+
+/// Beside a screen of Jira there is no place for a page, so it opens on the main screen. It once
+/// closed the work item and showed nothing.
+#[gpui_kit::test]
+fn page_of_a_work_item_in_jira(cx: &mut TestAppContext) {
+    let mut app = start(cx, vec![line("Words")]);
+    let url = format!("{SITE}/wiki/spaces/HR/pages/2/Old+title");
+    let link = json!({"id": 5, "object": {"url": url, "title": "Page"}});
+    store(&mut app, |store| {
+        store.save_web_links(3, &[link]).unwrap();
+    });
+    app.click("side-jira");
+    settle(&mut app);
+    for how in [super::links::How::Side, super::links::How::Behind] {
+        with(&mut app, |shell, window, cx| {
+            shell.show_in_panel(3, window, cx)
+        });
+        settle(&mut app);
+        if how == super::links::How::Side {
+            click_id(&mut app, "web-link-5");
+        } else {
+            super::page_tests::follow(&mut app, &url, how);
+        }
+        settle(&mut app);
+        assert_eq!(super::page_tests::main(&mut app), Some(2));
+        assert_eq!(super::page_tests::side(&mut app), None);
+        // The way back is the usual one.
+        with(&mut app, |shell, window, cx| shell.back(window, cx));
+        settle(&mut app);
+        assert!(with(&mut app, |shell, _, _| shell.screens.wiki().is_none()));
+    }
+}

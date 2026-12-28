@@ -925,6 +925,25 @@ fn undo_of_several(cx: &mut TestAppContext) {
     let said = "1 of 3 stay: This isn't in the tree";
     assert!(has_label(&mut app, said));
 
+    // One that went somewhere else since stays there.
+    with(&mut app, |shell, _, cx| goal(shell, vec![2, 7], cx));
+    stored(&mut app);
+    wiki(&mut app, |store| {
+        let to = jirst_core::wiki::edits::Target {
+            space: TEAM,
+            parent: Some(2),
+            before: None,
+        };
+        let done = store.move_to(&[7], &to, &Agreed::NotAsked, now);
+        done.unwrap().unwrap()
+    });
+    click_id(&mut app, "undo-move");
+    stored(&mut app);
+    assert_eq!(place(&mut app, 2).0, Some(1));
+    assert_eq!(place(&mut app, 7), (Some(2), None));
+    let said = "1 of 2 stay: This has moved again since";
+    assert!(has_label(&mut app, said));
+
     // Each message has its own ten seconds.
     with(&mut app, |shell, _, cx| goal(shell, vec![7], cx));
     app.wait(Duration::from_secs(9));
@@ -951,9 +970,22 @@ fn undo_of_several_deleted(cx: &mut TestAppContext) {
     click_id(&mut app, "change-tree");
     stored(&mut app);
     assert_eq!(ids(&mut app), [1, 2]);
+    // Two seconds longer than for one: a second for each.
+    app.wait(Duration::from_secs(20));
+    settle(&mut app);
     click_id(&mut app, "undo-delete");
     stored(&mut app);
     assert_eq!(ids(&mut app), [1, 2, 6, 7]);
+
+    with(&mut app, |shell, window, cx| {
+        shell.ask_trash(vec![6, 7], window, cx)
+    });
+    stored(&mut app);
+    click_id(&mut app, "change-tree");
+    stored(&mut app);
+    app.wait(Duration::from_secs(24));
+    settle(&mut app);
+    assert!(!is_on_screen(&mut app, "undo-delete"));
 }
 
 #[gpui_kit::test]

@@ -110,7 +110,7 @@ fn now() -> DateTime<Utc> {
     DateTime::from_timestamp(1_796_032_800, 0).unwrap_or_default()
 }
 
-fn doc(id: u64, dice: &mut Dice) -> Value {
+fn doc(id: u64, count: u64, dice: &mut Dice) -> Value {
     let mut place = 0;
     let mut local = || {
         place += 1;
@@ -119,8 +119,7 @@ fn doc(id: u64, dice: &mut Dice) -> Value {
     let text = |words: String| json!([{"type": "text", "text": words}]);
     let paragraph = |local: String, words: String| json!({"type": "paragraph", "attrs": {"localId": local}, "content": text(words)});
     let mut blocks = Vec::new();
-    // Some pages are short and some long.
-    for block in 0..BLOCKS / 4 + dice.roll(BLOCKS * 3 / 2) {
+    for block in 0..count {
         blocks.push(match block % 11 {
             0 => json!({"type": "heading", "attrs": {"level": 1 + block % 3, "localId": local()},
                 "content": text(dice.words(4))}),
@@ -301,7 +300,8 @@ fn add_texts(store: &mut Store, all: &[Content], dice: &mut Dice) -> Result<usiz
             .map(|it| {
                 let text = Text {
                     title: it.title.clone(),
-                    doc: doc(it.id, dice),
+                    // Some pages are short and some long.
+                    doc: doc(it.id, BLOCKS / 4 + dice.roll(BLOCKS * 3 / 2), dice),
                     version: it.version,
                 };
                 (it.id, text)
@@ -490,6 +490,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         store.put_layers(id, &[draft])?;
     }
+    // For the time that a long page takes to open.
+    let long = first_page(1) + 1498;
+    let mut text = store.text(long)?.ok_or("no text")?;
+    text.doc = doc(long, 2_000, &mut dice);
+    store.put_text(long, &text)?;
     let suppliers = all.last().ok_or("no database")?.id;
     add_entries(&mut store, suppliers, &mut dice)?;
     // The third page shows it too.

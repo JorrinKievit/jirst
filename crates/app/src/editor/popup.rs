@@ -4,8 +4,8 @@ use std::{ops::Range, rc::Rc};
 
 use chrono::{Datelike, NaiveDate};
 use gpui_kit::{
-    Context, Entity, Focusable, IntoElement, MouseButton, Role, SharedString, Subscription, Window,
-    anchored,
+    Context, Entity, Focusable, IntoElement, Keystroke, MouseButton, Role, SharedString,
+    Subscription, Window, anchored,
     assets::IconName,
     base::{POPUP_PRIORITY, TestSupportExt, layer_priority},
     component::{
@@ -717,6 +717,18 @@ impl RichText {
             }))
             .capture_key_down(
                 cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    // The calendar takes Enter without a letter for a half-typed one of an input
+                    // method, and does nothing. With Space it chooses the day.
+                    if event.keystroke.key == "enter"
+                        && matches!(this.popup, Some(Popup::Date { .. }))
+                        && let Ok(space) = Keystroke::parse("space")
+                    {
+                        cx.stop_propagation();
+                        window.defer(cx, move |window, cx| {
+                            window.dispatch_keystroke(space, cx);
+                        });
+                        return;
+                    }
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();
                         let list = match &this.popup {

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::{Store, layout::Feature};
 use crate::{
@@ -27,12 +27,16 @@ pub(super) const FEATURE: Feature = Feature {
     mine: &[],
 };
 
+pub(super) fn person(db: &Connection, id: &str) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT name FROM person WHERE id = ?1";
+    let mut query = db.prepare_cached(sql)?;
+    Ok(query.query_row([id], |row| row.get(0)).optional()?)
+}
+
 impl Store {
     /// The name that goes with an account id. `None` when Jirst never saw it.
     pub fn person(&self, id: &str) -> Result<Option<String>, StoreError> {
-        let sql = "SELECT name FROM person WHERE id = ?1";
-        let mut query = self.db.prepare_cached(sql)?;
-        Ok(query.query_row([id], |row| row.get(0)).optional()?)
+        person(&self.db, id)
     }
 
     /// What to call these accounts, by id. One that Confluence left out has the name from the copy.

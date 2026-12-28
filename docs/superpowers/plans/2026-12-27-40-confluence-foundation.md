@@ -317,7 +317,7 @@ These rules were tried in a small model with 80,000 random orders for pages and 
 | `table_row` | I add a row, you change another cell: both |
 | `reordered` | a moved block isn't there twice |
 | `nothing_disappears` | random edits on both sides, fixed seeds: every inserted word is in `doc` or in `both` |
-| `large` | 2,000 blocks in 200 ms, in a release build. Measured: 0.35 s in a debug build on a busy computer. The release build isn't measured yet, that is for C59 |
+| `large` | 2,000 blocks in 200 ms, in a release build. Measured: 0.35 s in a debug build on a busy computer. The release build is in the table of task 12 in [plan 43](2026-12-27-43-confluence-rest.md) |
 | `layers_never_lose` | the same random orders with fixed seeds, for pages and live docs, with two kinds of formatting. At each `PUT`: no text of someone else goes that I never replaced myself, nothing that someone removed comes back, and nothing typed after a waiting restriction is in it. At the end every word is on the site, in the draft, or was removed by someone |
 | `the_check_can_fail` | the same test, or for `store` always writing `the_editor_is_in_conflict`, finds each of these mistakes: `made` is the newest version, `made` may have less than what went out, dropped content isn't kept, undo survives `follow`, all layers follow the site instead of the layer below, `store` always writes, `take_out` always works. The seeds are fixed. What `kept` does with a value that I didn't change, and with a third value, is in `kept_after_a_lost_answer` |
 | `cancel_below_a_conflict` | a draft in conflict above a waiting publish: "Cancel" asks to solve it first, and Kim's words are on the site at the end. The same with a second publish |

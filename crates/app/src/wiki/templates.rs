@@ -904,6 +904,7 @@ impl Templates {
                 .accessibility_label(format!("Edit {}", it.name))
                 .tooltip("Edit")
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
                     let id = id.clone();
                     let act = |shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
                         shell.edit_template(id, cx);
@@ -917,7 +918,11 @@ impl Templates {
                 .tab_stop(has_cursor)
                 .accessibility_label(format!("Delete {}", it.name))
                 .tooltip("Delete")
-                .on_click(cx.listener(move |this, _, window, cx| this.delete(at, window, cx)));
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // The row would take the keyboard from the question.
+                    cx.stop_propagation();
+                    this.delete(at, window, cx);
+                }));
             h_flex().flex_shrink_0().child(edit).child(delete)
         });
         let line = h_flex()
