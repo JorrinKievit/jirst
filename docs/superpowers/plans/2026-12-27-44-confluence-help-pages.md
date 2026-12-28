@@ -15,7 +15,7 @@ The public help of Confluence had 451 pages on 2026-12-26, all below `https://su
 - **F214** All spaces, categories and archived spaces (C22): `navigate-spaces`, `organize-your-space`, `use-labels-to-categorize-spaces`, `use-spaces-to-organize-your-work`, `what-is-a-space`
 - **F215** Overview and blog of a space (C22): `customize-your-personal-space`, `set-up-your-space-homepage`
 - **F216** Shortcuts of a space and your own order of the sidebar (C21): `what-is-the-new-navigation-in-confluence`
-- **F217** Keyboard shortcuts of Confluence (C59): `keyboard-shortcuts-markdown-and-autocomplete`
+- **F217** Keyboard shortcuts of Confluence (C61): `keyboard-shortcuts-markdown-and-autocomplete`
 - **F218** Quick search (C18): `find-content-in-confluence-cloud`, `search-for-pages-and-posts`
 - **F219** Advanced search with filters (C18): `confluence-search-syntax`
 - **F220** Browse labels (C18): `insert-the-labels-list-macro`, `insert-the-popular-labels-macro`, `insert-the-recently-used-labels-macro`, `insert-the-related-labels-macro`

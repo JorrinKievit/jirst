@@ -294,12 +294,17 @@ Tests: `chosen_space_disappears`, `no_confluence`, `two_spaces_one_name`, `back_
 Follow the skill `swarm-final-check`.
 
 - Every sentence of every page in [the list of help pages](2026-12-27-44-confluence-help-pages.md) against the app, first. Every row of the feature map.
-- Selecting words of a page with only the keyboard, for a comment on them. C31 left it out.
-- **Keyboard shortcuts of Confluence** (F217): each key on the help page `keyboard-shortcuts-markdown-and-autocomplete` works, or the list says what is used here and why.
 - The lines `**With Cxx:**` in the four plans: each is built.
 - The five cases of each plan, in the Windows app and on the test site.
 - The targets of the design, in a release build with `make_wiki_site`, on a quiet computer.
 - One day as a user: write a page with everything in it in Jirst, look at it in Confluence in the browser, change it there, and compare.
+
+### Task 13: Keyboard shortcuts and small jobs (C61)
+
+Split off from task 12, so that this is built while other blocks still run.
+
+- Selecting words of a page with only the keyboard, for a comment on them. C31 left it out.
+- **Keyboard shortcuts of Confluence** (F217): each key on the help page `keyboard-shortcuts-markdown-and-autocomplete` works, or the list says what is used here and why.
 - Small jobs that nobody had: a line in the README, the texts of the first start, which say only Jira.
 
 ## Five cases that must not go wrong

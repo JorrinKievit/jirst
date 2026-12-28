@@ -151,6 +151,6 @@ Everything is in the palette and in the menu where Confluence has it. A screen r
 1. [Foundation](../plans/2026-12-27-40-confluence-foundation.md): C02 to C15 and C58.
 2. [Finding and reading](../plans/2026-12-27-41-confluence-reading.md): C16 to C25, C50 and C53 to C56.
 3. [Writing and working together](../plans/2026-12-27-42-confluence-writing.md): C26 to C39, C49 and C52.
-4. [Databases, templates and the rest](../plans/2026-12-27-43-confluence-rest.md): C40 to C48, C51 and C57, and the final check C59.
+4. [Databases, templates and the rest](../plans/2026-12-27-43-confluence-rest.md): C40 to C48, C51, C57 and C61, and the final check C59.
 
 [Which help page is in which row](../plans/2026-12-27-44-confluence-help-pages.md) has all 451 pages.

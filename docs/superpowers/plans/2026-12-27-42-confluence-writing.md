@@ -488,7 +488,7 @@ Tests: `restore_while_someone_publishes`, `restore_lost_answer`, `delete_renumbe
 - The preview of a header picture has one shape. A page at full width or in a narrow window can show a little more or less of it.
 - While the restrictions are being stored, nothing in that dialog changes and it can't be closed. So the answer, such as that you lock yourself out, is always seen.
 - An editor shows no emoji, status or header picture. The menu there does change them, and the message says so.
-- `W` opens the dialog of watching, as in Confluence. The other shortcuts are for C59.
+- `W` opens the dialog of watching, as in Confluence. The other shortcuts are for C61.
 - A header picture shows before Confluence has it. Its file goes first, and the picture gets its real id when that arrived. Taking either back takes both.
 - An address of another site as header picture isn't fetched: that would tell that site who reads the page. A line says so.
 - Changing the owner asks first, because Confluence doesn't let you take it back. So it has no "Undo".
