@@ -84,6 +84,7 @@ use crate::{
     theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
     ui::{Hint, LONG_NAME, SpaceIcon, chosen, if_long, person, section, star},
+    updates,
     wallboard::Wallboard,
     wiki::{self, present::Presenter, side::Side},
 };
@@ -113,6 +114,7 @@ pub enum ShellEvent {
     SignOut,
     SignInAgain,
     ChooseSpaces,
+    RestartToUpdate,
 }
 
 /// The local copy, shared by the parts of the main window.
@@ -515,6 +517,9 @@ impl Shell {
                 sync.send(Command::Focused(is_seen));
             }
         });
+        if let Some(updater) = updates::of(cx) {
+            cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        }
         let (starred, recent) = (ids(&store, STARRED), ids(&store, RECENT));
         let folded = ids(&store, sidebar::FOLDED);
         let is_on = |setting| store.setting(setting).ok().flatten().as_deref() == Some("true");
@@ -1142,6 +1147,12 @@ impl Shell {
             };
         }
         cx.notify();
+    }
+
+    /// Whether the local copy takes something now.
+    pub(crate) fn can_save(&mut self, cx: &mut Context<Self>) -> bool {
+        self.set("app.can_save", "true", cx);
+        !matches!(self.status, Status::CopyFailed { .. })
     }
 
     /// Whether the open screen can fill the window.
@@ -2694,7 +2705,7 @@ impl Shell {
             )
             .hint(if_long(&name))
             .dropdown_menu(move |menu, _, _| {
-                let (this, that) = (shell.clone(), shell.clone());
+                let (this, that, news) = (shell.clone(), shell.clone(), shell.clone());
                 let profile = has_profile.then(|| shell.clone());
                 let (settings, arrange, shell) = (shell.clone(), shell.clone(), shell.clone());
                 let sync_now = PopupMenuItem::new("Sync now").disabled(!can_sync);
@@ -2721,6 +2732,10 @@ impl Shell {
                     PopupMenuItem::new("Keyboard shortcuts").on_click(move |_, window, cx| {
                         let _ = shell.update(cx, |this, cx| this.show_shortcuts(window, cx));
                     }),
+                )
+                .item(
+                    PopupMenuItem::new("What's new")
+                        .on_click(move |_, window, cx| updates::open(news.clone(), window, cx)),
                 )
                 .separator()
                 .item(PopupMenuItem::new("Sign out").on_click(move |_, _, cx| {
@@ -2798,6 +2813,7 @@ impl Shell {
                     .vertical_scrollbar(&self.scroll),
             )
             .children(below.map(|below| div().flex_1().min_h_0().child(below)))
+            .children(updates::button(cx.weak_entity(), cx))
     }
 
     /// The top of the area next to the sidebar, with the name of the board or screen.

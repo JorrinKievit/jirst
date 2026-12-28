@@ -148,10 +148,11 @@ enum Act {
     DeleteBoard,
     Wallboard,
     SlideShow,
+    WhatsNew,
 }
 
 impl Act {
-    const ALL: [Act; 16] = [
+    const ALL: [Act; 17] = [
         Act::Create,
         Act::Star,
         Act::Sync,
@@ -168,6 +169,7 @@ impl Act {
         Act::DeleteBoard,
         Act::Wallboard,
         Act::SlideShow,
+        Act::WhatsNew,
     ];
 
     fn icon(self) -> IconName {
@@ -177,6 +179,7 @@ impl Act {
             Act::Sync => IconName::RefreshCw,
             Act::Shortcuts => IconName::Info,
             Act::Settings => IconName::Settings,
+            Act::WhatsNew => IconName::Newspaper,
             Act::Sidebar => IconName::PanelLeft,
             Act::ArrangeSidebar => IconName::SlidersHorizontal,
             Act::StandUp => IconName::Play,
@@ -897,6 +900,7 @@ impl Palette {
                 Act::Create
                 | Act::Shortcuts
                 | Act::Settings
+                | Act::WhatsNew
                 | Act::Sidebar
                 | Act::ArrangeSidebar => true,
                 Act::StandUp => self.places.has_standup.is_some(),
@@ -917,6 +921,7 @@ impl Palette {
                 Act::Sync => "Sync now",
                 Act::Shortcuts => "Keyboard shortcuts",
                 Act::Settings => "Personal settings",
+                Act::WhatsNew => "What's new in Jirst",
                 Act::Sidebar => "Show or hide the sidebar",
                 Act::ArrangeSidebar => "Customize sidebar",
                 Act::StandUp => standup_label(self.places.has_standup == Some(true)),
@@ -1464,6 +1469,7 @@ impl Palette {
             Act::Sync => shell.sync_now(cx),
             Act::Shortcuts => shell.show_shortcuts(window, cx),
             Act::Settings => shell.open_settings(window, cx),
+            Act::WhatsNew => crate::updates::open(cx.weak_entity(), window, cx),
             Act::Sidebar => shell.toggle_sidebar(window, cx),
             Act::ArrangeSidebar => shell.customize_sidebar(window, cx),
             Act::StandUp => {

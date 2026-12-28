@@ -121,6 +121,23 @@ pub struct Update {
     feed: String,
 }
 
+impl Update {
+    /// For tests of the app. It has no file, so it never goes in.
+    #[doc(hidden)]
+    pub fn made_up(version: Version, notes: &str) -> Update {
+        let file = Listed {
+            size: 0,
+            sha256: String::new(),
+        };
+        Update {
+            version,
+            notes: notes.into(),
+            file,
+            feed: String::new(),
+        }
+    }
+}
+
 /// Where this Jirst is, to put another one there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place(pub PathBuf);

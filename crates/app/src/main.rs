@@ -47,6 +47,7 @@ mod testing;
 mod theme;
 mod timeline;
 mod ui;
+mod updates;
 mod waiting_dialog;
 mod wallboard;
 mod wiki;
@@ -279,9 +280,43 @@ impl Jirst {
                     }
                     ShellEvent::SignInAgain => this.ask_token(shell, window, cx),
                     ShellEvent::ChooseSpaces => this.ask_spaces(shell, window, cx),
+                    ShellEvent::RestartToUpdate => this.restart_to_update(shell, window, cx),
                 },
             ));
+        updates::say_what_changed(&shell, window, cx);
         self.state = State::Main(shell);
+        cx.notify();
+    }
+
+    /// Saves everything and lets go of the local copy before Jirst starts again.
+    fn restart_to_update(
+        &mut self,
+        shell: &Entity<Shell>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(updater) = updates::of(cx) else {
+            return;
+        };
+        if !shell.update(cx, |shell, cx| shell.can_save(cx)) {
+            let error = "Jirst can't save to its local copy now, so it didn't start again.";
+            return window.push_notification(Notification::error(error).stays(), cx);
+        }
+        self.close(shell, cx);
+        let sync = self.closing.take();
+        // An edit can be on its way. The next Jirst would not know whether it arrived.
+        let stopping = cx.background_spawn(async move {
+            if let Some(sync) = sync {
+                sync.stop();
+            }
+        });
+        self._screen = None;
+        let work = cx.spawn(async move |_, cx| {
+            stopping.await;
+            cx.update(|cx| updates::restart(&updater, cx));
+        });
+        let behind = Some(shell.clone());
+        self.state = State::Opening { behind, work };
         cx.notify();
     }
 
@@ -779,6 +814,10 @@ fn main() {
     let dir = session::data_dir().ok_or("Jirst can't find a folder for its files.".to_string());
     let locked = dir.and_then(|dir| match session::lock(&dir) {
         Ok(lock) => {
+            // Before anything of the local copy is open.
+            if updates::install(&dir) {
+                std::process::exit(0);
+            }
             // Someone can still have one open. It goes away at a later start.
             let _ = files::empty_opened(&dir);
             // After a crash, the pages of a PDF can still be there.
@@ -810,6 +849,7 @@ fn main() {
             .detach();
             if let Ok((dir, _)) = &locked {
                 desktop::init(dir, cx);
+                updates::init(dir, cx);
             }
             let window_size = match &locked {
                 Ok(_) => size(px(1280.), px(800.)),
