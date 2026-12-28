@@ -108,7 +108,7 @@ pub(super) fn render(
                 .id(("session", at))
                 .role(Role::ListItem)
                 .aria_label(format!("{agent}: {state}. {about}"))
-                .min_h_8()
+                .py_1()
                 .gap_2()
                 .text_sm()
                 .child(

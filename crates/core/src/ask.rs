@@ -627,13 +627,11 @@ impl Questions for Ask {
             Among::Space(key) => ("projectKey", key),
         };
         let mut all = self.people("/rest/api/3/user/viewissue/search", place, text)?;
+        // Apps such as Automation can see everything, and nobody reads there. An agent does.
+        all.retain(|it| it["accountType"] != "app");
+        let mut all: Vec<Person> = all.iter().filter_map(Person::of).collect();
         let agents = self.agents.lock();
         let agents = agents.unwrap_or_else(PoisonError::into_inner).clone();
-        // Apps such as Automation can see everything, and nobody reads there. An agent does.
-        all.retain(|it| {
-            it["accountType"] != "app" || agents.iter().any(|agent| it["accountId"] == *agent.id)
-        });
-        let mut all: Vec<Person> = all.iter().filter_map(Person::of).collect();
         let typed = text.trim().to_lowercase();
         for agent in agents {
             if agent.name.to_lowercase().contains(&typed) && all.iter().all(|it| it.id != agent.id)
