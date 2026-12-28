@@ -50,14 +50,14 @@ The key that signs is a secret of the workflow, in an environment that only `v*`
 - It looks at the start and then every six hours at `releases/latest/download/latest.json`. That needs no login and sends nothing about the user.
 - Jirst checks the signature of `latest.json` with the key that is built in, that the version is newer than its own, and then the SHA-256 of the download. If one is wrong, it deletes the file and keeps running as it was.
 - It downloads in the background. Then the sidebar says "Restart to update", with What's new behind it. No dialog opens by itself.
-- It goes in when someone quits, or presses **Restart now**.
+- It goes in at the next start, before Jirst opens the local copy. **Restart now** does that at once. That way it doesn't matter how someone quit, and nothing is half saved. An update that didn't go in is tried once, and then only when asked.
 - Settings get one switch, "Update automatically". Off: Jirst says that there is an update, and downloads it when asked.
 - When Jirst can't write where it is installed, it says so and links to the download.
 
 ## Drafts and edits
 
-1. Jirst saves what someone is typing and stops sync, with what it already does to close a session. It waits until a request that is on its way has its answer. If saving fails, the update doesn't go in and Jirst says why.
-2. Only when Jirst has let go of its lock on the folder does the update go in. The folder with the local copy is never part of it.
+1. **Restart now** first saves what someone is typing and stops sync, with what already closes a session, and waits until a request that is on its way has its answer. If the local copy can't be written, Jirst says so and doesn't restart. Quitting saves as it always did.
+2. The update goes in while Jirst holds its lock on the folder and has nothing in it open. The local copy is never part of it.
 3. The old program stays until the new one is in place, and comes back when that fails.
 4. A new version can change the layout of the local copy, and the old one can't open it after that. Before the first change Jirst makes a copy, and keeps the last one.
 
