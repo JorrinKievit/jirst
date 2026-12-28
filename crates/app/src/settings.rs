@@ -30,6 +30,7 @@ use crate::{
     shell::{Shell, Status},
     theme::{ActiveRoles, Appearance},
     ui::{problem, section, web_link},
+    updates,
     wallboard::Choices,
 };
 
@@ -81,7 +82,7 @@ impl InJira {
 /// The parts of the dialog, from top to bottom. A feature adds a line, and keeps its part in its own
 /// file.
 const SECTIONS: &[fn(&Settings, &mut Context<Settings>) -> AnyElement] =
-    &[Settings::of_jira, Settings::of_jirst];
+    &[Settings::of_jira, Settings::of_jirst, Settings::of_updates];
 
 pub struct Settings {
     pub(crate) shell: WeakEntity<Shell>,
@@ -438,6 +439,12 @@ impl Settings {
             .child(h_flex().pt_2().gap_3().child(use_shortcuts).child(see_all))
             .child(h_flex().child(notifications))
             .into_any_element()
+    }
+}
+
+impl Settings {
+    fn of_updates(&self, cx: &mut Context<Self>) -> AnyElement {
+        updates::settings(self.shell.clone(), cx)
     }
 }
 

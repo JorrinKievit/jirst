@@ -622,6 +622,15 @@ impl Panel {
         }
     }
 
+    /// Why what is in the open field can't be saved. It stays open.
+    pub fn check_open(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let open = self.open.as_ref();
+        match open.and_then(|open| open.fields.in_place.as_ref()) {
+            Some(field) => field.editor.update(cx, |editor, cx| editor.end(cx)),
+            None => Ok(()),
+        }
+    }
+
     /// Closes the field that is open, and gives what someone changed there, or why that is wrong.
     pub fn take_change(&mut self, cx: &mut Context<Self>) -> Option<(u64, Result<Change, String>)> {
         if let Some((item, _, change)) = self.take_over(cx) {

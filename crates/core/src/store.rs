@@ -5,7 +5,10 @@ use std::{
     fmt,
     fmt::Write,
     path::Path,
-    sync::atomic::{AtomicI64, Ordering},
+    sync::{
+        Once,
+        atomic::{AtomicI64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -291,8 +294,14 @@ impl DbKey {
         path: &Path,
         flags: OpenFlags,
     ) -> Result<Connection, StoreError> {
+        // SQLCipher sets itself up at the first key, and refuses one that comes in the middle of that.
+        static IS_SET_UP: Once = Once::new();
+        let set_key = format!("PRAGMA key = \"x'{}'\";", self.to_hex());
+        IS_SET_UP.call_once(|| {
+            let _ = Connection::open_in_memory().and_then(|db| db.execute_batch(&set_key));
+        });
         let db = Connection::open_with_flags(path, flags)?;
-        db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", self.to_hex()))?;
+        db.execute_batch(&set_key)?;
         Ok(db)
     }
 
@@ -384,6 +393,46 @@ pub(crate) fn wait_for_others(db: &mut Connection) -> rusqlite::Result<()> {
     }))
 }
 
+/// What a file with an older layout is called, next to the one that has the new layout.
+pub(crate) const OLD_LAYOUT: &str = "-before-update";
+
+/// Copies the file before its layout changes, because an older Jirst can't open it after that.
+/// `change` is what holds others off, and has done nothing yet. [`empty_the_log`] comes first.
+///
+/// Without room on the disk there is no copy, and Jirst goes on: the change happens as a whole or
+/// not at all. `has_room` is what [`with_old_kept`] gives.
+pub(crate) fn keep_old(change: &Connection, has_room: bool) {
+    if let Some(path) = change.path().filter(|it| !it.is_empty()) {
+        let old = format!("{path}{OLD_LAYOUT}");
+        // With something in the log, because another connection was reading, the file isn't all.
+        let log = std::fs::metadata(format!("{path}-wal"));
+        let is_whole = log.map_or(true, |it| it.len() == 0);
+        if !has_room || !is_whole || std::fs::copy(path, &old).is_err() {
+            let _ = std::fs::remove_file(&old);
+        }
+    }
+}
+
+/// Changes the layout, and does it again without [`keep_old`] when the disk is too full for both.
+pub(crate) fn with_old_kept<T>(
+    mut change: impl FnMut(bool) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    match change(true) {
+        Err(StoreError::Sqlite(error))
+            if error.sqlite_error_code() == Some(ErrorCode::DiskFull) =>
+        {
+            change(false)
+        }
+        done => done,
+    }
+}
+
+/// Puts everything that was written in the file itself. When another connection is in the way,
+/// [`keep_old`] sees that, and there is only no copy.
+pub(crate) fn empty_the_log(db: &Connection) {
+    let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+}
+
 /// Has readers go on while someone writes.
 pub(crate) fn keep_a_log(db: &Connection) -> rusqlite::Result<()> {
     // SQLite doesn't ask the busy handler here when two connections open a new file at once.
@@ -434,6 +483,10 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path, key: &DbKey) -> Result<Store, StoreError> {
+        with_old_kept(|has_room| Store::open_once(path, key, has_room))
+    }
+
+    fn open_once(path: &Path, key: &DbKey, has_room: bool) -> Result<Store, StoreError> {
         let mut db = key.connect(path)?;
         wait_for_others(&mut db)?;
         // One change of an edit takes more than the usual 16, and then each is read again and again.
@@ -448,9 +501,16 @@ impl Store {
         keep_a_log(&db)?;
         db.execute_batch(EVERY_COMMIT)?;
         if found < LAYOUT {
+            // A new file has nothing to keep, and others can be opening it right now.
+            if found > 0 {
+                empty_the_log(&db);
+            }
             let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Read again, because another connection can have done it in the meantime.
             let found = layout(&change)?;
+            if (1..LAYOUT).contains(&found) {
+                keep_old(&change, has_room);
+            }
             if found < 1 {
                 change.execute_batch(LAYOUT_1)?;
             }
@@ -1958,6 +2018,27 @@ mod tests {
             .db
             .pragma_query_value(None, "user_version", |row| row.get(0));
         assert_eq!(layout, Ok(LAYOUT));
+
+        // The old one is still there, and goes when someone signs out.
+        let kept = dir.path().join("copy.db-before-update");
+        let old = key.connect(&kept).unwrap();
+        let layout = |db: &Connection| -> i64 {
+            db.pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(layout(&old), 3);
+        let mut same = everything(&old);
+        same.retain(|(name, _)| name != "facts");
+        assert_eq!(same, before);
+        drop((old, store));
+        // Opening it again changes nothing, so the copy stays the old one.
+        drop(Store::open(&path, &key).unwrap());
+        assert_eq!(layout(&key.connect(&kept).unwrap()), 3);
+        // "Copy again" leaves it, because what someone hadn't sent is still in there.
+        crate::session::delete_copy(&path).unwrap();
+        assert!(kept.exists());
+        crate::session::delete_with_old(&path).unwrap();
+        assert!(!kept.exists());
     }
 
     /// Every table with its rows.

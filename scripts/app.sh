@@ -61,7 +61,7 @@ start)
   mkdir -p "$dir/data" "$run"; rm -f "$run/in"; mkfifo "$run/in"; : >"$run/out"
   export JIRST_DIR GPUI_KIT_DRIVER=stdin GPUI_KIT_DRIVER_SIZE=${SIZE:-1400x900} JIRST_TIMING=1
   JIRST_DIR=$(wslpath -w "$dir/data")
-  export WSLENV=JIRST_DIR:GPUI_KIT_DRIVER:GPUI_KIT_DRIVER_SIZE:JIRST_TIMING:JIRST_OWN_CHANGES:HTTPS_PROXY
+  export WSLENV=JIRST_DIR:GPUI_KIT_DRIVER:GPUI_KIT_DRIVER_SIZE:JIRST_TIMING:JIRST_OWN_CHANGES:JIRST_RELEASES:HTTPS_PROXY
   [[ -x $dir/jirst.exe ]] || { echo "Run app.sh build $name first" >&2; exit 1; }
   cd /mnt/c
   setsid "$dir/jirst.exe" "$@" <>"$run/in" >"$run/out" 2>"$run/err" &

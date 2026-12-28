@@ -43,6 +43,8 @@ pub mod summary;
 pub mod sync;
 pub mod templates;
 pub mod timeline;
+pub mod update;
+pub mod whats_new;
 pub mod wiki;
 
 #[cfg(test)]

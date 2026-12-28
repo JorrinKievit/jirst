@@ -719,6 +719,13 @@ fn steps_by_name() {
             update(&mut db, &NEW).unwrap();
             assert_eq!(columns(&db), 4);
         }
+        // What it was before the last change, with what was written until then.
+        let old = key.connect(&dir.path().join("a.db-before-update")).unwrap();
+        assert_eq!(columns(&old), if first.is_some() { 3 } else { 2 });
+        let kept: i64 = old
+            .query_row("SELECT x FROM a", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
         let kept: i64 = db
             .query_row("SELECT x FROM a", [], |row| row.get(0))
             .unwrap();
@@ -727,6 +734,47 @@ fn steps_by_name() {
         let error = update(&mut db, &OLD);
         assert!(matches!(error, Err(StoreError::NewerLayout)));
     }
+    // Sync and the screen do it at the same moment. A copy that is there is a whole one.
+    for _ in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, key) = (dir.path().join("a.db"), DbKey::random().unwrap());
+        let connect = |path: &std::path::Path| {
+            let mut db = key.connect(path).unwrap();
+            crate::store::wait_for_others(&mut db).unwrap();
+            db
+        };
+        update(&mut connect(&path), &OLD).unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    update(&mut connect(&path), &NEW).unwrap();
+                });
+            }
+        });
+        assert_eq!(columns(&connect(&path)), 4);
+        let old = dir.path().join("a.db-before-update");
+        assert!(!old.exists() || columns(&connect(&old)) == 2);
+    }
+
+    // On a full disk the copy makes room for the change. Here there is no room for that either.
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = DbKey::random()
+        .unwrap()
+        .connect(&dir.path().join("a.db"))
+        .unwrap();
+    update(&mut db, &OLD).unwrap();
+    let pages: i64 = db
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    db.pragma_update(None, "max_page_count", pages).unwrap();
+    const BIG: (&str, &str) = ("b2", "CREATE TABLE c AS SELECT zeroblob(100000) AS x;");
+    let error = update(&mut db, &[OLD[0], feature(&[B, BIG])]);
+    assert!(matches!(error, Err(StoreError::Sqlite(_))), "{error:?}");
+    assert!(!dir.path().join("a.db-before-update").exists());
+    update(&mut db, &OLD).unwrap();
+
     let names = || FEATURES.iter().flat_map(|it| it.steps).map(|it| it.0);
     let different: std::collections::HashSet<_> = names().collect();
     assert_eq!(different.len(), names().count(), "two steps have one name");

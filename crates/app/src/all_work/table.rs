@@ -1725,6 +1725,12 @@ impl WorkTable {
         true
     }
 
+    /// Why what is in the open cell can't be saved. It stays open.
+    pub fn check_open(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let editor = self.change(|rows| rows.editing.as_ref().map(|it| it.editor.clone()), cx);
+        editor.map_or(Ok(()), |it| it.update(cx, |it, cx| it.end(cx)))
+    }
+
     /// What someone was still typing.
     pub fn take_change(
         &mut self,

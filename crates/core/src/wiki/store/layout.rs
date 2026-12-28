@@ -9,7 +9,9 @@ use super::{
     batch, comments, content, databases, drafts, edits, files, links, macros, new, notices, parts,
     people, progress, settings, spaces, tasks, templates, tree_edits,
 };
-use crate::store::{EVERY_COMMIT, StoreError, begin, keep_a_log};
+use crate::store::{
+    EVERY_COMMIT, StoreError, begin, empty_the_log, keep_a_log, keep_old, with_old_kept,
+};
 
 /// The tables of one feature, and what happens to them.
 #[derive(Clone, Copy)]
@@ -53,6 +55,14 @@ pub(super) const FEATURES: &[Feature] = &[
 
 /// Runs the steps that this file doesn't have yet.
 pub(super) fn update(db: &mut Connection, features: &[Feature]) -> Result<(), StoreError> {
+    with_old_kept(|has_room| update_once(db, features, has_room))
+}
+
+fn update_once(
+    db: &mut Connection,
+    features: &[Feature],
+    has_room: bool,
+) -> Result<(), StoreError> {
     // The first read is what tells whether the key fits.
     let done = steps_done(db)?;
     let steps = || features.iter().flat_map(|it| it.steps);
@@ -65,10 +75,17 @@ pub(super) fn update(db: &mut Connection, features: &[Feature]) -> Result<(), St
     if done.len() == known.len() {
         return Ok(());
     }
+    // A new file has nothing to keep, and others can be opening it right now.
+    if !done.is_empty() {
+        empty_the_log(db);
+    }
     let change = begin(db)?;
     change.execute_batch("CREATE TABLE IF NOT EXISTS layout (name TEXT PRIMARY KEY)")?;
     // Read again, because another connection can have done it in the meantime.
     let done = steps_done(&change)?;
+    if !done.is_empty() && done.len() < known.len() {
+        keep_old(&change, has_room);
+    }
     for (name, sql) in steps().filter(|(name, _)| !done.contains(*name)) {
         change.execute_batch(sql)?;
         change.execute("INSERT INTO layout VALUES (?1)", [name])?;
