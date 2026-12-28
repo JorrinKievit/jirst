@@ -9,7 +9,7 @@ permissions:
   contents: read
 concurrency:
   # One release at a time, so that an older one can't end as the newest.
-  group: release-${{ startsWith(github.ref, 'refs/tags/') && 'tag' || github.ref }}
+  group: release-${{ startsWith(github.ref, 'refs/tags/') && 'tag' || github.run_id }}
 env:
   CARGO_TERM_COLOR: always
 jobs:
@@ -38,7 +38,7 @@ jobs:
       # What is wrong on one system says nothing about the others.
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-22.04]
+        os: [macos-15, windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -58,7 +58,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # GitHub often has no machine free with a newer one.
+          - os: macos-15
             file: Jirst-mac-arm64.zip
           - os: windows-latest
             file: Jirst-windows-x64-setup.exe
@@ -98,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-22.04]
+        os: [macos-15, windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     # Only main and version tags get the key.
