@@ -11,7 +11,11 @@ pub const KEYS: Group = Group {
             name: "Search and commands",
             side: None,
             place: Place::Everywhere,
-            keys: &["/", "secondary-k"],
+            // The last one is Confluence's.
+            keys: match cfg!(target_os = "macos") {
+                true => &["/", "secondary-k", "ctrl-alt-z"],
+                false => &["/", "secondary-k", "alt-shift-z"],
+            },
             action: || Box::new(ShowPalette),
         },
         Shortcut {
@@ -25,14 +29,14 @@ pub const KEYS: Group = Group {
             name: "Show or hide the sidebar",
             side: None,
             place: Place::Main,
-            keys: &["["],
+            keys: &["[", "ctrl-["],
             action: || Box::new(ToggleSidebar),
         },
         Shortcut {
             name: "Keyboard shortcuts",
             side: None,
             place: Place::Main,
-            keys: &["?"],
+            keys: &["?", "ctrl-?"],
             action: || Box::new(ShowShortcuts),
         },
         Shortcut {

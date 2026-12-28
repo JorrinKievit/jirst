@@ -379,7 +379,7 @@ impl Element for InView {
 
         let reader = table.reader.clone();
         let it = reader.read(cx);
-        let had_found = it.has_found();
+        let had_come = it.has_come();
         // A table can stand in a cell of another one.
         let around = it.covers(px(0.));
         it.covers(around + covered);
@@ -389,11 +389,7 @@ impl Element for InView {
         let it = reader.read(cx);
         it.covers(around);
         // Someone goes to something in this cell: sideways that is for the table.
-        if it.is_coming()
-            && it.has_found()
-            && !had_found
-            && !matches!(self.stays, Stays::Left | Stays::Corner)
-        {
+        if it.has_come() && !had_come && !matches!(self.stays, Stays::Left | Stays::Corner) {
             let from = view.left() + self.beside;
             let to_left = from - bounds.left();
             let to_right = view.right() - bounds.right();

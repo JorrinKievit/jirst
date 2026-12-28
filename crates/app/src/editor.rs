@@ -237,9 +237,9 @@ pub const SHORTCUTS: [(&str, &str, Command); 26] = [
     ),
 ];
 
-/// The ones that a page has on top, from Confluence's list. Ctrl+Alt+C, N, P and J, Ctrl+Shift+E
+/// The ones that a page has on top, from Confluence's list. Ctrl+Alt+C, N and J, Ctrl+Shift+E
 /// and Ctrl+Shift+Enter are shortcuts of the page itself.
-pub const PAGE_SHORTCUTS: [(&str, &str, Command); 26] = {
+pub const PAGE_SHORTCUTS: [(&str, &str, Command); 27] = {
     use Command::{Heading, Page, Table};
     const fn key(command: &'static Command) -> Command {
         Page(PageAct::Key(command))
@@ -315,6 +315,11 @@ pub const PAGE_SHORTCUTS: [(&str, &str, Command); 26] = {
             "Insert column right of the caret",
             "secondary-alt-]",
             key(&Table(TableAct::ColumnRight)),
+        ),
+        (
+            "Width of the column",
+            "secondary-alt-shift-r",
+            key(&Command::ColumnWidth),
         ),
         ("Find and replace", "secondary-f", Page(PageAct::Find)),
         (

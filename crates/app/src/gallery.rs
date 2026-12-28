@@ -935,7 +935,7 @@ impl Gallery {
                         .child(Progress::new("progress").value(40.)),
                     cell("Title and section", cx)
                         .w(px(420.))
-                        .child(title("Sign in to Jira"))
+                        .child(title("Sign in to your Atlassian site"))
                         .child(section("Starred", cx)),
                     cell("Files over the window", cx).w(px(420.)).child(
                         div().relative().h_16().child(new_files::drop_hint(

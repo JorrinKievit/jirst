@@ -18,7 +18,7 @@ use gpui_kit::{
         input::Copy,
     },
     canvas,
-    component::{ActiveTheme, scroll::ScrollableElement},
+    component::{ActiveTheme, live_region::LiveRegion, scroll::ScrollableElement},
     div, list, point,
     prelude::*,
     px, size,
@@ -27,6 +27,7 @@ use jirst_core::adf::{self, Align, Anchor, Block, Part, Width};
 
 use super::{
     Around, Draw, OnPage, TextKind, TickFn,
+    caret::Caret,
     copying::{Copying, expands_in, lines_in},
     gap, layouts,
     letters::{self, Selected},
@@ -155,6 +156,12 @@ pub(super) struct Drawn {
     pub seen: Bounds<Pixels>,
 }
 
+impl Drawn {
+    pub fn is_seen(&self) -> bool {
+        self.seen.size.width > px(0.) && self.seen.size.height > px(0.)
+    }
+}
+
 /// The text of a page, and all that has to stay while it scrolls: the place, the heights, what is
 /// open and what is selected. Keep it as long as someone can come back to the page.
 pub struct Reader {
@@ -184,14 +191,25 @@ pub struct Reader {
     comments: RefCell<HashMap<String, Pixels>>,
     /// The first row in view of what is selected.
     selected_at: Cell<Option<Bounds<Pixels>>>,
-    handle: TextSelectionHandle,
-    drawn: RefCell<Vec<Drawn>>,
+    pub(super) handle: TextSelectionHandle,
+    /// Also the lines above and below the view of a block that is partly in it.
+    pub(super) drawn: RefCell<Vec<Drawn>>,
+    /// The ids of the blocks in the last frame, also of one without a line.
+    pub(super) painted: RefCell<HashSet<u64>>,
     /// Where the text starts in the window, above what is in view.
     origin: Cell<Point<Pixels>>,
     /// The one it was drawn with last, for the titles in what is copied.
-    around: RefCell<Option<Rc<Around>>>,
+    pub(super) around: RefCell<Option<Rc<Around>>>,
     selected: Cell<Option<(Place, Place)>>,
-    focus: FocusHandle,
+    /// Someone selects with the keyboard. The window takes it away with what the mouse selected.
+    pub(super) caret: Rc<Cell<Option<Caret>>>,
+    /// The next frame scrolls to the caret.
+    pub(super) reveals: Cell<bool>,
+    /// The caret to scroll to was drawn in this frame.
+    has_caret_come: Cell<bool>,
+    /// What a screen reader says about the caret.
+    pub(super) heard: RefCell<SharedString>,
+    pub(super) focus: FocusHandle,
     _selection: Subscription,
 }
 
@@ -224,6 +242,10 @@ impl Reader {
             Some(selection.plain)
         };
         handle.copy_with(move |cx| copied(cx).unwrap_or_default(), cx);
+        let caret = Rc::<Cell<Option<Caret>>>::default();
+        let gone = caret.clone();
+        // Not through the reader, which can be busy then.
+        handle.clear_with(move |_| gone.set(None), cx);
         let changed = this.clone();
         let changed = handle.subscribe(
             move |event, cx| {
@@ -253,9 +275,14 @@ impl Reader {
             selected_at: Cell::default(),
             handle,
             drawn: RefCell::default(),
+            painted: RefCell::default(),
             origin: Cell::default(),
             around: RefCell::default(),
             selected: Cell::new(None),
+            caret,
+            reveals: Cell::default(),
+            has_caret_come: Cell::default(),
+            heard: RefCell::default(),
             focus,
             _selection: changed,
         };
@@ -488,7 +515,10 @@ impl Reader {
 
     /// Where the first row in view of what is selected is in the window, once someone chose it.
     pub fn selected_at(&self, cx: &App) -> Option<Bounds<Pixels>> {
-        let is_busy = self.handle.snapshot(cx)?.is_selecting();
+        let is_busy = match self.has_caret() {
+            true => false,
+            false => self.handle.snapshot(cx)?.is_selecting(),
+        };
         self.selected_at.get().filter(|_| !is_busy)
     }
 
@@ -506,7 +536,11 @@ impl Reader {
     }
 
     /// The first and last letter that are selected.
-    fn selected(&self, cx: &App) -> Option<(Place, Place)> {
+    pub(super) fn selected(&self, cx: &App) -> Option<(Place, Place)> {
+        if let Some(caret) = self.caret.get() {
+            let (anchor, at) = (self.place(caret.anchor)?, self.place(caret.at)?);
+            return (anchor != at).then(|| (anchor.min(at), anchor.max(at)));
+        }
         let snapshot = self.handle.snapshot(cx)?;
         let mine = |end: gpui_kit::base::TextSelectionEndpoint| {
             let is_mine = end.entity_id() == Some(self.handle.entity_id());
@@ -552,7 +586,7 @@ impl Reader {
     #[cfg(test)]
     pub(crate) fn lines_in_view(&self) -> Vec<(String, Bounds<Pixels>)> {
         let drawn = self.drawn.borrow();
-        let lines = drawn.iter();
+        let lines = drawn.iter().filter(|it| it.is_seen());
         let lines = lines.map(|it| (it.run.text().to_string(), it.seen));
         lines.collect()
     }
@@ -582,12 +616,54 @@ impl Reader {
         lines.collect()
     }
 
-    fn place(&self, key: TextSelectionContentKey) -> Option<Place> {
+    pub(super) fn id_of(&self, block: usize) -> Option<u64> {
+        self.ids.get(block).copied()
+    }
+
+    pub(super) fn block_of(&self, id: u64) -> Option<usize> {
+        self.ids.iter().position(|it| *it == id)
+    }
+
+    pub(super) fn key_of(&self, at: Place) -> Option<TextSelectionContentKey> {
+        Some(key(self.id_of(at.block)?, at.line, at.letter))
+    }
+
+    /// The letter with the caret in this line, while the page has the keyboard.
+    pub(super) fn caret_in(&self, at: (u64, usize), window: &Window) -> Option<usize> {
+        self.caret_at(at).filter(|_| self.focus.is_focused(window))
+    }
+
+    /// The same when the page has to scroll to it.
+    pub(super) fn caret_to_show(&self, at: (u64, usize)) -> Option<usize> {
+        self.caret_at(at).filter(|_| self.reveals.get())
+    }
+
+    fn caret_at(&self, (id, line): (u64, usize)) -> Option<usize> {
+        let at = self.place(self.caret.get()?.at)?;
+        (self.id_of(at.block) == Some(id) && at.line == line).then_some(at.letter)
+    }
+
+    /// The caret is here. Gives what has to come in view, also from below the headings of a table.
+    pub(super) fn caret_came(&self, mut at: Bounds<Pixels>) -> Bounds<Pixels> {
+        const ROOM: Pixels = px(8.);
+        self.has_caret_come.set(true);
+        let above = self.covered.get() + ROOM;
+        at.origin.y -= above;
+        at.size.height += above + ROOM;
+        at
+    }
+
+    /// Something that someone goes to was drawn: the goal, or the caret.
+    pub(super) fn has_come(&self) -> bool {
+        self.is_coming() && self.has_found() || self.has_caret_come.get()
+    }
+
+    pub(super) fn place(&self, key: TextSelectionContentKey) -> Option<Place> {
         let key = key.value();
         let id = key >> (LINE_BITS + LETTER_BITS);
         let part = |shift: u32, bits: u32| (key >> shift & ((1 << bits) - 1)) as usize;
         Some(Place {
-            block: self.ids.iter().position(|it| *it == id)?,
+            block: self.block_of(id)?,
             line: part(LETTER_BITS, LINE_BITS),
             letter: part(0, LETTER_BITS),
         })
@@ -598,24 +674,24 @@ impl Reader {
         let drawn = self.drawn.borrow();
         let away = |from: Pixels, to: Pixels, at: Pixels| (from - at).max(at - to).max(px(0.));
         // What was drawn last lies on top: the first row of a table that stays in view.
-        let nearest = drawn.iter().rev().min_by(|one, other| {
-            let far = |it: &Drawn| {
-                let it = it.seen;
-                (
-                    away(it.top(), it.bottom(), at.y),
-                    away(it.left(), it.right(), at.x),
-                )
-            };
-            far(one)
-                .partial_cmp(&far(other))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })?;
+        let nearest = drawn
+            .iter()
+            .rev()
+            .filter(|it| it.is_seen())
+            .min_by(|one, other| {
+                let far = |it: &Drawn| {
+                    let it = it.seen;
+                    (
+                        away(it.top(), it.bottom(), at.y),
+                        away(it.left(), it.right(), at.x),
+                    )
+                };
+                far(one)
+                    .partial_cmp(&far(other))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })?;
         let letter = letter_at(&nearest.layout, nearest.align, at);
-        let most = |bits: u32| (1_u64 << bits) - 1;
-        let line = (nearest.at.1 as u64).min(most(LINE_BITS));
-        let letter = (letter as u64).min(most(LETTER_BITS));
-        let key = (nearest.at.0 << LINE_BITS | line) << LETTER_BITS | letter;
-        Some(TextSelectionContentKey::new(key))
+        Some(key(nearest.at.0, nearest.at.1, letter))
     }
 
     pub(super) fn draws(&self, line: Drawn) {
@@ -647,7 +723,7 @@ impl Reader {
         self.covered.replace(height)
     }
 
-    pub(super) fn has_found(&self) -> bool {
+    fn has_found(&self) -> bool {
         self.found.get().is_some()
     }
 
@@ -796,6 +872,13 @@ fn changes(old: &[Block], new: &[Block]) -> Vec<(Range<usize>, Range<usize>)> {
 const LINE_BITS: u32 = 18;
 const LETTER_BITS: u32 = 24;
 
+fn key(id: u64, line: usize, letter: usize) -> TextSelectionContentKey {
+    let most = |bits: u32| (1_u64 << bits) - 1;
+    let line = (line as u64).min(most(LINE_BITS));
+    let letter = (letter as u64).min(most(LETTER_BITS));
+    TextSelectionContentKey::new((id << LINE_BITS | line) << LETTER_BITS | letter)
+}
+
 /// The letters of a line that are between these two places.
 pub(super) fn letters_between(
     (from, to): (Place, Place),
@@ -841,9 +924,15 @@ impl Page {
         window.use_keyed_state(watches, cx, move |_, cx| {
             cx.observe(&watched, |_, _, cx| cx.notify())
         });
-        let (focus, list) = {
+        let (focus, list, heard) = {
             let reader = reader.read(cx);
-            (reader.focus.clone(), reader.list.clone())
+            let heard = reader.has_caret().then(|| reader.heard.borrow().clone());
+            (reader.focus.clone(), reader.list.clone(), heard)
+        };
+        let context = match heard {
+            // Escape on a link in the page is about something else.
+            Some(_) if focus.is_focused(window) => shortcuts::CARET,
+            _ => shortcuts::LIST,
         };
         let is_focused = focus.is_focused(window) && window.last_input_was_keyboard();
         let ring = cx.roles().accent_text;
@@ -857,7 +946,7 @@ impl Page {
             .id(id)
             .test_support()
             .track_focus(&focus)
-            .key_context(shortcuts::LIST)
+            .key_context(context)
             .role(Role::Document)
             .when_some(label, |page, label| page.aria_label(label))
             .relative()
@@ -877,11 +966,17 @@ impl Page {
                 }
             })
             .on_key_down(move |event, window, cx| {
-                if pressed.update(cx, |reader, cx| reader.press(event, window, cx)) {
+                if Reader::press_caret(&pressed, event, window, cx)
+                    || pressed.update(cx, |reader, cx| reader.press(event, window, cx))
+                {
                     cx.stop_propagation();
                 }
             })
             .child(page.size_full())
+            .when_some(heard, |all, heard| {
+                let heard = LiveRegion::new("caret", heard);
+                all.child(div().absolute().size_0().overflow_hidden().child(heard))
+            })
             // This also scrolls to what gets the focus with Tab.
             .vertical_scrollbar(&list)
             .when(is_focused, |all| {
@@ -907,6 +1002,7 @@ impl Page {
             it.tops.borrow_mut().clear();
             it.comments.borrow_mut().clear();
             it.selected_at.set(None);
+            it.has_caret_come.set(false);
             it.height.set(view.size.height);
             (it.list.clone(), it.blocks.len() + 2)
         };
@@ -918,6 +1014,7 @@ impl Page {
         .into_any_element();
         page.prepaint_as_root(view.origin, view.size.into(), window, cx);
         let it = reader.read(cx);
+        it.reveals.set(false);
         // The list forgets the heights with another width.
         let width = (view.size.width, widths.text);
         if it.width.replace(width) != width {
@@ -987,9 +1084,14 @@ impl Page {
             width,
         });
         let drawn = draw.block(&blocks[index], 0);
+        let reader = self.reader.clone();
+        let painted = move |_, _, _: &mut Window, cx: &mut App| {
+            reader.read(cx).painted.borrow_mut().insert(id);
+        };
         centred(width, drawn)
             .pt(room)
             .id(("block", id))
+            .child(canvas(|_, _, _| (), painted).absolute().size_0())
             .into_any_element()
     }
 }
@@ -1003,12 +1105,14 @@ fn paint(
     cx: &mut App,
 ) {
     reader.read(cx).drawn.borrow_mut().clear();
+    reader.read(cx).painted.borrow_mut().clear();
     page.paint(window, cx);
     let it = reader.read(cx);
     let handle = it.handle.clone();
     let drawn = it.drawn.borrow();
-    let runs: Vec<_> = drawn.iter().map(|it| it.run.clone()).collect();
-    let texts = drawn.iter().map(|it| it.seen).collect();
+    let seen = || drawn.iter().filter(|it| it.is_seen());
+    let runs: Vec<_> = seen().map(|it| it.run.clone()).collect();
+    let texts = seen().map(|it| it.seen).collect();
     drop(drawn);
     let whole = hitbox.bounds;
     let place = TextSelectionRegistration::new(hitbox, whole)
@@ -1018,6 +1122,15 @@ fn paint(
     handle.register(place, window, cx);
     // For the word under a double click.
     handle.update_runs(&runs, cx);
+    if reader.read(cx).is_caret_lost() {
+        let reader = reader.downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = reader.update(cx, |it, cx| {
+                it.settle_caret(cx);
+                cx.notify();
+            });
+        });
+    }
 }
 
 /// Something without a size that tells the page that its goal is here.

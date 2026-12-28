@@ -4,6 +4,7 @@
 //! [`Around::open`]. The functions with sizes and boxes are here for the editor too, so nothing
 //! moves when you start to edit.
 
+mod caret;
 mod code;
 mod copying;
 mod headings;

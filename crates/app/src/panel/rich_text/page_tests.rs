@@ -964,7 +964,9 @@ impl Macros for Answers {
     fn view(&self, one: &Macro, _: Seat, _: &mut Window, _: &mut App) -> Option<macros::Shown> {
         let known: Div = div().h(px(33.));
         let known = known.id("answer").test_support().into_any_element();
-        (one.key == "toc").then_some(macros::Shown::Whole(known))
+        ["toc", "chart"]
+            .contains(&&*one.key)
+            .then_some(macros::Shown::Whole(known))
     }
 }
 
@@ -1084,4 +1086,205 @@ fn selected_letters(cx: &mut TestAppContext) {
     assert_eq!(chosen("Last", "Last"), "Last");
     let whole: String = all.iter().collect();
     assert_eq!(chosen("First", "Last"), whole);
+}
+
+impl Page<'_> {
+    fn press(&mut self, keys: &str) {
+        for key in keys.split(' ') {
+            self.window(|window, cx| window.press(key, cx));
+        }
+        self.frames();
+    }
+
+    fn turn_caret(&mut self) -> Option<bool> {
+        let reader = self.reader.clone();
+        let done = self.window(|window, cx| Reader::turn_caret(&reader, window, cx));
+        self.frames();
+        done
+    }
+
+    fn selected(&mut self) -> Option<String> {
+        self.selection().map(|it| it.plain)
+    }
+}
+
+#[gpui_kit::test]
+fn select_with_the_keyboard(cx: &mut TestAppContext) {
+    let content = json!([
+        line("One two three"),
+        {"type": "expand", "attrs": {"title": "More"}, "content": [line("Closed")]},
+        table(vec![row(vec![cell("tableCell", "left"), cell("tableCell", "right")])]),
+        line("Last"),
+    ]);
+    let mut page = Page::new(cx, 900., content);
+    page.press("shift-right");
+    assert_eq!(
+        page.selected(),
+        None,
+        "without a caret the keys only scroll"
+    );
+    assert_eq!(page.turn_caret(), Some(true));
+    page.press("right right right right shift-right shift-right shift-right");
+    assert_eq!(page.selected().as_deref(), Some("two"));
+    // Back over where it started.
+    page.press("shift-left shift-left shift-left shift-left");
+    assert_eq!(page.selected(), None, "only a space");
+    page.press("shift-home");
+    assert_eq!(page.selected().as_deref(), Some("One "));
+    page.press("end shift-home");
+    assert_eq!(page.selected().as_deref(), Some("One two three"));
+
+    // Past what is closed, from cell to cell.
+    page.press("end right shift-end");
+    assert_eq!(page.selected().as_deref(), Some("left"));
+    page.press("right right shift-end");
+    assert_eq!(page.selected().as_deref(), Some("right"));
+    page.press("right down home shift-end");
+    assert_eq!(page.selected().as_deref(), Some("Last"));
+
+    // Ctrl+C takes it as when the mouse selected it, and a press elsewhere ends it.
+    let whole = page.window(TextSelection::selected_text);
+    assert_eq!(whole, "Last");
+    let at = page.line("Last").origin + point(px(2.), px(6.));
+    page.window(|window, cx| window.drag(at, at, cx));
+    page.frames();
+    assert_eq!(page.selected(), None);
+    page.press("shift-left");
+    assert_eq!(page.selected(), None, "the caret is gone too");
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn select_by_word_and_to_the_end(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx, 900., long());
+    assert_eq!(page.turn_caret(), Some(true));
+    page.press("ctrl-shift-right");
+    assert_eq!(page.selected().as_deref(), Some("Part "));
+    page.press("ctrl-end");
+    let reader = page.reader.clone();
+    let has_caret_in_view = |page: &mut Page| {
+        page.window(|_, cx| {
+            let reader = reader.read(cx);
+            let at = reader.place(reader.caret.get().unwrap().at).unwrap();
+            let id = reader.id_of(at.block);
+            let drawn = reader.drawn.borrow();
+            let mut seen = drawn.iter().filter(|it| it.is_seen());
+            seen.any(|it| (Some(it.at.0), it.at.1) == (id, at.line))
+        })
+    };
+    assert!(has_caret_in_view(&mut page));
+    page.press("shift-home");
+    let last = page.selected().unwrap();
+    assert!(last.starts_with("line 1999"), "{last}");
+    // It scrolls along, over pictures too.
+    for _ in 0..40 {
+        page.press("up");
+        assert!(has_caret_in_view(&mut page));
+    }
+    page.press("ctrl-home");
+    assert!(has_caret_in_view(&mut page));
+    for _ in 0..40 {
+        page.press("down");
+        assert!(has_caret_in_view(&mut page));
+    }
+    // Scrolled away with the mouse, it goes on from what is in view, and Shift takes all between.
+    page.scroll(5000.);
+    page.press("shift-down");
+    assert!(has_caret_in_view(&mut page));
+    assert!(page.selected().unwrap().lines().count() > 50);
+}
+
+/// The mouse selects, and the keyboard goes on from there.
+#[gpui_kit::test]
+fn caret_at_what_the_mouse_selected(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx, 900., json!([line("First"), line("Second")]));
+    let at = page.line("First");
+    let y = point(px(0.), px(6.));
+    page.select(at.origin + y, at.top_right() + y + point(px(-1.), px(0.)));
+    assert_eq!(page.turn_caret(), Some(true));
+    assert_eq!(page.selected().as_deref(), Some("First"));
+    page.press("shift-right shift-end");
+    assert_eq!(page.selected().as_deref(), Some("First\nSecond"));
+    page.press("escape");
+    assert_eq!(page.selected(), None);
+    assert!(!page.window(TextSelection::has_selection));
+
+    let mut page = Page::new(page.cx, 900., json!([{"type": "rule"}]));
+    assert_eq!(page.turn_caret(), None);
+}
+
+/// Text that something else stands for, such as the table of a chart, isn't on the screen.
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn caret_past_what_is_not_shown(cx: &mut TestAppContext) {
+    let chart = |first: &str| {
+        json!({"type": "bodiedExtension", "attrs": {"extensionKey": "chart"},
+            "content": [line(first), line("hidden too")]})
+    };
+    let mut content = vec![
+        chart("before all"),
+        line("Above"),
+        chart("hidden"),
+        line("Below"),
+    ];
+    // Far enough that the last one was never drawn.
+    content.extend((0..60).map(|at| line(&format!("line {at}"))));
+    content.extend([chart("late"), line("Last"), chart("after all")]);
+    let pressed = Pressed::default();
+    let around = Around {
+        macros: Some(Rc::new(Answers)),
+        ..around(&pressed)
+    };
+    let mut page = Page::with(cx, 900., json!(content), around, pressed);
+    assert_eq!(page.turn_caret(), Some(true));
+    let mut line_after = |keys: &str| {
+        page.press(keys);
+        page.press("home shift-end");
+        let selected = page.selected();
+        page.press("left");
+        selected.unwrap_or_default()
+    };
+    assert_eq!(line_after("home"), "Above");
+    assert_eq!(line_after("down"), "Below");
+    assert_eq!(line_after("up"), "Above");
+    assert_eq!(line_after("end right"), "Below");
+    assert_eq!(line_after("left"), "Above");
+    assert_eq!(line_after("up"), "Above", "what is before it isn't shown");
+    for _ in 0..61 {
+        page.press("down");
+    }
+    page.press("down home shift-end");
+    assert_eq!(page.selected().as_deref(), Some("Last"));
+    page.press("left down home shift-end");
+    assert_eq!(page.selected().as_deref(), Some("Last"));
+
+    // Straight to the end, where the last text isn't shown.
+    page.press("ctrl-home");
+    page.press("ctrl-end");
+    page.press("shift-home");
+    assert_eq!(page.selected().as_deref(), Some("Last"));
+
+    // What is selected goes over it, and doesn't turn around.
+    page.press("ctrl-home home shift-down shift-end");
+    let selected = page.selected().unwrap();
+    assert!(selected.starts_with("Above"), "{selected}");
+    assert!(selected.ends_with("Below"), "{selected}");
+}
+
+/// Escape on a link in the page is for what is around the page, also with a caret.
+#[gpui_kit::test]
+fn escape_on_a_link_beside_a_caret(cx: &mut TestAppContext) {
+    let link = json!({"type": "paragraph", "content": [{"type": "text", "text": "a link",
+        "marks": [{"type": "link", "attrs": {"href": "https://example.com"}}]}]});
+    let mut page = Page::new(cx, 900., json!([link]));
+    assert_eq!(page.turn_caret(), Some(true));
+    let is_in = |page: &mut Page| {
+        page.window(|window, _| {
+            let context = window.context_stack();
+            context.iter().any(|it| it.contains("PageCaret"))
+        })
+    };
+    assert!(is_in(&mut page));
+    page.press("tab");
+    assert!(!is_in(&mut page));
 }

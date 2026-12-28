@@ -6,7 +6,8 @@ use crate::{
     shell::Shell,
     shortcuts::Group,
     wiki::{
-        comparison, create, database, edit, inline, links, page_files, side, tree_drag, watching,
+        comparison, create, database, edit, inline, links, page_files, side, tree_drag, usual_keys,
+        watching,
     },
 };
 
@@ -21,6 +22,7 @@ pub struct Keys {
 /// A feature adds a line.
 pub const KEYS: &[Keys] = &[
     side::KEYS,
+    usual_keys::SCREENS,
     links::KEYS,
     edit::KEYS,
     page_files::KEYS,
@@ -29,6 +31,7 @@ pub const KEYS: &[Keys] = &[
     comparison::KEYS,
     create::KEYS,
     watching::KEYS,
+    usual_keys::PAGE,
     tree_drag::KEYS,
     database::KEYS,
 ];

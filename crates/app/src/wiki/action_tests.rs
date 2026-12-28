@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui_kit::{
     AppContext, TestAppContext,
+    component::WindowExt,
     test::{TestEventExt, TestWindowExt},
 };
 use jirst_core::adf::Width;
@@ -24,9 +25,11 @@ use super::{
         click_id, content, go, heading, main, on_page, open, says, settle, text, version, wiki,
         with,
     },
+    screens::WikiScreen,
 };
 use crate::{
     board::tests::{click_in_menu, click_label, has_label, is_on_screen, press, type_text},
+    screens::Screen,
     testing::TestApp,
 };
 
@@ -884,4 +887,49 @@ fn version_without_new_words(cx: &mut TestAppContext) {
     says(&mut app, WikiEvent::Changed(vec![2]));
     assert!(!is_on_screen(&mut app, "page-changed"));
     assert!(on_page(&mut app, |page, _| !page.is_behind()));
+}
+
+/// The keys that Confluence has for a page.
+#[gpui_kit::test]
+fn keys_of_a_page(cx: &mut TestAppContext) {
+    let (mut app, _) = start(cx, Made::default());
+    press(&mut app, "ctrl-alt-f");
+    assert_eq!(steps(&mut app), ["star"]);
+    press(&mut app, "secondary-alt-s");
+    assert!(app.cx.opened_url().unwrap().starts_with("mailto:"));
+    for (key, id) in [("ctrl-alt-a", "Labels"), ("secondary-alt-w", "Watch")] {
+        press(&mut app, key);
+        settle(&mut app);
+        assert!(
+            app.window(|window, cx| window.has_active_dialog(cx)),
+            "{key}"
+        );
+        assert!(has_label(&mut app, id), "{key}");
+        press(&mut app, "escape");
+        settle(&mut app);
+        assert!(
+            !app.window(|window, cx| window.has_active_dialog(cx)),
+            "{key}"
+        );
+    }
+    let has_details = |app: &mut TestApp| on_page(app, |page, _| page.shows_details());
+    press(&mut app, "ctrl-shift-i");
+    assert!(has_details(&mut app));
+    press(&mut app, "ctrl-shift-i");
+    assert!(!has_details(&mut app));
+    press(&mut app, "ctrl-[");
+    assert!(!is_on_screen(&mut app, "boards"));
+    press(&mut app, "ctrl-[");
+    let search = if cfg!(target_os = "macos") {
+        "ctrl-alt-z"
+    } else {
+        "alt-shift-z"
+    };
+    press(&mut app, search);
+    assert!(is_on_screen(&mut app, "palette"));
+    press(&mut app, "escape");
+    press(&mut app, "t");
+    let here = with(&mut app, |shell, _, _| shell.screens.here.clone());
+    let files = Screen::Wiki(WikiScreen::PageFiles { id: "2".into() });
+    assert_eq!(here.unwrap().screen, files);
 }

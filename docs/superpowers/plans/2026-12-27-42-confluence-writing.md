@@ -364,7 +364,6 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - New comments while editing. The marks stay in the text, and publishing says which comments lose their place.
 - Changing the comment of someone else as an administrator. With one account it can't be tried here.
 - Turning commenting off, which is a setting of the space in Confluence. Jirst follows it.
-- Selecting words with only the keyboard. The page has no caret, so a comment on words needs the mouse, and one about the whole page doesn't. Open for the final check (C59).
 - Summaries, and comments of agents while they write.
 - Messages about new comments come from Confluence itself, and in Jirst with the notifications.
 
@@ -488,7 +487,7 @@ Tests: `restore_while_someone_publishes`, `restore_lost_answer`, `delete_renumbe
 - The preview of a header picture has one shape. A page at full width or in a narrow window can show a little more or less of it.
 - While the restrictions are being stored, nothing in that dialog changes and it can't be closed. So the answer, such as that you lock yourself out, is always seen.
 - An editor shows no emoji, status or header picture. The menu there does change them, and the message says so.
-- `W` opens the dialog of watching, as in Confluence. The other shortcuts are for C61.
+- `W` opens the dialog of watching, as in Confluence. C61 did the other shortcuts.
 - A header picture shows before Confluence has it. Its file goes first, and the picture gets its real id when that arrived. Taking either back takes both.
 - An address of another site as header picture isn't fetched: that would tell that site who reads the page. A line says so.
 - Changing the owner asks first, because Confluence doesn't let you take it back. So it has no "Undo".
@@ -835,7 +834,7 @@ Also left out:
 - Deleting blocks with a table in them asks about the charts elsewhere on the page that draw it.
 - "Copy link" goes to the heading of the block, or the nearest one above it. A page that Jirst shows has an address for headings only. Headings in tabs and synced blocks count for the number of a name that is there twice.
 - Ctrl+Shift+H opens the menu of the block, as in Confluence. Shift+F10 and the menu key do too, outside a table.
-- Ctrl+Alt+C, N, P and J and Ctrl+Shift+E and Enter already belong to the page. Ctrl+Shift+I, "Table" and also "Open details panel", is a table while you write. Ctrl+Alt+E, "Align center" and also "Select comment", aligns.
+- Ctrl+Alt+C, N and J and Ctrl+Shift+E and Enter already belong to the page. Ctrl+Shift+I, "Table" and also "Open details panel", is a table while you write. Ctrl+Alt+E, "Align center" and also "Select comment", aligns.
 - For Ctrl+Alt with `=`, `-`, `]` and `[` the help page says which are rows and which are columns, but not which goes where. Here `-` and `[` are before, and `=` and `]` after.
 - Tab at the start of a text, or with several selected, is a step from the edge. Elsewhere it goes to the next field, or nobody could leave the text with the keyboard. Shift+Tab takes a step back as long as there is one.
 - The toolbar stays above the text for pages and live docs. In Confluence it is at the selected words for live docs, but one place for the buttons is easier to learn. The pin changes it for both, and Jirst remembers it. At the words they hide while the words are out of view or someone types in another field.
@@ -876,7 +875,7 @@ Also left out:
 | Image or media with `!`, macro with `{` | `{` is built, `!` is left out, see above |
 | Markdown while typing and pasting | Built in C27 |
 | "Insert markup" with Ctrl+Shift+D | Left out: pasted Markdown is read, and wiki markup is of the old editor |
-| Select a row or column of a table with keys, and focus its resize handle | C37 decided about the keys of tables |
+| Select a row or column of a table with keys, and focus its resize handle | C61: the handle opens the width of a column, and the keys to select move a row or column, as in Jira |
 | Symbols by number or Character Map | Windows does that |
 | Your own emoji | Left out, no API |
 | Turn shortcuts off | Built in the list of shortcuts, for the keys that you also type |

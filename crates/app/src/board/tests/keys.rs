@@ -379,10 +379,10 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         })
     };
     let all = [
-        "Search and commands: / or Ctrl+K",
+        "Search and commands: / or Ctrl+K or Alt+Shift+Z",
         "Create work item: C",
-        "Show or hide the sidebar: [",
-        "Keyboard shortcuts: ?",
+        "Show or hide the sidebar: [ or Ctrl+[",
+        "Keyboard shortcuts: ? or Ctrl+?",
         "Back: Alt+Left",
         "Forward: Alt+Right",
         "Close what is on top: Esc",
@@ -462,7 +462,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 39 + editor);
+    assert_eq!(labels(&mut app).len(), 41 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

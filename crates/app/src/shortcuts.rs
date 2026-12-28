@@ -127,6 +127,8 @@ pub const TABS: &str = "Tabs";
 pub const LIST: &str = "RowList";
 /// The key context of the details of a page: a list that Escape closes.
 pub const DETAILS: &str = "RowList PageDetails";
+/// The key context of a page with a caret in it. Escape takes that away.
+pub const CARET: &str = "RowList PageCaret";
 /// The key context of the versions of a page. Escape closes them.
 pub const HISTORY: &str = "PageHistory";
 /// The key context of tiles where the arrows go every way.
@@ -350,6 +352,11 @@ pub fn init(cx: &mut App) {
     bindings.push(KeyBinding::new("escape", NoAction, Some("ChartPoint")));
     bindings.push(KeyBinding::new("escape", NoAction, Some("PageDetails")));
     bindings.push(KeyBinding::new("escape", NoAction, Some(HISTORY)));
+    // On a Mac, the arrows with Option go by word there.
+    for key in ["escape", "alt-left", "alt-right"] {
+        let is_here = key == "escape" || cfg!(target_os = "macos");
+        bindings.extend(is_here.then(|| KeyBinding::new(key, NoAction, Some("PageCaret"))));
+    }
     // There it takes the selection away.
     bindings.push(KeyBinding::new("escape", NoAction, Some(SELECTED)));
     // A menu doesn't know these. They would move the keyboard to the list behind it, and then
@@ -364,6 +371,10 @@ pub fn init(cx: &mut App) {
     // Only what is in view is drawn there, and Tab has to go on to what is below it.
     bindings.push(KeyBinding::new("tab", TabInBacklog, Some(BACKLOG)));
     bindings.push(KeyBinding::new("shift-tab", BackInBacklog, Some(BACKLOG)));
+    // On a German keyboard Ctrl+Alt+8 types a `[`, and the last one wins.
+    let sidebar = everywhere::KEYS.shortcuts.iter();
+    let sidebar = sidebar.filter(|it| (it.action)().partial_eq(&ToggleSidebar));
+    bindings.extend(sidebar.map(|it| bind("[", it, cx)));
     cx.bind_keys(bindings);
 }
 

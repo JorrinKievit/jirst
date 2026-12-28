@@ -1,1 +1,1 @@
-Jira but in Rust, so hopefully faster
+Jira and Confluence but in Rust, so hopefully faster

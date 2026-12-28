@@ -99,6 +99,8 @@ pub(super) struct Copying<'a> {
     at: (usize, usize),
     plain: String,
     html: String,
+    /// Every line it came by, also what isn't selected.
+    lines: Option<Vec<(usize, String)>>,
 }
 
 impl<'a> Copying<'a> {
@@ -110,7 +112,27 @@ impl<'a> Copying<'a> {
             at: (0, 0),
             plain: String::new(),
             html: String::new(),
+            lines: None,
         }
+    }
+
+    /// The lines of a block that people see, with their number.
+    pub fn lines(
+        index: usize,
+        block: &Block,
+        around: &'a Around,
+        is_open: &dyn Fn(usize) -> bool,
+        cx: &'a App,
+    ) -> Vec<(usize, String)> {
+        let nowhere = Place {
+            block: 0,
+            line: 0,
+            letter: 0,
+        };
+        let mut all = Copying::new((nowhere, nowhere), around, cx);
+        all.lines = Some(Vec::new());
+        all.block(index, block, is_open);
+        all.lines.unwrap_or_default()
     }
 
     /// Takes what is selected of a block of the page. `is_open` says so of an expand, by the line
@@ -125,6 +147,9 @@ impl<'a> Copying<'a> {
     }
 
     fn line(&mut self, tag: &str, words: Words) {
+        if let Some(lines) = &mut self.lines {
+            lines.push((self.at.1, words.text().into()));
+        }
         let letters = letters_between(self.range, self.at, words.text());
         self.at.1 += 1;
         let Some(letters) = letters.filter(|it| !it.is_empty()) else {

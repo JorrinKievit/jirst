@@ -44,24 +44,48 @@ use crate::{
     ui::{Hint, problem, wrong},
 };
 
-actions!(wiki_create, [CreatePage]);
+actions!(wiki_create, [CreatePage, CreateLiveDoc, CreateBlogPost]);
 
 const KEY: &str = "Create a page";
+const LIVE_KEY: &str = "Create a live doc";
+const BLOG_KEY: &str = "Create a blog post";
 
 pub const KEYS: Keys = Keys {
     group: Group {
         name: "Create in Confluence",
-        shortcuts: &[Shortcut {
-            name: KEY,
-            side: Some(Side::Confluence),
-            place: Place::Main,
-            keys: &["c"],
-            action: || Box::new(CreatePage),
-        }],
+        shortcuts: &[
+            Shortcut {
+                name: KEY,
+                side: Some(Side::Confluence),
+                place: Place::Main,
+                keys: &["c"],
+                action: || Box::new(CreatePage),
+            },
+            Shortcut {
+                name: LIVE_KEY,
+                side: Some(Side::Confluence),
+                place: Place::Main,
+                keys: &["ctrl-shift-d"],
+                action: || Box::new(CreateLiveDoc),
+            },
+            Shortcut {
+                name: BLOG_KEY,
+                side: Some(Side::Confluence),
+                place: Place::Main,
+                keys: &["secondary-alt-shift-b"],
+                action: || Box::new(CreateBlogPost),
+            },
+        ],
     },
     act: |root, cx| {
         root.on_action(cx.listener(|shell, _: &CreatePage, window, cx| {
             shell.create_content(What::Page, None, window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &CreateLiveDoc, window, cx| {
+            shell.create_content(What::LiveDoc, None, window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &CreateBlogPost, window, cx| {
+            shell.create_content(What::BlogPost, None, window, cx);
         }))
     },
 };
@@ -695,6 +719,8 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         icon: what.look().0,
         keys: match what {
             What::Page => shortcuts::keys_named(KEY, true),
+            What::LiveDoc => shortcuts::keys_named(LIVE_KEY, true),
+            What::BlogPost => shortcuts::keys_named(BLOG_KEY, true),
             _ => None,
         },
         run: run(what),

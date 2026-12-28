@@ -511,3 +511,64 @@ fn many_pages(cx: &mut TestAppContext) {
     assert_eq!(here(&mut app), Screen::AllWork);
     assert_eq!(view(&mut app), was);
 }
+
+/// The keys that Confluence has for its screens.
+#[gpui_kit::test]
+fn keys_to_screens(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    app.click("side-confluence");
+    for (key, screen) in [
+        ("secondary-alt-g", Screen::Wiki(WikiScreen::Recent)),
+        ("secondary-alt-8", Screen::Wiki(WikiScreen::Starred)),
+        ("secondary-alt-h", Screen::Wiki(WikiScreen::Home)),
+        ("secondary-alt-o", Screen::Notifications),
+    ] {
+        press(&mut app, key);
+        assert_eq!(here(&mut app), screen, "{key}");
+    }
+    for (key, why) in [
+        ("ctrl-alt-f", "Open a page first"),
+        ("ctrl-shift-i", "Open a page first"),
+        ("secondary-alt-v", "Open a space first"),
+        ("f7", "Open a page first"),
+        ("ctrl-]", "Open a page first"),
+        ("ctrl-.", "Open a page first"),
+        ("secondary-shift-u", "Open a page first"),
+        ("t", "Open a page first"),
+        ("w", "Open a page first"),
+    ] {
+        with(&mut app, |shell, _, cx| shell.say("Before".into(), cx));
+        press(&mut app, key);
+        let said = with(&mut app, |shell, _, _| shell.last_said());
+        assert_eq!(said, why, "{key}");
+    }
+    // In Jira they do nothing.
+    app.click("side-jira");
+    let before = here(&mut app);
+    press(&mut app, "secondary-alt-g");
+    assert_eq!(here(&mut app), before);
+}
+
+/// On a German keyboard Ctrl+Alt+8 types a `[`, and that is for the sidebar.
+#[cfg(target_os = "windows")]
+#[gpui_kit::test]
+fn bracket_on_a_german_keyboard(cx: &mut TestAppContext) {
+    use gpui_kit::{KeyDownEvent, Keystroke, PlatformInput};
+    let mut app = open(cx);
+    app.click("side-confluence");
+    let before = here(&mut app);
+    app.window(|window, cx| {
+        let event = KeyDownEvent {
+            keystroke: Keystroke {
+                key_char: Some("[".into()),
+                ..Keystroke::parse("ctrl-alt-8").unwrap()
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(PlatformInput::KeyDown(event), cx);
+    });
+    assert_eq!(here(&mut app), before);
+    let is_hidden = with(&mut app, |shell, _, _| shell.is_sidebar_hidden);
+    assert!(is_hidden);
+}

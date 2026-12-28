@@ -51,6 +51,7 @@ use super::{
     page::Where,
     screens::WikiScreen,
     side::Side,
+    usual_keys,
 };
 use crate::{
     editor::{RichTextEvent, clipboard},
@@ -1542,6 +1543,15 @@ impl Render for FilesPage {
     }
 }
 
+/// The files of the page that someone reads.
+pub fn open_files(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let page = shell.read_page(window, cx);
+    if let Some(page) = page.filter(|it| it.read(cx).can_have_files()) {
+        let id = page.read(cx).id.to_string();
+        shell.go(Screen::Wiki(WikiScreen::PageFiles { id }), window, cx);
+    }
+}
+
 /// For the page or the space that someone looks at.
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
     if shell.screens.side() != Side::Confluence {
@@ -1554,13 +1564,8 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         all.push(Command {
             name: "Files of this page".into(),
             icon: IconName::Paperclip,
-            keys: None,
-            run: |shell, window, cx| {
-                if let Some(page) = shell.read_page(window, cx) {
-                    let id = page.read(cx).id.to_string();
-                    shell.go(Screen::Wiki(WikiScreen::PageFiles { id }), window, cx);
-                }
-            },
+            keys: Some(usual_keys::FILES),
+            run: open_files,
         });
     }
     if pages.any(|it| it.read(cx).may_add_files()) {

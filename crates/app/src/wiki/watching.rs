@@ -31,6 +31,7 @@ use super::{
     pick::{self, PickList},
     rows::Rows,
     side::Side,
+    usual_keys,
 };
 use crate::{
     shell::Shell,
@@ -472,19 +473,13 @@ pub const KEYS: Keys = Keys {
             name: NAME,
             side: Some(Side::Confluence),
             place: Place::Main,
-            keys: &["w"],
+            keys: &["w", "secondary-alt-w"],
             action: || Box::new(Watch),
         }],
     },
     act: |root, cx| {
         root.on_action(cx.listener(|shell, _: &Watch, window, cx| {
-            let page = shell.read_page(window, cx).map(|it| it.read(cx).id);
-            let target = page.and_then(|id| shell.target(id));
-            match target {
-                Some(it) if it.is_unpublished() => shell.say("Publish this first".into(), cx),
-                Some(it) => open(shell, it.content.id, window, cx),
-                None => cx.propagate(),
-            }
+            usual_keys::press(IconName::Eye, shell, window, cx);
         }))
     },
 };

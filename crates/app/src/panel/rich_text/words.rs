@@ -1,13 +1,13 @@
 //! One piece of text on screen: words in their own style, links, and selecting with the mouse.
 
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use chrono::NaiveDate;
 use gpui_kit::{
     AnyElement, App, Bounds, CursorStyle, Div, Element, ElementId, Entity, FontStyle, FontWeight,
     GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
     MouseButton, Pixels, Point, Role, SharedString, Stateful, StrikethroughStyle, StyledText,
-    Subscription, TextAlign, TextLayout, UnderlineStyle, Window,
+    Subscription, TextAlign, TextLayout, UnderlineStyle, Window, WrappedLineLayout,
     base::{
         A11yDisabledExt, TestSupportExt, TextSelection, TextSelectionHandle,
         TextSelectionRegistration, TextSelectionRun,
@@ -23,7 +23,9 @@ use jirst_core::{
 };
 
 use super::{
-    Beside, BesideFn, Open, OpenFn, address, cut,
+    Beside, BesideFn, Open, OpenFn, address,
+    caret::caret_bounds,
+    cut,
     reader::{Drawn, Reader},
 };
 use crate::{
@@ -659,18 +661,26 @@ impl Line {
         let selected = reader.selected_in(page.at, &self.text);
         let run = TextSelectionRun::new(self.text.clone(), layout.clone(), bounds);
         let seen = bounds.intersect(&window.content_mask().bounds);
-        if seen.size.width > px(0.) && seen.size.height > px(0.) {
-            reader.draws(Drawn {
-                at: page.at,
-                run,
-                layout,
-                align: self.align,
-                seen,
-            });
-        }
+        let caret = reader.caret_in(page.at, window);
+        let caret = caret.and_then(|letter| self.caret(letter));
+        reader.draws(Drawn {
+            at: page.at,
+            run,
+            layout,
+            align: self.align,
+            seen,
+        });
         for row in selected.iter().flat_map(|letters| self.rows(letters)) {
             window.paint_quad(fill(row, selection(cx)));
         }
+        if let Some(caret) = caret {
+            window.paint_quad(fill(caret, cx.roles().text));
+        }
+    }
+
+    fn caret(&self, letter: usize) -> Option<Bounds<Pixels>> {
+        let layout = self.styled.layout();
+        caret_bounds(&text_rows(layout, self.align), letter, layout.line_height())
     }
 
     fn link_targets(&self, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
@@ -867,6 +877,63 @@ fn rows(
     boxes
 }
 
+/// One row of a text as it was drawn.
+pub(super) struct Row {
+    pub letters: Range<usize>,
+    pub top: Pixels,
+    /// Whether the line ends here. Otherwise it goes on in the next row.
+    pub is_last: bool,
+    left: Pixels,
+    line: Arc<WrappedLineLayout>,
+    line_start: usize,
+}
+
+impl Row {
+    /// How far its first letter is from the start of the line.
+    fn before(&self) -> Pixels {
+        let start = self.letters.start - self.line_start;
+        self.line.unwrapped_layout.x_for_index(start)
+    }
+
+    pub fn x_of(&self, letter: usize) -> Pixels {
+        let letter = letter.saturating_sub(self.line_start);
+        self.left + self.line.unwrapped_layout.x_for_index(letter) - self.before()
+    }
+
+    pub fn letter_at(&self, x: Pixels) -> usize {
+        let text = &self.line.unwrapped_layout;
+        self.line_start + text.closest_index_for_x(x - self.left + self.before())
+    }
+}
+
+/// All rows of a text, from the top.
+pub(super) fn text_rows(layout: &TextLayout, align: Align) -> Vec<Row> {
+    let bounds = layout.bounds();
+    let mut all = Vec::new();
+    let (mut top, mut line_start) = (bounds.top(), 0);
+    for line in layout.line_layouts() {
+        let text = &line.unwrapped_layout;
+        let ends = line.wrap_boundaries.iter();
+        let ends = ends.map(|end| text.runs[end.run_ix].glyphs[end.glyph_ix].index);
+        let mut start = 0;
+        for end in ends.chain([line.len()]) {
+            let width = text.x_for_index(end) - text.x_for_index(start);
+            all.push(Row {
+                letters: line_start + start..line_start + end,
+                top,
+                is_last: end == line.len(),
+                left: bounds.left() + shift(align, bounds.size.width, width),
+                line: line.clone(),
+                line_start,
+            });
+            start = end;
+            top += layout.line_height();
+        }
+        line_start += line.len() + 1;
+    }
+    all
+}
+
 /// How far a row is from the left edge.
 fn shift(align: Align, room: Pixels, row: Pixels) -> Pixels {
     match align {
@@ -967,6 +1034,11 @@ impl Element for Line {
             let selected = reader.selected_in(page.at, &self.text);
             for row in selected.iter().flat_map(|letters| self.rows(letters)) {
                 reader.selection_is_at(row, view);
+            }
+            if let Some(caret) = reader.caret_to_show(page.at)
+                && let Some(bounds) = self.caret(caret)
+            {
+                window.request_autoscroll(reader.caret_came(bounds));
             }
         }
         (hitbox, self.link_targets(window, cx))

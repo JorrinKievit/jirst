@@ -966,3 +966,19 @@ fn from_the_tree(cx: &mut TestAppContext) {
     assert_eq!(row(&mut app, post).unwrap().kind, Kind::Blog);
     assert!(row(&mut app, id).is_none(), "the empty one is gone");
 }
+
+#[gpui_kit::test]
+fn keys_of_confluence(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    go(&mut app, 2);
+    press(&mut app, "ctrl-shift-d");
+    settle(&mut app);
+    let live = main(&mut app).unwrap();
+    assert!(is_new(live) && row(&mut app, live).unwrap().live);
+    go(&mut app, 2);
+    settle(&mut app);
+    press(&mut app, "secondary-alt-shift-b");
+    settle(&mut app);
+    let post = main(&mut app).unwrap();
+    assert_eq!(row(&mut app, post).unwrap().kind, Kind::Blog);
+}

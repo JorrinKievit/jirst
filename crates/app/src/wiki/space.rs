@@ -27,7 +27,7 @@ use jirst_core::{
 
 use super::{
     copy::WikiCopy, links::with_shell, page::PageView, screens::WikiScreen,
-    space_settings::settings,
+    space_settings::settings, usual_keys,
 };
 use crate::{
     palette::Command,
@@ -533,7 +533,7 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
             all.push(Command {
                 name: "Open the overview of this space".into(),
                 icon: IconName::BookOpen,
-                keys: None,
+                keys: Some(usual_keys::OVERVIEW),
                 run: |shell, window, cx| shell.open_part(overview, window, cx),
             });
         }
@@ -578,6 +578,15 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
 }
 
 impl Shell {
+    /// For a key.
+    pub(super) fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = self.wiki.tree.as_ref();
+        if tree.is_none_or(|it| it.read(cx).space().is_none()) {
+            return self.say("Open a space first".into(), cx);
+        }
+        self.open_part(overview, window, cx);
+    }
+
     /// Of the space in the sidebar.
     fn open_part(&mut self, to: fn(u64) -> Screen, window: &mut Window, cx: &mut Context<Self>) {
         let tree = self.wiki.tree.as_ref();
@@ -587,7 +596,7 @@ impl Shell {
     }
 
     /// After the palette the arrow keys are for what it opened.
-    fn go_and_focus(&mut self, to: Screen, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_and_focus(&mut self, to: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.go(to, window, cx);
         if let Some(focus) = self
             .wiki_focus(cx)

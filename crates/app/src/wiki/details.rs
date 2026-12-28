@@ -45,6 +45,7 @@ use super::{
     page::{PageView, has_text},
     page_files::is_stopped,
     rows::{EDGE, Rows, row},
+    usual_keys,
 };
 use crate::{
     charts::{BarChart, ChartColour, ChartState, Series},
@@ -832,14 +833,17 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         }
         .into(),
         icon: IconName::Info,
-        keys: None,
-        run: |shell, window, cx| {
-            let page = shell.read_page(window, cx);
-            if let Some(page) = page.filter(|it| it.read(cx).can_have_details()) {
-                page.update(cx, |page, cx| page.toggle_details(window, cx));
-            }
-        },
+        keys: Some(usual_keys::DETAILS),
+        run: turn,
     }]
+}
+
+/// Shows the details of the page that someone reads, or hides them.
+pub fn turn(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let page = shell.read_page(window, cx);
+    if let Some(page) = page.filter(|it| it.read(cx).can_have_details()) {
+        page.update(cx, |page, cx| page.toggle_details(window, cx));
+    }
 }
 
 /// The whole panel. `is_over` when it lies on the text.

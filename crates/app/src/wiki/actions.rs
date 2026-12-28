@@ -52,7 +52,7 @@ use super::{
     space_settings::{SettingsView, settings},
     status, title_look,
     trash::{TrashView, is_of_trash},
-    tree_menu, watching,
+    tree_menu, usual_keys, watching,
 };
 use crate::{
     message::Notification, palette::Command, releases::OFFLINE, screens::Screen, shell::Shell,
@@ -504,8 +504,19 @@ pub fn items(
 }
 
 fn run_at<const AT: usize>(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    run_action(&ACTIONS[AT], shell, window, cx);
+}
+
+/// For a key: does the action with this icon.
+pub fn press(icon: IconName, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    if let Some(action) = ACTIONS.iter().find(|it| it.icon == icon) {
+        run_action(action, shell, window, cx);
+    }
+}
+
+fn run_action(action: &Action, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     if let Some(page) = shell.read_page(window, cx) {
-        let (id, action) = (page.read(cx).id, &ACTIONS[AT]);
+        let id = page.read(cx).id;
         // It can have changed since the palette opened.
         let is_offline = shell.is_offline();
         let why = page.read(cx).about.as_ref().and_then(|it| {
@@ -559,7 +570,13 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
             all.push(Command {
                 name: format!("This page: {name}").into(),
                 icon: action.icon,
-                keys: (action.icon == IconName::Eye).then_some(watching::NAME),
+                keys: match action.icon {
+                    IconName::Eye => Some(watching::NAME),
+                    IconName::Star => Some(usual_keys::STAR),
+                    IconName::Share2 => Some(usual_keys::SHARE),
+                    IconName::Tag => Some(usual_keys::LABELS),
+                    _ => None,
+                },
                 run,
             });
         }

@@ -284,7 +284,7 @@ fn overlapping(cx: &mut TestAppContext) {
     press(&mut app, "secondary-alt-n");
     settle(&mut app);
     assert_eq!(opened(&mut app), Some(102));
-    press(&mut app, "secondary-alt-p");
+    press(&mut app, "ctrl-,");
     settle(&mut app);
     assert_eq!(opened(&mut app), Some(101));
     assert!(has_card_focus(&mut app));
@@ -493,7 +493,7 @@ fn hundred_threads(cx: &mut TestAppContext) {
     click_id(&mut app, "order-comments");
     click_in_menu(&mut app, "As on the page");
     settle(&mut app);
-    press(&mut app, "secondary-alt-p");
+    press(&mut app, "ctrl-,");
     settle(&mut app);
     assert_eq!(opened(&mut app), Some(1000 - 79));
     assert!(is_on_screen(
@@ -1098,4 +1098,70 @@ fn spoken(cx: &mut TestAppContext) {
     settle(&mut app);
     assert!(has_label(&mut app, "Comments on: Line 3"));
     let _ = top(&mut app);
+}
+
+/// Without a mouse, from the page to the comment and back.
+#[gpui_kit::test]
+fn comment_with_only_the_keyboard(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    resize(&mut app, 1600., 800.);
+    go(&mut app, 2);
+    press(&mut app, "f7");
+    settle(&mut app);
+    assert!(has_page_focus(&mut app));
+    assert!(last_said(&mut app).starts_with("Shift and the arrows"));
+    press(&mut app, "down");
+    press(&mut app, "home");
+    press(&mut app, "shift-end");
+    settle(&mut app);
+    assert!(is_on_screen(&mut app, "comment-on-words"));
+    let chosen = on_page(&mut app, |page, cx| page.reader.read(cx).selection(cx));
+    let chosen = chosen.unwrap().plain;
+    press(&mut app, "secondary-alt-c");
+    settle(&mut app);
+    type_text(&mut app, "From the keyboard");
+    press(&mut app, "secondary-enter");
+    settle(&mut app);
+    assert_eq!(said(&mut app).len(), 1);
+    assert!(has_label(&mut app, &format!("Comment on: {chosen}")));
+}
+
+/// A page that went away says that, for each kind of key.
+#[gpui_kit::test]
+fn keys_on_a_page_that_is_gone(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    go(&mut app, 2);
+    says(&mut app, WikiEvent::Gone(vec![2]));
+    settle(&mut app);
+    for key in ["f7", "ctrl-alt-f", "ctrl-alt-a", "secondary-alt-s", "t"] {
+        with(&mut app, |shell, _, cx| shell.say("Before".into(), cx));
+        press(&mut app, key);
+        let said = last_said(&mut app);
+        assert_eq!(said, "This is gone, or you can't see it", "{key}");
+    }
+}
+
+/// The keys that Confluence has for the comments.
+#[gpui_kit::test]
+fn keys_of_confluence(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    resize(&mut app, 1600., 800.);
+    go(&mut app, 2);
+    press(&mut app, "secondary-shift-u");
+    settle(&mut app);
+    assert_eq!(
+        last_said(&mut app),
+        "This is the first time that you are here"
+    );
+    talked(&mut app);
+    press(&mut app, "ctrl-.");
+    settle(&mut app);
+    let first = opened(&mut app);
+    assert!(first.is_some());
+    press(&mut app, "ctrl-]");
+    settle(&mut app);
+    assert!(is_on_screen(&mut app, "comments-panel"));
+    press(&mut app, "ctrl-]");
+    settle(&mut app);
+    assert!(!is_on_screen(&mut app, "comments-panel"));
 }

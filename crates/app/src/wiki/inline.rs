@@ -42,10 +42,14 @@ use super::{
     page::{PageView, has_text},
     rows::Rows,
     side::Side,
+    usual_keys,
 };
 use crate::{
     palette::Command,
-    panel::{rich_text::Commented, when},
+    panel::{
+        rich_text::{Commented, Reader},
+        when,
+    },
     shell::{LocalCopy, Shell},
     shortcuts::{self, Group, Shortcut},
     theme::{ActiveRoles, inner_ring, lifted_shadow},
@@ -64,13 +68,30 @@ const ABOVE: Pixels = px(6.);
 
 actions!(
     comments_on_a_page,
-    [CommentOnWords, NextComment, PreviousComment]
+    [
+        SelectWords,
+        CommentOnWords,
+        NextComment,
+        PreviousComment,
+        NextUnread,
+        ShowComments
+    ]
 );
+
+const SELECT: &str = "Select words with the keyboard";
+const PANEL_KEY: &str = "Show or hide the comments";
 
 pub const KEYS: Keys = Keys {
     group: Group {
         name: "Comments on a page",
         shortcuts: &[
+            Shortcut {
+                name: SELECT,
+                side: Some(Side::Confluence),
+                place: shortcuts::Place::Main,
+                keys: &["f7"],
+                action: || Box::new(SelectWords),
+            },
             Shortcut {
                 name: "Comment on the selected words",
                 side: Some(Side::Confluence),
@@ -82,15 +103,29 @@ pub const KEYS: Keys = Keys {
                 name: "Next comment in the text",
                 side: Some(Side::Confluence),
                 place: shortcuts::Place::Main,
-                keys: &["secondary-alt-n"],
+                keys: &["ctrl-.", "secondary-alt-n"],
                 action: || Box::new(NextComment),
             },
             Shortcut {
                 name: "Previous comment in the text",
                 side: Some(Side::Confluence),
                 place: shortcuts::Place::Main,
-                keys: &["secondary-alt-p"],
+                keys: &["ctrl-,"],
                 action: || Box::new(PreviousComment),
+            },
+            Shortcut {
+                name: "Next new comment",
+                side: Some(Side::Confluence),
+                place: shortcuts::Place::Main,
+                keys: &["secondary-shift-u"],
+                action: || Box::new(NextUnread),
+            },
+            Shortcut {
+                name: PANEL_KEY,
+                side: Some(Side::Confluence),
+                place: shortcuts::Place::Main,
+                keys: &["ctrl-]"],
+                action: || Box::new(ShowComments),
             },
         ],
     },
@@ -104,6 +139,15 @@ pub const KEYS: Keys = Keys {
         .on_action(cx.listener(|shell, _: &PreviousComment, window, cx| {
             shell.in_comments(|page, _, cx| page.step_comment(false, cx), window, cx);
         }))
+        .on_action(cx.listener(|shell, _: &SelectWords, window, cx| {
+            shell.in_comments(PageView::select_with_keyboard, window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &NextUnread, window, cx| {
+            shell.in_comments(|page, _, cx| page.next_unread(cx), window, cx);
+        }))
+        .on_action(cx.listener(|shell, _: &ShowComments, window, cx| {
+            shell.in_comments(PageView::toggle_comments, window, cx);
+        }))
     },
 };
 
@@ -114,13 +158,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = self.read_page(window, cx);
-        let Some(page) = page.filter(|it| it.read(cx).can_have_comments()) else {
-            return cx.propagate();
+        let can: fn(&PageView) -> bool = PageView::can_have_comments;
+        let why_not = "Only a page or blog post that you read has comments";
+        let run = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            let Some(page) = shell.read_page(window, cx) else {
+                return;
+            };
+            window.defer(cx, move |window, cx| {
+                page.update(cx, |page, cx| act(page, window, cx));
+            });
         };
-        window.defer(cx, move |window, cx| {
-            page.update(cx, |page, cx| act(page, window, cx));
-        });
+        usual_keys::on_page(self, (can, why_not), run, window, cx);
     }
 }
 
@@ -215,6 +263,16 @@ fn place_of(thread: &Thread) -> Option<&Range<usize>> {
         Stand::Open(it) | Stand::Resolved(Some(it)) => Some(it),
         _ => None,
     }
+}
+
+/// What is about all of the page, or lost its words, comes after the text.
+fn in_order_of_page(thread: &Thread) -> (bool, bool, Option<usize>) {
+    let place = place_of(thread);
+    (
+        place.is_none(),
+        thread.stand == Stand::Footer,
+        place.map(|it| it.start),
+    )
 }
 
 fn is_resolved(thread: &Thread) -> bool {
@@ -470,6 +528,41 @@ impl PageView {
         self.talks.focuses_thread = true;
     }
 
+    /// Goes to the next comment of someone else since the last visit, in the order of the page.
+    fn next_unread(&mut self, cx: &mut Context<Self>) {
+        let is_new =
+            |it: &&Thread| comments(it).any(|it| self.talks.is_unread(&it.comment, &self.me));
+        let mut all: Vec<&Thread> = self.talks.all.iter().filter(is_new).collect();
+        // As in the panel.
+        all.sort_by_key(|it| in_order_of_page(it));
+        let all: Vec<u64> = all.iter().map(|it| it.first.comment.id).collect();
+        let now = self
+            .talks
+            .open
+            .and_then(|open| all.iter().position(|it| *it == open));
+        let next = now.map_or(0, |at| (at + 1) % all.len());
+        let Some(next) = all.get(next) else {
+            return self.say(Filter::Unread.nothing(&self.talks), cx);
+        };
+        self.talks.forget_found();
+        self.open_thread(*next, true, cx);
+        self.talks.focuses_thread = true;
+    }
+
+    /// A caret in the text, to select words with. Pressed again, it goes away.
+    fn select_with_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = shortcuts::spoken("secondary-alt-c");
+        let text = match Reader::turn_caret(&self.reader, window, cx) {
+            None => "There is no text in view to select".into(),
+            Some(false) => return,
+            Some(true) if self.talks.may_write => {
+                format!("Shift and the arrows select words, {keys} comments on them. Esc stops.")
+            }
+            Some(true) => "Shift and the arrows select words. Esc stops.".into(),
+        };
+        self.say(text, cx);
+    }
+
     /// "Comment" on what is selected.
     pub(super) fn comment_on_words(&mut self, cx: &mut Context<Self>) {
         if !self.talks.may_write {
@@ -555,15 +648,7 @@ impl PageView {
         });
         let last = |it: &Thread| comments(it).map(|it| it.comment.at).max();
         match panel.order {
-            // What is about all of it, or lost its words, comes after the text.
-            Order::OnPage => all.sort_by_key(|it| {
-                let place = place_of(it);
-                (
-                    place.is_none(),
-                    it.stand == Stand::Footer,
-                    place.map(|it| it.start),
-                )
-            }),
+            Order::OnPage => all.sort_by_key(|it| in_order_of_page(it)),
             Order::Newest => all.sort_by_key(|it| Reverse(last(it))),
             Order::Oldest => all.sort_by_key(|it| it.first.comment.at),
         }
@@ -1041,9 +1126,17 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         }
         .into(),
         icon: IconName::MessageSquare,
-        keys: None,
+        keys: Some(PANEL_KEY),
         run: |shell, window, cx| shell.in_comments(PageView::toggle_comments, window, cx),
     }];
+    all.push(Command {
+        name: SELECT.into(),
+        icon: IconName::TextCursorInput,
+        keys: Some(SELECT),
+        run: |shell, window, cx| {
+            shell.in_comments(PageView::select_with_keyboard, window, cx);
+        },
+    });
     let can_write =
         |it: &&PageView| it.talks.may_write && it.reader.read(cx).selection(cx).is_some();
     if pages.iter().any(can_write) {

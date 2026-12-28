@@ -284,7 +284,13 @@ impl Render for SignIn {
                         .gap_4()
                         .pb_2()
                         .child(img(LOGO).size_10())
-                        .child(title("Sign in to Jira")),
+                        .child(title("Sign in to your Atlassian site"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(roles.text_muted)
+                                .child("For Jira, and for Confluence when your site has it."),
+                        ),
                 ),
             })
             .child(form)
@@ -444,7 +450,8 @@ impl Render for ChooseSpaces {
         let explanation = format!(
             "This site has more than {} work items, too many to copy all of them. \
              Search and boards will only cover the spaces you choose. \
-             To choose others later, sign out and in again.",
+             To choose others later, sign out and in again. \
+             This changes nothing about Confluence.",
             thousands(LARGE_SITE)
         );
         let label = match self.chosen.len() {
@@ -482,7 +489,7 @@ impl Render for ChooseSpaces {
             .w(px(480.))
             // In a low window the list shrinks, so the buttons stay in view.
             .min_h_0()
-            .child(title("Choose spaces to copy"))
+            .child(title("Choose Jira spaces to copy"))
             .child(
                 div()
                     .text_sm()

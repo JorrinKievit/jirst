@@ -364,6 +364,45 @@ Split off from task 12, so that this is built while other blocks still run.
 - **Keyboard shortcuts of Confluence** (F217): each key on the help page `keyboard-shortcuts-markdown-and-autocomplete` works, or the list says what is used here and why.
 - Small jobs that nobody had: a line in the README, the texts of the first start, which say only Jira.
 
+**Decided while building**
+- F7 puts a caret in the text of a page, as in browsers. The arrows, Home and End move it, with Ctrl by word or to the end of the page, and Shift selects. It starts at what the mouse selected, or at the first letter in view. After scrolling away it goes on from what is in view. F7, Escape or a press with the mouse ends it.
+- It is off until someone asks for it, because without a caret the arrows scroll, and people read more than they select.
+- It goes through the lines in the order of the text, which is also the order of what is selected. So in a table the line below is the next cell. Down to a line that was never drawn goes to its first letter.
+- Text that isn't shown, such as the table of a chart or a hidden excerpt, has no place for the caret. It goes on in the direction of the key, and what is selected goes over it. Whether text is shown is only known once its block was drawn, so a frame later it moves on by itself.
+- A long line of code scrolls sideways only with the mouse, so the caret can be out of view at its end. What is selected is right.
+- A screen reader hears the letter, word or line that the caret comes to, or what is selected.
+- The first start says "your Atlassian site", because Confluence is optional. Choosing spaces on a large site is only about Jira, and says so.
+- Keys of Confluence work only on its side, and not while someone types or a menu is open, like all others in Jirst.
+- Ctrl+Alt+P was "Previous comment" and is free now for presenter mode (C47). Ctrl+, does it.
+
+**Help** (`keyboard-shortcuts-markdown-and-autocomplete`), read on 2026-12-28. The formatting keys, `/`, `:`, `@`, `{` and Markdown are in the table of C49 in [plan 42](2026-12-27-42-confluence-writing.md).
+
+| In Confluence | Here |
+|---|---|
+| The list from the menu, with Shift+? and Ctrl+?, and Ctrl+/ while editing | Built |
+| The list has the keys of your own system, by group | Built, with those of the editor below those of the screens |
+| Turn off only the general keys | "Use keyboard shortcuts" turns off those that type a character, on both sides |
+| Notifications Ctrl+Alt+O, For you H, Recent G, Starred 8, Overview V | Built |
+| Search with Alt+Shift+Z | Built, next to `/` and Ctrl+K |
+| Show or hide the sidebar with Ctrl+[ | Built, next to `[` |
+| Undo and redo | Built in the editor. Elsewhere "Undo" is in the message about what you did |
+| Create a page with Win+Alt+C | `C`. Keys with Win are for Windows |
+| Live doc Ctrl+Shift+D, blog post Ctrl+Alt+Shift+B | Built |
+| Edit `E`, publish Ctrl+Enter, with a comment Ctrl+Shift+Enter, find Ctrl+F | Built before |
+| Comment Ctrl+Alt+C, next Ctrl+., previous Ctrl+,, next unread Ctrl+Shift+U | Built |
+| Ctrl+] for the comments in the text, and for the panel with comments | The panel. Its menu and the palette hide the colours |
+| Watch Ctrl+Alt+W, share S, labels A, star F, details Ctrl+Shift+I | Built. Sharing is by email, as in the menu |
+| Files with Win+Alt+T | `T`, for the same reason as `C` |
+| Presenter mode Ctrl+Alt+P | C47 |
+| Select comment Ctrl+Alt+E | Left out: Ctrl+. opens a comment with the keyboard in it. While editing the key aligns |
+| Focus the handle of a table with Ctrl+Alt+Shift+R | Opens "Column width", which does the same with a number |
+| Select a row or column with Ctrl+Alt+Shift and an arrow | Left out: in Jira's editor these move a row or column, and one key does one thing in both. Shift and the arrows select cells |
+| Rows and columns before and after, cell options with Shift+F10 | Built before |
+| Rovo with Ctrl+Win+. | Left out |
+| Keys for whiteboards | Whiteboards open in the browser |
+
+Tests: `select_with_the_keyboard`, `select_by_word_and_to_the_end`, `caret_at_what_the_mouse_selected`, `caret_past_what_is_not_shown`, `escape_on_a_link_beside_a_caret`, `keys_of_a_page`, `comment_with_only_the_keyboard`, `keys_of_confluence`, `keys_to_screens`, `dialog_lists_them`, `every_key_does_one_thing`.
+
 ## Five cases that must not go wrong
 
 1. You select 300 pages, press "Trash" and see that it was the wrong space. "Undo" brings back all of them, each in its place.

@@ -250,7 +250,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F214 | All spaces, categories and archived spaces | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/navigate-spaces/) |
 | F215 | Overview and blog of a space | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/set-up-your-space-homepage/) |
 | F216 | Shortcuts of a space and your own order of the sidebar | 6 | Jirst setting | done | [page](https://support.atlassian.com/confluence-cloud/docs/what-is-the-new-navigation-in-confluence/) |
-| F217 | Keyboard shortcuts of Confluence | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/keyboard-shortcuts-markdown-and-autocomplete/) |
+| F217 | Keyboard shortcuts of Confluence | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/keyboard-shortcuts-markdown-and-autocomplete/) |
 | F218 | Quick search | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/search-for-pages-and-posts/) |
 | F219 | Advanced search with filters | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/confluence-search-syntax/) |
 | F220 | Browse labels | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-labels-to-organize-your-content/) |
