@@ -4,6 +4,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [feat/releases-auto-update] # temporary
   workflow_dispatch:
 permissions:
   contents: read
