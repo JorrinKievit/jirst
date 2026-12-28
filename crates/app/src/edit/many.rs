@@ -19,7 +19,7 @@ use gpui_kit::{
     base::{ElementExt, TestSupportExt},
     component::{
         Sizable, WindowExt,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonVariant, ButtonVariants},
         dialog::DialogEntrance,
         h_flex,
         menu::{PopupMenu, PopupMenuItem},
@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 use super::{
     What,
     assignee::People,
-    comment::{DISCARD, confirm},
+    comment::{DISCARD, confirm, question},
     drop,
     form::Asked,
     status,
@@ -47,6 +47,7 @@ use super::{
     why,
 };
 use crate::{
+    agents::is_agent,
     board::cannot_go,
     shell::{Shell, thousands},
     theme::ActiveRoles,
@@ -713,7 +714,18 @@ impl Shell {
             move |who: Option<Person>, window: &mut Window, cx: &mut App| {
                 let _ = shell.update(cx, |shell, cx| {
                     shell.close_floating(window, cx);
-                    shell.assign_all(items.clone(), who, cx);
+                    let steps = shell.assignments(&items, who.clone(), cx);
+                    let is_agent = who.as_ref().is_some_and(|it| is_agent(&it.id, cx));
+                    if !is_agent || steps.len() < 2 {
+                        return shell.save_all(steps, cx);
+                    }
+                    let title = format!("This can start {} agent sessions", steps.len());
+                    let weak = cx.weak_entity();
+                    let act = move |_: &mut Window, cx: &mut App| {
+                        let _ = weak.update(cx, |shell, cx| shell.save_all(steps.clone(), cx));
+                    };
+                    let buttons = ("Assign", "Cancel", ButtonVariant::Primary);
+                    question(title, buttons, act, window, cx);
                 });
             },
         );
@@ -729,8 +741,14 @@ impl Shell {
         to: Option<Person>,
         cx: &mut Context<Self>,
     ) {
+        let steps = self.assignments(&items, to, cx);
+        self.save_all(steps, cx);
+    }
+
+    /// What changes when these go to someone.
+    fn assignments(&self, items: &[u64], to: Option<Person>, cx: &mut Context<Self>) -> Vec<Step> {
         let id = |person: &Option<Person>| person.as_ref().map(|it| it.id.clone());
-        let steps = self.allowed(&items, |may| may.assign, cx);
+        let steps = self.allowed(items, |may| may.assign, cx);
         let steps = steps.into_iter().filter_map(|item| {
             let from = Person::of(&item.fields["assignee"]);
             let to = to.clone();
@@ -740,7 +758,7 @@ impl Shell {
                 after: Vec::new(),
             })
         });
-        self.save_all(steps.collect(), cx);
+        steps.collect()
     }
 
     /// Starts or stops watching.

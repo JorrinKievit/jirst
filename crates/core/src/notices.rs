@@ -18,7 +18,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    adf, duration,
+    adf,
+    agents::{
+        self, State,
+        sync::{CAUGHT_UP, known_agents},
+    },
+    duration,
     edits::{Change, Edit, EditState, Person, edits_of, is_new},
     facts,
     log::{Entry, Fields, Logged, entries_of, ids_in},
@@ -54,6 +59,10 @@ pub enum NoticeKind {
     Changed,
     Attached,
     Unassigned,
+    /// An agent that this person started finished, failed or needs them.
+    Agent {
+        session: String,
+    },
     /// On a page or blog post of Confluence.
     Page(News),
 }
@@ -141,6 +150,7 @@ pub struct Wishes {
     pub changed: Wish,
     pub attached: Wish,
     pub unassigned: Wish,
+    pub agents: Wish,
     /// Whether the desktop shows the summary and the text of a comment.
     pub details: bool,
     /// What someone chose for one space, by its id. Of these, only the wishes per kind count.
@@ -158,6 +168,7 @@ impl Default for Wishes {
             changed: Wish::List,
             attached: Wish::List,
             unassigned: Wish::List,
+            agents: Wish::ListAndDesktop,
             details: true,
             spaces: BTreeMap::new(),
         }
@@ -188,6 +199,7 @@ impl Wishes {
             NoticeKind::Changed => self.changed,
             NoticeKind::Attached => self.attached,
             NoticeKind::Unassigned => self.unassigned,
+            NoticeKind::Agent { .. } => self.agents,
             // Those have wishes of their own, see `wiki::notices::Wishes`.
             NoticeKind::Page(_) => Wish::Nothing,
         }
@@ -337,6 +349,49 @@ impl Reader<'_> {
             });
         }
         all
+    }
+
+    /// What the agents that this person started tell. It goes by the session, because Jira doesn't
+    /// count what an agent does as a change of the work item.
+    fn told_by_agents(
+        &self,
+        before: Option<&WorkItem>,
+        after: &WorkItem,
+        name: impl Fn(&str) -> String,
+    ) -> Vec<Notice> {
+        let old = before.map(agents::of).unwrap_or_default();
+        let mut all = agents::of(after);
+        all.retain(|it| {
+            let is_mine = it.by.as_deref() == Some(self.me);
+            let was = old.iter().find(|old| old.id == it.id);
+            is_mine && it.changed > self.since && was.is_none_or(|was| was.changed < it.changed)
+        });
+        let told = all.into_iter().filter_map(|it| {
+            let words = match it.state {
+                State::Working => return None,
+                State::NeedsInput => "needs input",
+                State::Finished => "finished",
+                State::Failed => "failed",
+            };
+            Some(Notice {
+                // It can need input more than once.
+                id: format!("agent:{}:{}", it.id, it.changed.timestamp_millis()),
+                item: after.id,
+                kind: NoticeKind::Agent {
+                    session: (*it.id).into(),
+                },
+                by: Some(Person {
+                    id: (*it.agent).into(),
+                    name: name(&it.agent),
+                    email: None,
+                }),
+                at: it.changed,
+                words: words.into(),
+                direct: true,
+                read: false,
+            })
+        });
+        told.collect()
     }
 
     /// What the history of a work item tells. `last` is when it was updated in the version for
@@ -710,7 +765,12 @@ pub(crate) fn on_version(
         since,
         own: *OWN_CHANGES,
     };
-    let told = reader.told_by_texts(before.as_ref(), after, wrote);
+    let mut told = reader.told_by_texts(before.as_ref(), after, wrote);
+    // Until sync caught up, it can't tell what is new from what an older Jirst didn't notice.
+    if !agents::of(after).is_empty() && read_setting(change, CAUGHT_UP)?.is_some() {
+        let known = known_agents(change)?;
+        told.extend(reader.told_by_agents(before.as_ref(), after, |id| known.name_of(id)));
+    }
     keep(change, space_of(after), &told)?;
 
     let id = after.id as i64;
@@ -720,6 +780,10 @@ pub(crate) fn on_version(
         .prepare_cached(sql)?
         .query_row([id], |row| row.get(0))
         .optional()?;
+    if done.is_none() && was == Some(after.updated.timestamp_millis()) {
+        // Such as what an agent did. Its history has nothing new.
+        return Ok(());
+    }
     let was_mine = before.as_ref().is_some_and(|it| is(it, "assignee", me));
     // An earlier version still waits for its history, and that can say that it was taken away.
     let waits = done.is_some_and(|done| done != was);

@@ -7,8 +7,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::facts;
+use crate::{facts, model::WorkItem};
 
+mod columns;
+pub mod sync;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -101,6 +103,14 @@ pub fn read(field: &Value) -> Option<Vec<Session>> {
     let mut all: Vec<Session> = field.as_array()?.iter().filter_map(Session::of).collect();
     all.sort_by_key(|it| std::cmp::Reverse(it.changed));
     Some(all)
+}
+
+/// The sessions of a work item.
+pub fn of(item: &WorkItem) -> Vec<Session> {
+    let fields = item.fields.as_object().into_iter().flatten();
+    let mut lists = fields.filter(|(_, it)| it.as_array().is_some_and(|it| is_field(it)));
+    let sessions = lists.next().and_then(|(_, list)| read(list));
+    sessions.unwrap_or_default()
 }
 
 /// Whether a list is one of sessions.

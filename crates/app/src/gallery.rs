@@ -37,6 +37,7 @@ use jirst_core::{
 use serde_json::{Value, json};
 
 use jirst_core::{
+    agents::{Session, Start, State},
     board::{CardColour, Cover, Face},
     details::Shown,
     development::{Development, PullRequestState},
@@ -47,6 +48,7 @@ use crate::{
     board::{
         LinkedItem,
         card::{Card, CardContent, CardState, Subtask},
+        face::column_sign,
     },
     editor,
     filter_bar::sample::SampleFilters,
@@ -776,6 +778,22 @@ impl Gallery {
             },
             ..short(key)
         };
+        let with_agent = |key, state| CardContent {
+            face: Face {
+                agent: Some(Session {
+                    id: "s".into(),
+                    agent: "robin".into(),
+                    by: None,
+                    state,
+                    start: Start::Assigned,
+                    started: Utc::now(),
+                    changed: Utc::now(),
+                }),
+                estimate: Some("5".into()),
+                ..Face::default()
+            },
+            ..short(key)
+        };
         let linked = || {
             [
                 ("1", "is blocked by", "FERRY-202"),
@@ -824,6 +842,18 @@ impl Gallery {
                     .on_menu(|_, _, _| {}),
             ),
             (
+                "An agent works on it",
+                Card::new(with_agent("FERRY-15", State::Working)),
+            ),
+            (
+                "An agent needs input",
+                Card::new(with_agent("FERRY-16", State::NeedsInput)),
+            ),
+            (
+                "An agent failed, open in the panel",
+                Card::new(with_agent("FERRY-17", State::Failed)).state(CardState::Open),
+            ),
+            (
                 "Everything on, and flagged",
                 Card::new(everything("FERRY-12")),
             ),
@@ -859,6 +889,10 @@ impl Gallery {
         let long = "Waiting for the harbour master to answer";
         let headers = [
             ("Without a limit", ColumnHeader::new("To do", 1204)),
+            (
+                "With an agent",
+                ColumnHeader::new("Triage", 4).sign(column_sign(&["Robin".into()], cx)),
+            ),
             (
                 "Too many",
                 ColumnHeader::new("In progress", 8).broken(limit.broken_by(8)),

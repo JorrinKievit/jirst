@@ -804,6 +804,7 @@ fn without_details(notice: &Notice) -> &'static str {
         NoticeKind::Mentioned { .. } | NoticeKind::Page(News::Mentioned { .. }) => "New mention",
         NoticeKind::Commented { .. } | NoticeKind::Page(News::Commented { .. }) => "New comment",
         NoticeKind::Page(News::Replied { .. }) => "New reply",
+        NoticeKind::Agent { .. } => "News from an agent",
         NoticeKind::Page(News::Task) => "New action item",
         _ => "New notification",
     }

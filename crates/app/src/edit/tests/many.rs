@@ -579,6 +579,57 @@ fn flag(cx: &mut TestAppContext) {
     assert!(matches!(changes[0], Change::Items { remove, .. } if remove.len() == 1));
 }
 
+/// Chooses the assignee of these in the list.
+fn give_to(app: &mut TestApp, ids: &[u64], name: &str) {
+    select(app, ids);
+    press(app, "a");
+    app.wait(super::assignee::REST);
+    type_text(app, name);
+    app.wait(super::assignee::REST);
+    press(app, "enter");
+    app.wait(Duration::from_secs(1));
+}
+
+/// Each one starts a session, and those cost credits.
+#[gpui_kit::test]
+fn several_to_an_agent_asks_first(cx: &mut TestAppContext) {
+    let mut app = six(cx);
+    super::know_robin(&mut app);
+    let zed = Person {
+        id: "zed".into(),
+        name: "Zed".into(),
+        email: None,
+    };
+    let fake = Fake {
+        people: Mutex::new(vec![super::robin(), zed]),
+        ..Fake::default()
+    };
+    jira(&mut app, fake);
+    give_to(&mut app, &[1, 2, 3], "robin");
+    assert!(has_label(&mut app, "This can start 3 agent sessions"));
+    click_label(&mut app, "Cancel");
+    app.wait(Duration::from_secs(1));
+    assert!(edits(&mut app).is_empty());
+
+    give_to(&mut app, &[1, 2, 3], "robin");
+    click_label(&mut app, "Assign");
+    let of_robin = |app: &mut TestApp| {
+        let all = edits(app).into_iter();
+        let all = all.filter(
+            |it| matches!(&it.change, Change::Assignee { to: Some(to), .. } if to.id == "robin"),
+        );
+        all.map(|it| it.item).collect::<Vec<_>>()
+    };
+    assert_eq!(of_robin(&mut app), [1, 2, 3]);
+    app.wait(Duration::from_secs(1));
+
+    // Two have Robin already, so this starts one.
+    give_to(&mut app, &[1, 2, 4], "robin");
+    assert_eq!(of_robin(&mut app), [1, 2, 3, 4]);
+    give_to(&mut app, &[5, 6], "zed");
+    assert_eq!(edits(&mut app).len(), 6);
+}
+
 /// Changes the priority of these with one press.
 fn assign_all(app: &mut TestApp, ids: &[u64]) -> Vec<Edit> {
     select(app, ids);

@@ -314,6 +314,17 @@ pub fn confirm(
     window: &mut Window,
     cx: &mut App,
 ) {
+    question(title, (yes, no, ButtonVariant::Danger), act, window, cx);
+}
+
+/// Asks before something that can come back, but not for free.
+pub fn question(
+    title: impl Into<SharedString>,
+    (yes, no, variant): (&'static str, &'static str, ButtonVariant),
+    act: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let (title, act) = (title.into(), std::rc::Rc::new(act));
     let is_above = window.has_active_dialog(cx);
     window.open_alert_dialog(cx, move |dialog, _, cx| {
@@ -321,7 +332,7 @@ pub fn confirm(
         let buttons = DialogButtonProps::default()
             .ok_text(yes)
             .cancel_text(no)
-            .ok_variant(ButtonVariant::Danger);
+            .ok_variant(variant);
         dialog
             .bg(cx.roles().menu)
             .when(is_above, |it| it.shadow(dim(cx)))

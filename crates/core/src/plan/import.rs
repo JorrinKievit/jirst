@@ -144,7 +144,7 @@ impl Client {
         let name = json["name"].as_str().or(team["name"].as_str());
         Ok(PlanTeam {
             name: name.unwrap_or_default().into(),
-            people: self.people(&json["memberAccountIds"])?,
+            people: self.people_of(&json["memberAccountIds"])?,
             style,
             source: None,
             weeks: weeks.filter(|weeks| *weeks > 0).unwrap_or(2),
@@ -154,14 +154,13 @@ impl Client {
         })
     }
 
+    fn people_of(&self, ids: &Value) -> Result<Vec<Person>, ApiError> {
+        let ids = ids.as_array().into_iter().flatten();
+        self.people(&ids.filter_map(Value::as_str).collect::<Vec<_>>())
+    }
+
     /// These people with their names. Jira leaves out the ones that are gone.
-    fn people(&self, ids: &Value) -> Result<Vec<Person>, ApiError> {
-        let ids: Vec<&str> = ids
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+    pub(crate) fn people(&self, ids: &[&str]) -> Result<Vec<Person>, ApiError> {
         let mut people = Vec::new();
         for ids in ids.chunks(PEOPLE) {
             let query: Vec<_> = ids.iter().map(|id| ("accountId", *id)).collect();

@@ -227,7 +227,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F121 | Automation | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/add-rules-to-your-team-managed-board/) |
 | F122 | Marketplace add-ons | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-atlassian-marketplace-apps-in-team-managed-projects/) |
 | F123 | Import from CSV and other tools | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/import-data-into-jira/) |
-| F124 | Rovo and coding agents | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/work-with-ai-agents-in-jira/) |
+| F124 | Agents on boards and work items: see, assign and mention them ([plan](superpowers/plans/2026-12-28-agents.md)) | 2 | API | busy | [page](https://support.atlassian.com/jira-software-cloud/docs/work-with-ai-agents-in-jira/) |
+| F305 | Rovo chat, setting agents up and stopping them | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/work-with-ai-agents-in-jira/) |
 | F125 | Slack, Teams and Gmail connections | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/use-jira-cloud-with-other-applications/) |
 
 ## Confluence: the base

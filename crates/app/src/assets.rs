@@ -20,6 +20,7 @@ icon_assets!(
         BellOff,
         Bold,
         Bookmark,
+        Bot,
         Bug,
         CalendarRange,
         ChartColumn,

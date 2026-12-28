@@ -153,6 +153,14 @@ _Avoid_: Cache
 **Pending edit**:
 A change made in Jirst that Jira or Confluence has not confirmed yet. That includes a new work item, which has no key until then, and a page that was just published.
 
+**Agent**:
+An account that works on a work item by itself after someone assigns it, mentions it or moves the work item to its column. It is in the lists of people with the word "Agent".
+_Avoid_: Bot, AI, assistant
+
+**Agent session**:
+One time that an agent works on a work item. It is working, needs input, finished or failed. On screen it is what the agent does, such as "Robin: Working".
+_Avoid_: Run, job, conversation
+
 ## Confluence
 
 **Side**:

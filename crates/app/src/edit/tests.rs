@@ -59,6 +59,8 @@ pub(crate) struct Fake {
     pub pages: Mutex<VecDeque<Answer<Page>>>,
     /// Per filter, or for the account. Without one, Jira is offline.
     pub columns: Mutex<HashMap<Option<String>, Columns>>,
+    /// The agents of every board, by column. Without them, Jira is offline.
+    pub agents: Mutex<Option<Vec<(String, Vec<Person>)>>>,
     /// The next answers to changes, the first one first. Without one, Jira is offline.
     pub changing: Mutex<VecDeque<Result<Option<String>, ChangeError>>>,
     /// What was sent.
@@ -88,6 +90,13 @@ pub(crate) struct Fake {
 }
 
 impl Questions for Fake {
+    fn column_agents(&self, board: &str) -> Answer<Vec<(String, Vec<Person>)>> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(format!("agents of {board}"));
+        self.agents.lock().unwrap().clone().ok_or(ApiError::Offline)
+    }
     fn transitions(&self, _: u64) -> Answer<Vec<Transition>> {
         self.moves.lock().unwrap().clone().ok_or(ApiError::Offline)
     }
@@ -782,6 +791,39 @@ fn assignee_menu(cx: &mut TestAppContext) {
     let edits = edits(&mut app);
     assert!(matches!(&edits[0].change, Change::Assignee { to: Some(to), .. } if to.id == "zed"));
     assert!(!is_on_screen(&mut app, "floating"));
+}
+
+/// Robin is an agent, as sync finds out.
+pub(crate) fn know_robin(app: &mut TestApp) {
+    let known = r#"{"robin": {"name": "Robin", "asked": null}}"#;
+    store(app, |store| {
+        store
+            .set_setting(jirst_core::agents::sync::AGENTS, known)
+            .unwrap();
+    });
+    news(app, SyncEvent::ReferencesChanged);
+}
+
+pub(crate) fn robin() -> Person {
+    Person {
+        id: "robin".into(),
+        name: "Robin".into(),
+        email: None,
+    }
+}
+
+#[gpui_kit::test]
+fn agent_in_the_assignee_list(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    know_robin(&mut app);
+    let fake = Fake {
+        people: Mutex::new(vec![robin()]),
+        ..Fake::default()
+    };
+    jira(&mut app, fake);
+    choose_assignee(&mut app, 1);
+    app.wait(assignee::REST);
+    assert_eq!(rows(&mut app).last().unwrap(), "Robin, Agent");
 }
 
 #[gpui_kit::test]

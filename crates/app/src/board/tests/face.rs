@@ -6,7 +6,10 @@ use jirst_core::{
 };
 
 use super::*;
-use crate::theme::{ActiveRoles, contrast};
+use crate::{
+    edit::tests::Fake,
+    theme::{ActiveRoles, contrast},
+};
 
 fn field(id: &str, name: &str, kind: &str, custom: &str) -> Reference {
     let schema = json!({"type": kind, "items": "string", "custom": custom});
@@ -411,4 +414,124 @@ fn long_values(cx: &mut TestAppContext) {
     assert!(labels.bounds().size.height < px(24.));
     let card = find(&mut app, "card-AB-1").bounds();
     assert!(notes.bounds().right() <= card.right() && labels.bounds().right() <= card.right());
+}
+
+/// What Robin does, as Jira gives it.
+fn session(category: &str) -> Value {
+    let at = Utc::now().to_rfc3339();
+    json!([{"sessionId": "s", "state": category, "stateCategory": category,
+        "agentAccountId": "robin", "startTime": at, "lastStateChangeAt": at}])
+}
+
+/// The field with sessions is on this site, and Robin is an agent.
+fn with_agents(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
+    let mut app = begin(cx, items);
+    store(&mut app, |store| {
+        let mut all = store.references(RefKind::Field).unwrap();
+        all.push(field(
+            "customfield_8",
+            "AgentSessions",
+            "array",
+            "x:agent-sessions",
+        ));
+        store.replace_references(RefKind::Field, &all).unwrap();
+    });
+    crate::edit::tests::know_robin(&mut app);
+    app
+}
+
+#[gpui_kit::test]
+fn card_says_what_the_agent_does(cx: &mut TestAppContext) {
+    let sessions = ["NEEDS_INPUT", "WORKING", "FINISHED"];
+    let items = sessions
+        .iter()
+        .zip(1..)
+        .map(|(state, id)| item(id, TO_DO, json!({"customfield_8": session(state)})));
+    let mut app = with_agents(cx, items.collect());
+    let said = |app: &mut TestApp, id: u64| {
+        let card = find(app, format!("card-AB-{id}"));
+        card.description().unwrap().to_string()
+    };
+    assert!(said(&mut app, 1).contains("Robin: Needs input"));
+    assert!(said(&mut app, 2).contains("Robin: Working"));
+    assert!(!said(&mut app, 3).contains("Robin"));
+    let signs = |app: &mut TestApp| {
+        app.window(|window, _| {
+            let all = window.elements().into_iter();
+            let all = all.filter(|it| it.path().last().is_some_and(|id| id.to_string() == "agent"));
+            all.filter_map(|it| it.label().map(String::from))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(signs(&mut app), ["Robin: Needs input", "Robin: Working"]);
+
+    // It shows by itself what sync noticed.
+    store(&mut app, |store| {
+        let mut item = store.work_item("AB-2").unwrap().unwrap();
+        item.fields["customfield_8"] = session("FINISHED");
+        store.save_work_items(&[item]).unwrap();
+    });
+    news(&mut app, changed(&[2]));
+    assert_eq!(signs(&mut app), ["Robin: Needs input"]);
+}
+
+fn agents_of_columns(app: &mut TestApp, answer: Option<Vec<&str>>) -> std::sync::Arc<Fake> {
+    let robin = |column: &str| (column.to_string(), vec![crate::edit::tests::robin()]);
+    let agents = answer.map(|all| all.into_iter().map(robin).collect());
+    let fake = std::sync::Arc::new(Fake {
+        agents: std::sync::Mutex::new(agents),
+        ..Fake::default()
+    });
+    let jira = fake.clone();
+    area(app).update(app.cx, |area, _| area.set_questions(Some(jira)));
+    fake
+}
+
+#[gpui_kit::test]
+fn column_shows_its_agent(cx: &mut TestAppContext) {
+    let mut app = with_agents(cx, two());
+    let name = settings("10").columns[DOING].name.clone();
+    agents_of_columns(&mut app, Some(vec![&name]));
+    let of_column = |app: &mut TestApp, at: usize| {
+        app.window(|window, _| {
+            let sign = window.within(("column", at)).try_find("agents");
+            sign.and_then(|it| it.label().map(String::from))
+        })
+    };
+    news(&mut app, changed(&[1]));
+    assert_eq!(of_column(&mut app, DOING).as_deref(), Some("Agent: Robin"));
+    assert_eq!(of_column(&mut app, TO_DO), None);
+    app.window(|window, cx| window.within(("column", DOING)).click("collapse", cx));
+    app.settle();
+    assert_eq!(of_column(&mut app, DOING).as_deref(), Some("Agent: Robin"));
+}
+
+#[gpui_kit::test]
+fn column_agents_are_asked_once(cx: &mut TestAppContext) {
+    let mut app = with_agents(cx, two());
+    let fake = agents_of_columns(&mut app, None);
+    let asked = |app: &mut TestApp| {
+        news(app, changed(&[1]));
+        fake.asked.lock().unwrap().len()
+    };
+    assert_eq!(asked(&mut app), 1);
+    assert_eq!(asked(&mut app), 1, "an error is an answer for now");
+    let area = area(&mut app);
+    area.update(app.cx, |area, cx| {
+        area.close(None, cx);
+        area.open("10", false, cx);
+    });
+    assert_eq!(asked(&mut app), 1);
+    area.update(app.cx, |area, _| {
+        area.clock = || Utc::now() + TimeDelta::minutes(11)
+    });
+    assert_eq!(asked(&mut app), 2);
+}
+
+#[gpui_kit::test]
+fn site_without_agents_gets_no_question(cx: &mut TestAppContext) {
+    let mut app = begin(cx, two());
+    let fake = agents_of_columns(&mut app, None);
+    news(&mut app, changed(&[1]));
+    assert_eq!(fake.asked.lock().unwrap().len(), 0);
 }

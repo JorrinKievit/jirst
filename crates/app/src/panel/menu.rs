@@ -155,6 +155,19 @@ pub fn entries() -> Vec<Entry> {
             several: Some(Shell::comment_on),
         },
         Entry {
+            name: "Mention the agent",
+            group: Group::Change,
+            icon: IconName::Bot,
+            key: None,
+            // On a request it would be an internal note, and a mention in that wakes nobody.
+            shown: |item, may| {
+                let is_request = item.fields["project"]["projectTypeKey"] == "service_desk";
+                may.comment && !is_request && !jirst_core::agents::of(item).is_empty()
+            },
+            run: Shell::talk_to_agent,
+            several: None,
+        },
+        Entry {
             name: ADD_FLAG,
             group: Group::Change,
             icon: IconName::Flag,

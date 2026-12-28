@@ -15,6 +15,7 @@ use std::{
 use chrono::{DateTime, Datelike, Days, TimeDelta, Timelike, Utc};
 
 use crate::{
+    agents::sync::Agents,
     api::{ApiError, Client, Seen},
     ask::{Ask, Cards, CardsSlot},
     board::refresh::Boards,
@@ -36,7 +37,7 @@ use crate::{
 };
 
 /// Work items per page. Jira gives no more than 100 when asked for all fields.
-const PAGE: u32 = 100;
+pub(crate) const PAGE: u32 = 100;
 pub(crate) const IDS_PAGE: u32 = 5000;
 
 /// Above this many work items, someone chooses which spaces to copy.
@@ -180,6 +181,9 @@ pub(crate) type OpenSlot = Arc<Mutex<Option<Option<OpenBoard>>>>;
 pub(crate) type SpaceSlot = Arc<Mutex<Vec<String>>>;
 
 pub struct Syncer {
+    /// The window has it.
+    pub(crate) focused: bool,
+    pub(crate) agents: Agents,
     pub(crate) client: Client,
     pub(crate) store: Store,
     pub(crate) account: Account,
@@ -301,6 +305,8 @@ impl Syncer {
         events: async_channel::Sender<SyncEvent>,
     ) -> Syncer {
         Syncer {
+            focused: true,
+            agents: Agents::default(),
             client,
             store,
             account,
@@ -350,6 +356,7 @@ impl Syncer {
     pub(crate) fn round(&mut self) -> Result<(), SyncError> {
         self.saw_changes = false;
         let result = self.do_round();
+        self.agents.rest_after(&result);
         // Otherwise edits would never go again when Jira can't give the changes.
         if !self.saw_changes {
             self.sending = Duration::ZERO;
@@ -404,6 +411,9 @@ impl Syncer {
         // A part that keeps failing must not keep the others from running.
         let mut failed = or_stop(self.fetch_changes(Utc::now()))?;
         if !matches!(failed, Some(SyncError::Api(ApiError::Offline))) {
+            // Not worth a message: work items are here, and it tries again.
+            or_stop(self.look_for_agents())?;
+            or_stop(self.name_agents(Utc::now()))?;
             self.fetch_transitions()?;
             self.fetch_history()?;
             self.fetch_forms(Utc::now())?;
@@ -505,11 +515,20 @@ impl Syncer {
     /// What the screen asks for between two rounds. A card that just got another status needs
     /// other transitions too.
     pub(crate) fn between_rounds(&mut self) -> Result<(), SyncError> {
+        let result = self.do_between_rounds();
+        self.agents.rest_after(&result);
+        result
+    }
+
+    fn do_between_rounds(&mut self) -> Result<(), SyncError> {
         self.keep_learned()?;
         self.send_some_edits(Utc::now())?;
         // Its version can be on all work items now.
         self.go_through_unfinished()?;
         self.fetch_transitions()?;
+        if self.sessions_due() == Some(Duration::ZERO) {
+            self.fetch_sessions()?;
+        }
         self.fetch_history()?;
         self.tell_notices()
     }
@@ -605,6 +624,7 @@ impl Syncer {
             }
         }
         self.lists_incomplete = false;
+        self.agents.refused = false;
         for (kind, list) in fetched {
             if !self.store_site_list(kind, list)? {
                 // Someone changed one of them here in the meantime, so this list is old.
@@ -848,6 +868,7 @@ impl Syncer {
         // Without this, a token that stopped working halfway looks like a small site.
         self.check_sign_in()?;
         self.store.set_setting(FIRST_COPY_DONE, "yes")?;
+        self.has_all_sessions()?;
         start_notices(&self.store.db, now())?;
         self.lists_left = self.space_lists()?;
         self.send(SyncEvent::Synced { at: now() });
@@ -859,11 +880,24 @@ impl Syncer {
         let scope = self.scope()?;
         let since = self.time(CHANGES_SINCE)?.unwrap_or(now);
         let minutes = minutes_to_ask(since, now);
-        let jql = format!("{scope} AND updated >= \"-{minutes}m\" ORDER BY updated DESC");
+        let updated = format!("updated >= \"-{minutes}m\"");
+        // What an agent does isn't a change of the work item for Jira.
+        let mut changed = match self.sessions_field()? {
+            Some((_, name)) => format!("({updated} OR {name}[lastStateChangeAt] >= -{minutes}m)"),
+            None => updated.clone(),
+        };
         let mut next = None;
         loop {
             self.check_stop()?;
-            let page = self.client.search(&jql, "*all", PAGE, next.as_deref())?;
+            let jql = format!("{scope} AND {changed} ORDER BY updated DESC");
+            let page = match self.client.search(&jql, "*all", PAGE, next.as_deref()) {
+                Err(ApiError::Refused { status: 400, .. }) if changed != updated => {
+                    self.agents.refused = true;
+                    (changed, next) = (updated.clone(), None);
+                    continue;
+                }
+                page => page?,
+            };
             let items = self.complete(page.items)?;
             // The screen reads everything about these again.
             self.keep_learned()?;
@@ -879,6 +913,7 @@ impl Syncer {
         // An empty answer looks the same with a token that stopped working.
         self.check_sign_in()?;
         self.store.set_setting(CHANGES_SINCE, &now.to_rfc3339())?;
+        self.agents.just_asked();
         self.send(SyncEvent::Synced { at: now });
         Ok(())
     }
@@ -961,6 +996,7 @@ impl Syncer {
 
     /// Saves work items and names only the ones that really changed.
     pub(crate) fn save(&mut self, items: Vec<WorkItem>) -> Result<(), SyncError> {
+        self.agents.note(&items);
         let mut changed = Vec::new();
         for item in self.meet_new(items)? {
             let stored = match self.store.work_item_in_jira(item.id) {
@@ -1045,7 +1081,7 @@ impl Syncer {
     }
 
     /// The query for everything we copy.
-    fn scope(&self) -> Result<String, SyncError> {
+    pub(crate) fn scope(&self) -> Result<String, SyncError> {
         // Ids, because Jira finds nothing for the old key of a space, without an error.
         Ok(match chosen_spaces(&self.store)? {
             Some(ids) => format!("project in ({})", ids.join(", ")),
@@ -1133,6 +1169,7 @@ impl SyncHandle {
             syncer.forms.learned.clone(),
             syncer.store.levels().ok().flatten(),
         );
+        ask = ask.knowing(syncer.agents.people.clone());
         // Without it nothing but work items can be changed, and everything else works.
         if let Ok(store) = syncer.store.again() {
             ask.changing.home = Some(Home::new(store, &syncer.events, &commands, &new_edit));
@@ -1267,7 +1304,6 @@ impl SyncHandle {
 }
 
 fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
-    let mut focused = true;
     let mut failures = 0;
     // Only what the screen asked for, because it's not yet time for the rest.
     let mut only_asked = false;
@@ -1298,7 +1334,7 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
                 }
             }
             Ok(()) => {
-                wait = Some(match focused {
+                wait = Some(match syncer.focused {
                     true => CHANGES_FOCUSED,
                     false => CHANGES_IN_BACKGROUND,
                 });
@@ -1334,8 +1370,12 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
             let mut left = wait.map(|wait| wait.saturating_sub(started.elapsed()));
             // History goes on in between, one request at a time.
             let edits_due = match edits_wait {
-                true => [syncer.edits_due(Utc::now()), syncer.history_due()],
-                false => [None, None],
+                true => [
+                    syncer.edits_due(Utc::now()),
+                    syncer.history_due(),
+                    syncer.sessions_due(),
+                ],
+                false => [None; 3],
             };
             let edits_due = edits_due.into_iter().flatten().min();
             let edits_first = edits_due.is_some_and(|due| left.is_none_or(|left| due < left));
@@ -1354,7 +1394,7 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
                     only_asked = edits_first;
                     break;
                 }
-                Ok(Command::Focused(now)) => focused = now,
+                Ok(Command::Focused(now)) => syncer.focused = now,
                 Ok(Command::Now) if !patient => break,
                 // After an error, the cards go with the next round too.
                 Ok(Command::Cards) if !edits_wait => continue,
@@ -1364,7 +1404,7 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
                 }
                 Ok(Command::Now | Command::Send | Command::Cards) => continue,
             }
-            if focused && !patient {
+            if syncer.focused && !patient {
                 break;
             }
         }

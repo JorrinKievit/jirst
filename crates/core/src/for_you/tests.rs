@@ -288,6 +288,53 @@ fn assigned_by_category() {
 }
 
 #[test]
+fn my_agents_in_order() {
+    let (_dir, mut store) = new_store();
+    let field = json!({"id": "customfield_8", "name": "Agents",
+        "schema": {"type": "array", "custom": "x:agent-sessions"}});
+    let field = Reference {
+        kind: RefKind::Field,
+        id: "customfield_8".into(),
+        name: "Agents".into(),
+        json: field,
+    };
+    let mut fields = store.references(RefKind::Field).unwrap();
+    fields.push(field);
+    store.replace_references(RefKind::Field, &fields).unwrap();
+    let session = |id: &str, by: &str, state: &str, started: DateTime<Utc>, changed: u32| {
+        json!({"sessionId": id, "state": state, "stateCategory": state, "authorAccountId": by,
+            "agentAccountId": "robin", "startTime": started.to_rfc3339(),
+            "lastStateChangeAt": at(changed, 0).to_rfc3339()})
+    };
+    let old = at(2, 0) - TimeDelta::days(1);
+    let with = |id, all: Value| item(id, json!({"customfield_8": all}));
+    let items = [
+        with(
+            1,
+            json!([
+                session("a", ME, "FINISHED", at(5, 0), 6),
+                session("b", ME, "WORKING", at(5, 0), 7)
+            ]),
+        ),
+        with(
+            2,
+            json!([
+                session("c", ME, "NEEDS_INPUT", at(3, 0), 4),
+                session("d", "kim", "WORKING", at(9, 0), 9)
+            ]),
+        ),
+        with(3, json!([session("e", ME, "NEEDS_INPUT", old, 8)])),
+        with(4, json!([session("f", ME, "FAILED", at(5, 0), 9)])),
+    ];
+    store.save_work_items(&items).unwrap();
+    let index = Index::load(&store).unwrap();
+    let names = Names::load(&store, ME).unwrap();
+    let mine = my_agents(&index, &names, ME, at(30, 0));
+    let mine: Vec<_> = mine.iter().map(|(id, it)| (*id, &*it.id)).collect();
+    assert_eq!(mine, [(2, "c"), (1, "b"), (4, "f"), (1, "a")]);
+}
+
+#[test]
 fn worked() {
     let (_dir, mut store) = new_store();
     let made = |id, day| {

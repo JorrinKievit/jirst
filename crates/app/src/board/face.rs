@@ -20,6 +20,7 @@ use gpui_kit::{
     relative, rems, size,
 };
 use jirst_core::{
+    agents::{Session, State},
     board::{Cover, Face, dots},
     details::Shown,
     development::{Development, PullRequestState},
@@ -33,6 +34,7 @@ use super::{
     card::{Act, browse_url, shown_key, summary, work_type},
 };
 use crate::{
+    agents::{AGENT, name_of},
     panel::{date_text, day_text, due_text, links},
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, WorkType, card_colour, name, section},
@@ -152,6 +154,7 @@ fn development(it: &Development) -> Words {
 /// The same for who can't see it.
 pub fn in_words(face: &Face, cx: &App) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
+    all.extend(face.agent.as_ref().map(|it| agent_words(it, cx)));
     all.extend(face.flagged.then(|| "Flagged".into()));
     let fields = face.fields.iter();
     all.extend(fields.map(|(name, it)| format!("{name}: {}", value(it).2)));
@@ -225,7 +228,45 @@ fn own_click(it: impl IntoElement) -> Div {
         .child(it)
 }
 
-/// Days, estimate, links, development and flag, in that order. `is_current` says whether Tab
+/// What an agent does, such as "Robin: Needs input".
+pub fn agent_words(session: &Session, cx: &App) -> String {
+    let name = name_of(&session.agent, cx).unwrap_or(AGENT.into());
+    format!("{name}: {}", session.state.words())
+}
+
+/// The state of an agent on a card, a row or the panel. It stands still, because something that
+/// moves draws the whole window again for every frame.
+pub fn agent_sign(session: &Session, cx: &App) -> AnyElement {
+    let roles = cx.roles();
+    let (icon, colour) = match session.state {
+        State::Working => (IconName::Bot, roles.accent_text),
+        State::NeedsInput => (IconName::Bot, roles.warning),
+        State::Failed => (IconName::Bot, roles.danger),
+        State::Finished => (IconName::Bot, roles.text_muted),
+    };
+    let pill = h_flex().gap_1().text_xs().text_color(colour);
+    let pill = pill.child(Icon::new(icon).size_3().flex_shrink_0());
+    let words = session.state.words();
+    told("agent", agent_words(session, cx), pill.child(words))
+}
+
+/// The agents that start on what comes into a column.
+pub fn column_sign(agents: &[SharedString], cx: &App) -> Option<AnyElement> {
+    let words = match agents.len() {
+        0 => return None,
+        1 => "Agent",
+        _ => "Agents",
+    };
+    let icon = Icon::new(IconName::Bot).size_3();
+    let icon = icon.text_color(cx.roles().text_muted);
+    Some(told(
+        "agents",
+        format!("{words}: {}", agents.join(", ")),
+        icon,
+    ))
+}
+
+/// An agent, days, estimate, links, development and flag, in that order. `is_current` says whether Tab
 /// stops at them, because it would otherwise stop at every card of the board.
 pub fn signs(
     face: &Face,
@@ -237,6 +278,7 @@ pub fn signs(
 ) -> Vec<AnyElement> {
     let roles = cx.roles();
     let mut all = Vec::new();
+    all.extend(face.agent.as_ref().map(|it| agent_sign(it, cx)));
     if let Some(days) = face.days.filter(|days| *days > 0) {
         // One element and not one for each dot, because a drag draws every card again and again.
         const DOT: f32 = 0.25;

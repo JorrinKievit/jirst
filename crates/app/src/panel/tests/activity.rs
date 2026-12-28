@@ -48,7 +48,7 @@ fn with_time() -> Value {
 }
 
 /// Work item 1 is open on this tab, with Jira at hand.
-fn open_on<'a>(
+pub(super) fn open_on<'a>(
     cx: &'a mut TestAppContext,
     tab: Tab,
     fields: Value,

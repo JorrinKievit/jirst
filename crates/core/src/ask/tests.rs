@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use async_channel::Receiver;
 use chrono::{TimeDelta, Utc};
@@ -654,6 +657,51 @@ fn people() {
     fake.forget_requests();
     assert_eq!(ask.mentionable(Among::Item("AB-1"), " ").unwrap(), []);
     assert_eq!(fake.requests(), Vec::<String>::new());
+}
+
+#[test]
+fn agents_can_be_mentioned() {
+    let fake = FakeJira::start();
+    let app =
+        |id: &str, name: &str| json!({"accountId": id, "displayName": name, "accountType": "app"});
+    let all = json!([app("robin", "Robin"), app("rules", "Robot rules")]);
+    fake.set_answer("/rest/api/3/user/viewissue/search", 200, all);
+    let agent = |id: &str, name: &str| Person {
+        id: id.into(),
+        name: name.into(),
+        email: None,
+    };
+    let known = vec![
+        agent("robin", "Robin"),
+        agent("rose", "Rose"),
+        agent("max", "Max"),
+    ];
+    let ask = ask(&fake).knowing(Arc::new(Mutex::new(known)));
+    let found = ask.mentionable(Among::Item("AB-1"), "Ro").unwrap();
+    let ids: Vec<_> = found.iter().map(|it| &*it.id).collect();
+    assert_eq!(ids, ["robin", "rose"]);
+}
+
+#[test]
+fn column_agents() {
+    let fake = FakeJira::start();
+    let ask = ask(&fake);
+    let robin = json!([{"agent": {"accountId": "robin", "name": "Robin"}}, {"agent": null}]);
+    let columns = json!([
+        {"node": {"name": "To do", "transitionAgents": null}},
+        {"node": {"name": "Doing", "transitionAgents": robin}},
+        {"node": {}},
+    ]);
+    let answer = json!({"data": {"jira_view": {"columns": {"edges": columns}}}});
+    fake.answer_homes_with(Some(answer));
+    let found = ask.column_agents("10").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((&*found[0].0, &*found[0].1[0].id), ("Doing", "robin"));
+    assert_eq!(found[0].1.len(), 1);
+    // As the page about it says, for a board that isn't there.
+    let error = json!({"data": {"jira_view": {"__typename": "QueryError"}}});
+    fake.answer_homes_with(Some(error));
+    assert_eq!(ask.column_agents("10").unwrap(), []);
 }
 
 #[test]

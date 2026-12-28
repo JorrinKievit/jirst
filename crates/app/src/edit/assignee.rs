@@ -22,6 +22,7 @@ use jirst_core::{
 
 use super::{What, ask, note, why};
 use crate::{
+    agents::{AGENT, agents, is_agent},
     board::card::is_new_key,
     shell::Shell,
     theme::ActiveRoles,
@@ -78,6 +79,11 @@ impl People {
         let space = key.rsplit_once('-').map_or("", |(space, _)| space);
         let space = new.as_deref().unwrap_or(space);
         known.extend(shell.board_area.read(cx).people_in(space));
+        // An agent has no use for a notification.
+        let without = without.map(|mut without| {
+            without.extend(agents(cx));
+            without
+        });
         let mut seen = without.clone().unwrap_or_default();
         known.retain(|it| seen.insert(it.id.clone()));
         let mut people = People {
@@ -191,8 +197,12 @@ impl People {
         }
     }
 
-    /// The email address, when there is someone else in the list with the same name.
-    fn email(&self, person: &Person) -> Option<SharedString> {
+    /// That it is an agent, or the email address when there is someone else in the list with the
+    /// same name.
+    fn hint(&self, person: &Person, cx: &App) -> Option<SharedString> {
+        if is_agent(&person.id, cx) {
+            return Some(AGENT.into());
+        }
         let mut others = self.found.iter().flatten();
         let is_double = others.any(|it| it.name == person.name && it.id != person.id);
         let email = person.email.clone().filter(|_| is_double);
@@ -240,7 +250,7 @@ impl ListDelegate for People {
     ) -> Option<ListItem> {
         let who = self.found.get(at.row)?;
         let text = who.as_ref().map(|it| SharedString::from(it.name.clone()));
-        let email = who.as_ref().and_then(|it| self.email(it));
+        let email = who.as_ref().and_then(|it| self.hint(it, cx));
         let line = h_flex()
             .w_full()
             .relative()
@@ -264,11 +274,11 @@ impl ListDelegate for People {
         Some(item.check_icon(IconName::Check).child(line))
     }
 
-    fn item_accessibility_label(&self, at: IndexPath, _: &App) -> Option<SharedString> {
+    fn item_accessibility_label(&self, at: IndexPath, cx: &App) -> Option<SharedString> {
         let who = self.found.get(at.row)?;
         let mut label = match who {
-            Some(it) => match self.email(it) {
-                Some(email) => format!("{}, {email}", it.name),
+            Some(it) => match self.hint(it, cx) {
+                Some(hint) => format!("{}, {hint}", it.name),
                 None => it.name.clone(),
             },
             None => "Unassigned".into(),

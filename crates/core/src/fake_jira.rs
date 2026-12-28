@@ -31,6 +31,8 @@ use crate::{
 pub const EMAIL: &str = "sam@example.com";
 pub const TOKEN: &str = "made-up-token";
 pub const ACCOUNT_ID: &str = "70121:sam";
+/// The field with what agents do. A test puts it in the list of fields.
+pub const SESSIONS: &str = "customfield_10300";
 /// `sam@example.com:made-up-token` in base64.
 const AUTHORIZATION: &str = "Basic c2FtQGV4YW1wbGUuY29tOm1hZGUtdXAtdG9rZW4=";
 
@@ -209,6 +211,16 @@ impl FakeJira {
         let mut state = self.state.lock().unwrap();
         state.items.retain(|old| old["id"] != item["id"]);
         state.items.push(item);
+    }
+
+    /// What agents do on a work item. As in Jira, it doesn't count as a change of the work item.
+    pub fn set_sessions(&self, item: u64, sessions: Value) {
+        let mut state = self.state.lock().unwrap();
+        let found = state
+            .items
+            .iter_mut()
+            .find(|it| it["id"] == *item.to_string());
+        found.unwrap()["fields"][SESSIONS] = sessions;
     }
 
     /// By work item, the changes as Jira gives them, in this order. A page has at most this many
@@ -580,9 +592,14 @@ impl State {
                 let end = (start + max).min(found.len());
                 let issues: Vec<Value> = found[start.min(end)..end]
                     .iter()
-                    .map(|item| match ids_only {
-                        true => json!({"id": item["id"]}),
-                        false => with_newest_comments(item),
+                    .map(|item| match query["fields"].as_str() {
+                        "id" => json!({"id": item["id"]}),
+                        "*all" => with_newest_comments(item),
+                        names => {
+                            let fields = names.split(',').map(|it| (it, &item["fields"][it]));
+                            let fields: HashMap<_, _> = fields.collect();
+                            json!({"id": item["id"], "key": item["key"], "fields": fields})
+                        }
                     })
                     .collect();
                 let mut answer = json!({"issues": issues, "isLast": end == found.len()});
@@ -793,10 +810,30 @@ fn matches(item: &Value, condition: &str) -> bool {
     if let Some(space) = condition.strip_prefix("project = ") {
         return item["fields"]["project"]["id"] == *space;
     }
+    if let Some(either) = condition.strip_prefix('(') {
+        let either = either.strip_suffix(')').unwrap();
+        return either.split(" OR ").any(|one| matches(item, one));
+    }
     let minutes = |text: &str| -> DateTime<Utc> {
-        let minutes = text.trim_matches('"').trim_matches(['-', 'm']);
-        Utc::now() - Duration::minutes(minutes.parse().unwrap())
+        let text = text.trim_matches(['"', '-']);
+        let number = |unit| text.strip_suffix(unit).map(|it: &str| it.parse().unwrap());
+        Utc::now()
+            - number('d').map_or_else(|| Duration::minutes(number('m').unwrap()), Duration::days)
     };
+    let sessions = || item["fields"][SESSIONS].as_array().into_iter().flatten();
+    if let Some(since) = condition.strip_prefix("AgentSessions[lastStateChangeAt] >= ") {
+        let changed = |it: &Value| {
+            it["lastStateChangeAt"]
+                .as_str()?
+                .parse::<DateTime<Utc>>()
+                .ok()
+        };
+        return sessions().any(|it| changed(it).unwrap() >= minutes(since));
+    }
+    if let Some(names) = condition.strip_prefix("AgentSessions[stateCategory] in (") {
+        let names: Vec<_> = names.trim_end_matches(')').split(", ").collect();
+        return sessions().any(|it| names.contains(&it["stateCategory"].as_str().unwrap()));
+    }
     if let Some(since) = condition.strip_prefix("updated >= ") {
         return updated(item) >= minutes(since);
     }

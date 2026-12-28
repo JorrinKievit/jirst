@@ -714,6 +714,23 @@ impl Store {
         work_item_in_jira(&self.db, id)
     }
 
+    /// The work items that an agent did something on, without those that are archived.
+    pub(crate) fn with_sessions(&self) -> Result<Vec<WorkItem>, StoreError> {
+        // Goes over all facts, which are a fraction of the work items themselves.
+        let sql = "SELECT id FROM facts WHERE instr(data, '\"agent\":') > 0";
+        let mut query = self.db.prepare_cached(sql)?;
+        let ids = query.query_map([], |row| row.get::<_, i64>(0))?;
+        let mut items = Vec::new();
+        for id in ids {
+            match self.work_item_in_jira(id? as u64) {
+                // Sync gets a new one when it changes.
+                Err(StoreError::Damaged) => {}
+                item => items.extend(item?),
+            }
+        }
+        Ok(items)
+    }
+
     /// The ids of the sub-tasks of a work item that are here and that Jira has.
     pub(crate) fn subtasks_in_jira(&self, item: u64) -> Result<Vec<u64>, StoreError> {
         let mut ids = subtasks_of(&self.db, item)?;

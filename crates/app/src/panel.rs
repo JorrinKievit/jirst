@@ -4,6 +4,7 @@
 
 pub(crate) mod activity;
 mod add;
+mod agents;
 pub(crate) mod attachments;
 mod children;
 mod comments;
@@ -180,6 +181,8 @@ struct Content {
     comments: Vec<Comment>,
     /// Whether a customer reads the comments. `None` when Jirst doesn't know.
     is_request: Option<bool>,
+    /// What agents did, the newest change first.
+    agents: Vec<agents::Shown>,
     entries: Vec<Entry>,
     created: Option<DateTime<Utc>>,
     /// Whether people can log time on it.
@@ -409,6 +412,8 @@ struct Open {
     reveal_child: Rc<Cell<bool>>,
     /// The same for a file that someone just added.
     reveal_file: Rc<Cell<bool>>,
+    /// Someone chose to see everything that agents did.
+    all_agents: bool,
     has_asked_web: bool,
     /// The Confluence pages whose title was asked, by id.
     asked_pages: HashSet<String>,
@@ -850,6 +855,7 @@ impl Panel {
             adding: None,
             reveal_child: Rc::default(),
             reveal_file: Rc::default(),
+            all_agents: false,
             has_asked_web: false,
             asked_pages: HashSet::new(),
             heard_web: None,
@@ -989,6 +995,8 @@ impl Panel {
             project_above,
         };
         let mut comments = comments::read(comments);
+        let me = &self.session.account.account_id;
+        let agents = agents::read(&item, &comments, me, board_area);
         let edits = store.edits()?;
         let mut entries = worklog::read(entries);
         entries.extend(worklog::refused(&edits, id, &self.session.account));
@@ -1005,6 +1013,7 @@ impl Panel {
                 .and_then(|names| open_sprint(&item, names)),
             attachments: attachments::read(&item.fields["attachment"]),
             comments,
+            agents,
             entries,
             created: time_of(&item.fields["created"]),
             tracks_time: tracks_time(store, &item),
@@ -1354,7 +1363,8 @@ impl Panel {
             .children(children::render(self, open, cx))
             .children(links::render(self, open, cx))
             .children(web_links::render(self, open, cx))
-            .children(development::render(self, content, cx));
+            .children(development::render(self, content, cx))
+            .children(agents::render(open, content, cx));
         let details =
             part("Details", None, cx).child(fields::render(self, open, content, window, cx));
         let comments = activity::render(self, open, content, cx);

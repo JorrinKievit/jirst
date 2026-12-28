@@ -1,5 +1,6 @@
 //! The open board: its columns and cards, and what there is to say about them.
 
+mod agents;
 mod backlog;
 pub mod card;
 mod cover;
@@ -431,6 +432,7 @@ pub struct BoardArea {
     names_are_stale: bool,
     /// For the queries in "View settings". `None` without sync.
     questions: Option<Arc<dyn Questions>>,
+    column_agents: agents::ColumnAgents,
     /// Work items that changed since the index was last brought up to date.
     changed: Vec<String>,
     /// Why the local copy can't be read.
@@ -608,6 +610,7 @@ impl BoardArea {
             words: JqlWords::default(),
             names_are_stale: true,
             questions,
+            column_agents: HashMap::new(),
             changed: Vec::new(),
             unreadable: None,
             is_copying: !matches!(copied, Some(Ok(true))),
@@ -1428,6 +1431,7 @@ impl BoardArea {
             Ok(()) if self.index.is_none() => {}
             Ok(()) => self.unreadable = None,
         }
+        self.ask_column_agents(cx);
         cx.notify();
     }
 
@@ -1934,6 +1938,7 @@ impl BoardArea {
             false => (IconName::ChevronsRightLeft, "Collapse"),
         };
         let title = SharedString::from(head.name.clone());
+        let sign = face::column_sign(self.agents_of(&head.name), cx);
         let to_toggle = head.name.clone();
         let toggle = Button::new("collapse")
             .ghost()
@@ -1977,7 +1982,8 @@ impl BoardArea {
                             line.text_color(cx.roles().warning)
                                 .child(icon.size_3().flex_shrink_0())
                         })
-                        .child(div().min_w_0().child(count)),
+                        .child(div().min_w_0().child(count))
+                        .children(sign),
                 )
                 .test_support();
             return Some((true, header.into_any_element()));
@@ -1985,6 +1991,7 @@ impl BoardArea {
         let header = ColumnHeader::new(title.clone(), count)
             .total(total)
             .broken(broken)
+            .sign(sign)
             .action(toggle);
         Some((false, header.into_any_element()))
     }
