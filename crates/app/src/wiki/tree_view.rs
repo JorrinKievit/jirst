@@ -9,10 +9,10 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
-    FontWeight, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point,
-    Render, Role, ScrollStrategy, SharedString, Size, Subscription, Task, WeakEntity, Window,
-    anchored,
+    AnyElement, AnyWindowHandle, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    Pixels, Point, Render, Role, ScrollStrategy, SharedString, Size, Subscription, Task,
+    WeakEntity, Window, anchored,
     assets::IconName,
     base::{POPUP_PRIORITY, TestSupportExt},
     component::{
@@ -59,6 +59,7 @@ use super::{
 };
 use crate::{
     message::Notification,
+    new_files,
     palette::Command,
     screens::Screen,
     shell::{LocalCopy, Shell, thousands},
@@ -1305,28 +1306,53 @@ impl TreeView {
         });
     }
 
+    /// Where something new goes below this row. Without a place it says why.
+    fn place_below(&self, key: Key, cx: &mut Context<Self>) -> Option<Below> {
+        let space = self.space.clone()?;
+        let id = self.content_of(key).filter(|id| space.home != Some(*id));
+        let content = id.map(|id| self.copy.read(|store| store.content(id)));
+        let content = content.and_then(|it| it.ok()?.flatten());
+        if content.as_ref().is_some_and(|it| !it.may_make_below()) {
+            let shell = self.shell.clone();
+            cx.defer(move |cx| {
+                let text = "Confluence doesn't let you make something below this";
+                let _ = shell.update(cx, |shell, cx| shell.say(text.into(), cx));
+            });
+            return None;
+        }
+        let parent = content.map(|it| (it.id, untitled(&it.title)));
+        Some(Below { space, parent })
+    }
+
+    /// Someone dropped files on this row, or next to the rows. They become pages below it.
+    pub(super) fn import_below(
+        &mut self,
+        key: Key,
+        files: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(below) = self.place_below(key, cx) else {
+            return;
+        };
+        let paths = files.paths().to_vec();
+        self.in_shell(window, cx, move |shell, window, cx| {
+            shell.import_files(paths, Some(below), window, cx);
+        });
+    }
+
     /// Opens the menu that makes something below this row.
     fn create_below(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(at), Some(space)) = (self.below_row(key), self.space.clone()) else {
+        let Some(at) = self.below_row(key) else {
             return;
         };
         self.cursor = Some(key);
         self.hide_card();
         // The menu gives the keyboard back to what had it.
         self.focus.focus(window, cx);
-        let id = self.content_of(key).filter(|id| space.home != Some(*id));
-        let content = id.map(|id| self.copy.read(|store| store.content(id)));
-        let content = content.and_then(|it| it.ok()?.flatten());
-        let shell = self.shell.clone();
-        if content.as_ref().is_some_and(|it| !it.may_make_below()) {
-            cx.defer(move |cx| {
-                let text = "Confluence doesn't let you make something below this";
-                let _ = shell.update(cx, |shell, cx| shell.say(text.into(), cx));
-            });
+        let Some(below) = self.place_below(key, cx) else {
             return;
-        }
-        let parent = content.map(|it| (it.id, untitled(&it.title)));
-        let below = Below { space, parent };
+        };
         self.in_shell(window, cx, move |shell, window, cx| {
             shell.open_create_menu(below, at, window, cx);
         });
@@ -1726,6 +1752,13 @@ impl TreeView {
                     TreeView::carry(at, name.unwrap_or_default(), cx)
                 })
             })
+            .when(matches!(key, Key::Overview | Key::Content(_)), |row| {
+                let goal = roles.selected;
+                row.drag_over::<ExternalPaths>(move |row, _, _, _| row.bg(goal))
+                    .on_drop(cx.listener(move |this, files: &ExternalPaths, window, cx| {
+                        this.import_below(key, files, window, cx);
+                    }))
+            })
             .child(line)
             .children(bar)
             .children(self.drop_line(key, cx))
@@ -2043,6 +2076,12 @@ impl Render for TreeView {
             }))
             .on_drag_move(cx.listener(|_, _: &DragMoveEvent<Held>, _, cx| cx.notify()))
             .on_drop(cx.listener(|this, _: &Held, window, cx| this.drop_here(window, cx)))
+            .on_drag_move(|drag: &DragMoveEvent<ExternalPaths>, window, cx| {
+                new_files::follow(drag, window, cx);
+            })
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.import_below(Key::Overview, files, window, cx);
+            }))
             .on_scroll(cx.listener(|this, _, _, cx| {
                 this.hide_card();
                 cx.notify();

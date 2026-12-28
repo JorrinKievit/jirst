@@ -304,7 +304,7 @@ fn has_words(it: &Target) -> bool {
 }
 
 /// From top to bottom in the menu.
-pub const ACTIONS: [Action; 17] = [
+pub const ACTIONS: [Action; 19] = [
     Action {
         name: |it| match has_words(it) {
             true => "Rename",
@@ -387,6 +387,22 @@ pub const ACTIONS: [Action; 17] = [
         why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
         asks: false,
         run: share::by_email,
+    },
+    Action {
+        name: |_| "Export…",
+        icon: IconName::Download,
+        is_there: |it| has_words(it) || it.content.kind == Kind::Folder,
+        why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        asks: false,
+        run: |shell, id, window, cx| shell.open_export(vec![id], window, cx),
+    },
+    Action {
+        name: |_| "Print",
+        icon: IconName::FileText,
+        is_there: has_words,
+        why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        asks: false,
+        run: Shell::print_page,
     },
     Action {
         name: |_| "Page status…",
@@ -553,6 +569,8 @@ const RUNS: [Run; ACTIONS.len()] = [
     run_at::<14>,
     run_at::<15>,
     run_at::<16>,
+    run_at::<17>,
+    run_at::<18>,
 ];
 
 /// Those that the page someone reads allows. The palette has no grey rows.

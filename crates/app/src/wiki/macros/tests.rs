@@ -1964,3 +1964,53 @@ fn a_card_in_columns(cx: &mut TestAppContext) {
     assert!(reads(&mut app, "Below the card"));
     assert!(reads(&mut app, "Beside"));
 }
+
+/// For an export: a new result isn't asked for again, and an old one is better than none.
+#[gpui_kit::test]
+fn plain_results(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let (seen, answer) = confluence(&mut app, Ok("<p>Result</p>"));
+    let all = (0..6).map(|at| makro("network", &[("max", &at.to_string())]));
+    let all: Vec<_> = all.collect();
+    let doc = json!({"type": "doc", "version": 1, "content": all});
+    let results = |app: &mut TestApp, page: u64| {
+        let plain = with(app, |shell, _, cx| {
+            Plain::new(shell, chrono_tz::Tz::UTC, cx)
+        });
+        plain.results(page, &doc, &|| false)
+    };
+    wiki(&mut app, |store| {
+        store
+            .put_text(4, &text("Below it", all.clone(), 1))
+            .unwrap();
+        store.put_text(3, &text("Links", all.clone(), 1)).unwrap();
+    });
+    // More than go at once.
+    let count = |all: Vec<(Macro, Vec<Block>)>, words: &str| {
+        let has = |blocks: &[Block]| {
+            let mut has = false;
+            jirst_core::adf::each_part(blocks, &mut |part| {
+                if let jirst_core::adf::Part::Text(_, text) = part {
+                    has |= jirst_core::adf::words(text) == words;
+                }
+            });
+            has
+        };
+        all.iter().filter(|it| has(&it.1)).count()
+    };
+    assert_eq!(count(results(&mut app, 4), "Result"), 6);
+    assert_eq!(seen.lock().unwrap().len(), 6);
+    assert_eq!(results(&mut app, 4).len(), 6);
+    assert_eq!(seen.lock().unwrap().len(), 6);
+
+    *answer.lock().unwrap() = Err(Asked::Offline);
+    wiki(&mut app, |store| {
+        for it in jirst_core::adf::read(&doc) {
+            if let jirst_core::adf::Block::Macro(it) = it {
+                keep(&it, 3, &doc, "<p>Before</p>", store, at(0)).unwrap();
+            }
+        }
+    });
+    assert_eq!(count(results(&mut app, 3), "Before"), 6);
+    assert_eq!(seen.lock().unwrap().len(), 12);
+}

@@ -11,6 +11,7 @@ mod links;
 mod lists;
 mod maker;
 mod people;
+mod plain;
 mod reuse;
 mod search;
 mod table;
@@ -59,6 +60,7 @@ use serde_json::Value;
 use url::Url;
 
 pub(crate) use self::chart::{ChartPart, chart_in_editor};
+pub(super) use self::plain::Plain;
 use super::{
     copy::{Away, WikiCopy},
     jira_work::{self, Found},

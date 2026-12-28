@@ -18,6 +18,7 @@ use super::{
     unpack,
 };
 use crate::{
+    edits::{NOT_IN_JIRA, is_new},
     store::StoreError,
     wiki::{
         Content, Extras, Kind, Life, Limits, Text, Version,
@@ -170,9 +171,9 @@ impl Store {
     pub fn children(&self, parent: u64) -> Result<Vec<Content>, StoreError> {
         let sql = "SELECT * FROM content WHERE parent = ?1
                        AND status NOT IN ('archived', 'trashed')
-                   ORDER BY position IS NULL, position, id";
+                   ORDER BY position IS NULL OR id >= ?2, position, id";
         let mut query = self.db.prepare_cached(sql)?;
-        let mut rows = query.query([parent as i64])?;
+        let mut rows = query.query([parent as i64, NOT_IN_JIRA as i64])?;
         let mut all = Vec::new();
         while let Some(row) = rows.next()? {
             all.push(read(row)?);
@@ -425,8 +426,12 @@ pub(super) fn read_nodes(db: &Connection, space: u64) -> Result<Vec<Node>, Store
         }
         nodes.push((row.get::<_, Option<i64>>(11)?, node));
     }
-    // SQLite would copy every row to sort them.
-    nodes.sort_by_key(|(position, node)| (position.is_none(), *position, node.id));
+    // What is only here comes after what Confluence has, as when it gets there. The places of those
+    // say nothing about each other. SQLite would copy every row to sort them.
+    nodes.sort_by_key(|(position, node)| {
+        let is_last = position.is_none() || is_new(node.id);
+        (is_last, *position, node.id)
+    });
     Ok(nodes.into_iter().map(|it| it.1).collect())
 }
 

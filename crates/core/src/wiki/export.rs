@@ -15,7 +15,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Seek, Write},
     path::Path,
     sync::Arc,
 };
@@ -23,6 +23,7 @@ use std::{
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde_json::Value;
 use url::Url;
+use zip::{ZipWriter, write::SimpleFileOptions};
 
 pub use self::{
     html::html,
@@ -136,6 +137,20 @@ pub fn in_folder(folder: &Path) -> impl FnMut(&str, &[u8]) -> io::Result<()> + u
         }
         Ok(())
     }
+}
+
+/// Has `write` put its files in one zip.
+pub fn in_zip(
+    out: impl Write + Seek,
+    write: impl FnOnce(&mut Put) -> io::Result<Report>,
+) -> io::Result<Report> {
+    let mut zip = ZipWriter::new(out);
+    let report = write(&mut |name, bytes| {
+        zip.start_file(name, SimpleFileOptions::default())?;
+        zip.write_all(bytes)
+    })?;
+    zip.finish()?;
+    Ok(report)
 }
 
 /// Where pictures and files go, next to the pages.

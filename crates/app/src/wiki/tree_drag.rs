@@ -196,13 +196,20 @@ impl TreeView {
         let count = ids.len();
         let tops = self.tree.tops(&ids);
         type WhyNot = fn(&Target) -> Option<&'static str>;
-        let all: [(String, IconName, WhyNot, Vec<u64>, Run); 3] = [
+        let all: [(String, IconName, WhyNot, Vec<u64>, Run); 4] = [
             (
                 format!("Move {count} items…"),
                 IconName::ArrowRight,
                 tree_menu::no_move,
                 tops,
                 |shell, ids, window, cx| shell.open_move(ids, window, cx),
+            ),
+            (
+                format!("Export {count} items…"),
+                IconName::Download,
+                |_| None,
+                ids.clone(),
+                |shell, ids, window, cx| shell.open_export(ids, window, cx),
             ),
             (
                 format!("Archive {count} items…"),

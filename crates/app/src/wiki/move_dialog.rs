@@ -483,51 +483,19 @@ impl MoveForm {
     }
 
     fn place(&self, to: &Spotted, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (muted, sunken) = (cx.roles().text_muted, cx.roles().sunken);
-        let space = SharedString::from(to.space.name.clone());
-        let below: SharedString = match (&to.parent, to.is_hidden) {
-            (Some((_, title)), _) => format!("In {title}").into(),
-            (None, true) => "Under Other content, hidden from the tree".into(),
-            (None, false) => "At the top of the space".into(),
-        };
         let open = to.space.id;
-        h_flex()
-            .id("goes-to")
-            .role(Role::Label)
-            .aria_label(format!("Goes to {space}, {below}"))
-            .test_support()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .rounded(cx.theme().radius)
-            .bg(sunken)
-            .text_sm()
-            .child(Icon::new(IconName::BookOpen).small().text_color(muted))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(name("goes-to-space", space))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(name("goes-to-below", below)),
-                    ),
-            )
-            .child(
-                Button::new("change-place")
-                    .small()
-                    .label("Change")
-                    .accessibility_label("Change where it goes")
-                    .track_focus(&self.change)
-                    .on_click(cx.listener(
-                        move |this, _, window, cx| match this.places.is_some() {
-                            true => this.chose(None, window, cx),
-                            false => this.choose(open, window, cx),
-                        },
-                    )),
-            )
+        let change = Button::new("change-place")
+            .small()
+            .label("Change")
+            .accessibility_label("Change where it goes")
+            .track_focus(&self.change)
+            .on_click(
+                cx.listener(move |this, _, window, cx| match this.places.is_some() {
+                    true => this.chose(None, window, cx),
+                    false => this.choose(open, window, cx),
+                }),
+            );
+        place_line(to, change, cx)
     }
 
     /// Where it goes among the others.
@@ -664,6 +632,42 @@ impl MoveForm {
                     .child(small("Comments and older versions stay behind.")),
             ))
     }
+}
+
+/// Where something goes, with the button to choose another place.
+pub(super) fn place_line(to: &Spotted, change: Button, cx: &App) -> impl IntoElement + use<> {
+    let (muted, sunken) = (cx.roles().text_muted, cx.roles().sunken);
+    let space = SharedString::from(to.space.name.clone());
+    let below: SharedString = match (&to.parent, to.is_hidden) {
+        (Some((_, title)), _) => format!("In {title}").into(),
+        (None, true) => "Under Other content, hidden from the tree".into(),
+        (None, false) => "At the top of the space".into(),
+    };
+    h_flex()
+        .id("goes-to")
+        .role(Role::Label)
+        .aria_label(format!("Goes to {space}, {below}"))
+        .test_support()
+        .px_3()
+        .py_2()
+        .gap_2()
+        .rounded(cx.theme().radius)
+        .bg(sunken)
+        .text_sm()
+        .child(Icon::new(IconName::BookOpen).small().text_color(muted))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(name("goes-to-space", space))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(name("goes-to-below", below)),
+                ),
+        )
+        .child(change)
 }
 
 impl Render for MoveForm {

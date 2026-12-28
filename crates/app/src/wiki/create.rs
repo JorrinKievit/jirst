@@ -92,6 +92,7 @@ pub const KEYS: Keys = Keys {
 
 /// Longer than Confluence takes.
 const LONGEST: usize = 255;
+const IMPORT: &str = "Import files…";
 
 /// Where something new goes.
 #[derive(Clone)]
@@ -198,6 +199,22 @@ fn menu(menu: PopupMenu, below: &Below, has_all: bool, shell: &WeakEntity<Shell>
             );
         }))
     });
+    let menu = match below.space.may_make(Kind::Page) {
+        true => {
+            let (shell, below) = (shell.clone(), below.clone());
+            let item = PopupMenuItem::new(IMPORT).icon(IconName::Upload);
+            menu.separator().item(item.on_click(move |_, window, cx| {
+                let below = below.clone();
+                with_shell(
+                    &shell,
+                    move |shell, window, cx| shell.choose_import(Some(below), window, cx),
+                    window,
+                    cx,
+                );
+            }))
+        }
+        false => menu,
+    };
     if !has_all {
         return menu;
     }
@@ -725,5 +742,11 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         },
         run: run(what),
     });
-    all.chain([space]).collect()
+    let import = below.space.may_make(Kind::Page).then(|| Command {
+        name: IMPORT.trim_end_matches('…').into(),
+        icon: IconName::Upload,
+        keys: None,
+        run: |shell, window, cx| shell.choose_import(None, window, cx),
+    });
+    all.chain([space]).chain(import).collect()
 }

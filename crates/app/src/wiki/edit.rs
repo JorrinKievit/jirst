@@ -383,6 +383,9 @@ impl EditPage {
                 RichTextEvent::Wants(wants) => this.does(wants, window, cx),
                 RichTextEvent::Files(_) | RichTextEvent::Picture(_) => {
                     this.end_form(window, cx);
+                    if this.imports(event, window, cx) {
+                        return;
+                    }
                     let at = this.text.read(cx).editor().selection().head;
                     this.take_files(event.clone(), edit_media::Goes::In(at), window, cx);
                 }

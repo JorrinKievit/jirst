@@ -246,9 +246,35 @@ Tests: `refusal_in_the_middle`, `restart_in_the_middle`, `selected_page_disappea
 - **Import:** choose files, **with C29** drop them on a new page, **with C16** on the tree. A list shows titles and what will be lost. Then drafts, or pages below a parent. Several files come below "Imported" with the date. That one is restricted to you, as in Confluence, unless you choose otherwise (**with C26**). Until C26 is there, and when restricting is refused, imported pages are drafts.
 - A title that exists gets a number, and the list says so.
 
-**Help** (`export-content-to-word-pdf-html-and-xml`, `customize-exports-to-pdf`, `wide-tables-may-be-cut-off-in-pdf-export`, `import-content-into-confluence-cloud`, `import-data-from-html-to-confluence`). Left out: the style sheets of a space, XML and CSV of a whole space (browser), blocking by classification, which Jirst can't see: when `operations` says export isn't allowed, there is none.
+**Decided while building**
+- "Export…" and "Print" are in the menu of a page and in the palette. The menu of several rows in the tree has "Export 3 items…". A folder goes along with its title. Databases, whiteboards and drafts stay out, and the dialog counts them before it starts.
+- Only the published version goes in the file, as in Confluence. Comments go along when someone turns that on.
+- A macro that Confluence has to work out is asked for, four at once. Without an answer the last stored result goes in, and without that a link. A chart becomes its table, and a chart of Jira's what Confluence gives for it, or a link.
+- Pictures on another site become links, because fetching them tells that site who reads the page. Pictures of the page are fetched one after the other.
+- Closing the dialog stops the export. When something is missing from the file the dialog stays open and lists it, up to 200 lines.
+- "Print" makes the PDF in `opened/print-…` next to the local copy and opens it. The next start deletes it.
+- A folder is never written over. A file is, after the system's own dialog asked.
+- Nothing in what Confluence sends says that an organisation blocks exports: `operations` has no word for it (measured in C29). So Jirst can't follow that setting.
+- "Import files…" is in the menus that create something and in the palette. Word, HTML and Markdown can also be dropped on the tree, on a row of it (then they go below that page), and on a new page that is still empty. On a page with words they become files. A folder can only be dropped, because the system's dialog chooses files.
+- Imported pages are drafts unless someone chooses "Published pages". Then "Only I can see them" is on for several and off for one. When Confluence refuses the restriction, as on a free plan, neither the page above them nor anything below it is published.
+- Importing the same file twice asks by showing it: the list says "This title is there already, so it becomes Roof (2)", and each file has a checkbox.
+- Pages in several levels, from a folder or zip, keep their levels. All drafts are stored in one transaction, so there is never half an import. They stand in the order of the files, after what was there. When publishing them fails halfway, the message says that the rest are drafts.
 
-Tests: `stop_halfway`, `disk_full`, `file_is_open_in_word`, `no_browser`, `three_hundred_pages` (under 3 minutes, memory under 500 MB), `picture_missing`, `import_thirty_files`, `import_twice` (asks), `macro_offline`, `chart_jira_and_files` (each is in the HTML, or named as left out).
+**Help** (`export-content-from-confluence-cloud`, `export-content-to-word-pdf-html-and-xml`, `customize-exports-to-pdf`, `wide-tables-may-be-cut-off-in-pdf-export`, `import-content-into-confluence-cloud`, `import-data-from-html-to-confluence` and its two pages with questions), read sentence by sentence. Everything that isn't below is there.
+
+| Left out | Why |
+|---|---|
+| Style sheets, title page, headers and footers of a space | No API reads them. Paper, landscape, a new sheet per page and a list of the pages are options |
+| XML and CSV of a space | Only for another Confluence, and no API makes them. The browser does |
+| Pages of deactivated accounts and pages you can't see | An export only has what you may see |
+| Margins and page size in millimetres | A4 and US Letter. The browser that shows the PDF can print it differently |
+| Google Docs and OneDrive | They need a login with Google or Microsoft. Save as Word first |
+| A new space from a zip | Pages can go in a space that exists, also a new one made in Jirst. It would only save that step |
+| Importing as live docs | Drafts can be changed first. A live doc is seen by others at once |
+
+Not measured: 300 pages in under 3 minutes and 500 MB. The test exports 300 small pages, without a limit on time.
+
+Tests: `stop_halfway`, `stop_at_a_picture`, `half_a_file` (`disk_full` and `file_is_open_in_word`), `not_written`, `no_browser`, `three_hundred_pages`, `picture_missing_and_macro_offline`, `what_goes_along`, `import_thirty_files`, `import_twice` (asks), `one_file`, `for_everyone_and_one_left_out`, `dropped_on_a_new_page`, `dropped_on_the_tree`, `nothing_to_import`, `from_the_menus`, `comments_in_talks`, `plain_results`, `in_the_order_of_the_files`, `disk_full_while_publishing`, `ten_thousand_equal_titles`. "Print" and a macro in the result of another macro have no test. What becomes of charts, Jira macros and files in each kind of file is in the tests of C10.
 
 ### Task 8: Presenter mode (C47)
 

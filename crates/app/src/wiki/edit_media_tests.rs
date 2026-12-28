@@ -90,7 +90,7 @@ fn paste_picture(app: &mut TestApp) {
     stored(app);
 }
 
-fn drop_files(app: &mut TestApp, paths: Vec<PathBuf>) {
+pub(super) fn drop_files(app: &mut TestApp, paths: Vec<PathBuf>) {
     in_editor(app, |it, _, cx| {
         it.text
             .update(cx, |_, cx| cx.emit(RichTextEvent::Files(paths)));

@@ -24,7 +24,7 @@ use gpui_kit::{
 use jirst_core::{
     adf::{self, Align, Border, Media},
     editor::{Act, MediaAt, NewMedia, OnMedia, Refused, Selection, Spot, Stands, web_address},
-    edits::{mark_in, waiting_id},
+    edits::{is_new, mark_in, waiting_id},
     store::StoreError,
     wiki::{FileOf, FilesOf, Store, edits::FileBytes},
 };
@@ -33,13 +33,15 @@ use serde_json::{Value, json};
 use super::{
     choices::{Choices, Row},
     edit::{EditPage, NOT_NOW},
-    file_forms,
+    file_forms, import,
+    links::with_shell,
     media::media_of,
 };
 use crate::{
     edit::comment::{DISCARD, confirm},
     editor::{About, RichText as TextEditor, RichTextEvent, Wants, clipboard::LastCopied},
     new_files::{self, is_picture},
+    shell::Shell,
     theme::ActiveRoles,
     ui::{chosen, problem},
 };
@@ -192,6 +194,29 @@ impl EditPage {
             });
         })
         .detach();
+    }
+
+    /// Texts that someone drops on a new page without words become pages, as in Confluence. The empty
+    /// draft goes away when they leave it. With `/` they can still be added as files.
+    pub(super) fn imports(
+        &mut self,
+        files: &RichTextEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let RichTextEvent::Files(paths) = files else {
+            return false;
+        };
+        let is_blank = self.text.read(cx).is_empty() && self.title_now(cx).is_empty();
+        if !is_new(self.id) || !is_blank || !paths.iter().all(|it| import::is_text(it)) {
+            return false;
+        }
+        let paths = paths.clone();
+        let act = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            shell.import_files(paths, None, window, cx);
+        };
+        with_shell(&self.shell, act, window, cx);
+        true
     }
 
     /// The new files that the text has.

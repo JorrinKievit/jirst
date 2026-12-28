@@ -789,23 +789,33 @@ impl PageView {
         if !details.focus.is_focused(window) {
             return;
         }
-        let (scroll, page) = (&details.scroll, details.scroll.bounds().size.height * 0.9);
-        let mut offset = scroll.offset();
-        let end = -scroll.max_offset().y;
-        offset.y = match event.keystroke.key.as_str() {
-            "down" => offset.y - px(40.),
-            "up" => offset.y + px(40.),
-            "pagedown" => offset.y - page,
-            "pageup" => offset.y + page,
-            "home" => px(0.),
-            "end" => end,
-            _ => return,
-        };
-        offset.y = offset.y.max(end).min(px(0.));
-        scroll.set_offset(offset);
-        cx.stop_propagation();
-        cx.notify();
+        if scroll_with(&details.scroll, event) {
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
+}
+
+/// Scrolls with the keys for that, and says whether this was one.
+pub(super) fn scroll_with(scroll: &ScrollHandle, event: &KeyDownEvent) -> bool {
+    if event.keystroke.modifiers.modified() {
+        return false;
+    }
+    let page = scroll.bounds().size.height * 0.9;
+    let mut offset = scroll.offset();
+    let end = -scroll.max_offset().y;
+    offset.y = match event.keystroke.key.as_str() {
+        "down" => offset.y - px(40.),
+        "up" => offset.y + px(40.),
+        "pagedown" => offset.y - page,
+        "pageup" => offset.y + page,
+        "home" => px(0.),
+        "end" => end,
+        _ => return false,
+    };
+    offset.y = offset.y.max(end).min(px(0.));
+    scroll.set_offset(offset);
+    true
 }
 
 /// In the row above the page.

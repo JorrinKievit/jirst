@@ -1043,7 +1043,7 @@ impl PageMedia {
 }
 
 /// Everything needed to get a file away from the screen.
-struct From {
+pub(super) struct From {
     copy: Away,
     session: Session,
     reader: Reader,
@@ -1051,6 +1051,17 @@ struct From {
 }
 
 impl From {
+    /// For the files of any page.
+    pub(super) fn new(shell: &Shell) -> From {
+        let ask = shell.sync.as_ref().and_then(|it| it.wiki());
+        From {
+            copy: shell.wiki.copy.away(),
+            session: shell.session().clone(),
+            reader: shell.copy.reader(),
+            ask: ask.map(|it| Arc::new(it.ask()) as Arc<dyn AskFiles>),
+        }
+    }
+
     /// Of a file that Confluence doesn't have yet.
     fn new_bytes(&self, mark: &str) -> Result<Vec<u8>, Asked> {
         let read = self
@@ -1068,7 +1079,7 @@ impl From {
     }
 
     /// The file that a text means, with all of it.
-    fn whole(&self, media: &Media, own: u64) -> Result<(String, Vec<u8>), SharedString> {
+    pub(super) fn whole(&self, media: &Media, own: u64) -> Result<(String, Vec<u8>), SharedString> {
         let id = media.media_id.as_deref().unwrap_or_default();
         let said = |error: Asked| why_not(&error, media);
         if let Some(mark) = mark_in(id) {

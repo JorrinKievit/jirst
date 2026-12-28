@@ -71,7 +71,7 @@ pub enum Left {
 }
 
 /// Longer than Confluence takes.
-const LONGEST_TITLE: usize = 255;
+pub(super) const LONGEST_TITLE: usize = 255;
 
 impl MakeAs {
     pub fn of(kind: Kind, live: bool) -> Option<MakeAs> {
@@ -121,33 +121,18 @@ impl Store {
         let Some(home) = read_space(&change, space)?.map(|it| it.home) else {
             return Ok(Err(NotNow::NoPlace));
         };
-        let (kind, live) = spot.make.kind();
+        let (kind, _) = spot.make.kind();
         let parent = spot.parent.map(|it| real_id(&change, it)).transpose()?;
         let parent = parent.or(home).filter(|_| kind == Kind::Page);
-        let row = Content {
-            id: new_id(),
-            kind,
-            space,
-            parent,
-            position: None,
-            title: title.trim().into(),
-            status: Life::Draft,
-            version: None,
-            live,
-            made: Some(now),
-            made_by: None,
-            owner: None,
-            changed_by: None,
-            // Confluence has nothing around it, so what waits shows.
-            extras: Some(Extras {
-                liked: Some(false),
-                wide: Some(false),
-                ..Extras::default()
-            }),
-            limits: Some(Limits::default()),
-            contributed: None,
-            operations: None,
-        };
+        let row = new_row(
+            &Spot {
+                space,
+                parent,
+                ..*spot
+            },
+            title,
+            now,
+        );
         let text = Text {
             title: row.title.clone(),
             ..nothing()
@@ -464,7 +449,36 @@ pub fn title_taken_text(kind: Kind, space: &str) -> String {
     format!("There is a {what} with this title already in {space}")
 }
 
-fn put_draft(
+/// The row of a page that is only here, exactly there.
+pub(super) fn new_row(spot: &Spot, title: &str, now: DateTime<Utc>) -> Content {
+    let (kind, live) = spot.make.kind();
+    Content {
+        id: new_id(),
+        kind,
+        space: spot.space,
+        parent: spot.parent,
+        position: None,
+        title: title.trim().into(),
+        status: Life::Draft,
+        version: None,
+        live,
+        made: Some(now),
+        made_by: None,
+        owner: None,
+        changed_by: None,
+        // Confluence has nothing around it, so what waits shows.
+        extras: Some(Extras {
+            liked: Some(false),
+            wide: Some(false),
+            ..Extras::default()
+        }),
+        limits: Some(Limits::default()),
+        contributed: None,
+        operations: None,
+    }
+}
+
+pub(super) fn put_draft(
     change: &Transaction,
     row: &Content,
     text: Text,

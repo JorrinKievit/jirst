@@ -781,6 +781,8 @@ fn main() {
         Ok(lock) => {
             // Someone can still have one open. It goes away at a later start.
             let _ = files::empty_opened(&dir);
+            // After a crash, the pages of a PDF can still be there.
+            jirst_core::wiki::export::clean_up();
             Ok((dir, lock))
         }
         Err(error) => Err(error.to_string()),

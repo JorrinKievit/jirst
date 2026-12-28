@@ -992,3 +992,31 @@ fn heading_with_the_words_of_the_title() {
         files["Setup.md"]
     );
 }
+
+#[test]
+fn zip_reads_back() {
+    let pack = pack(vec![page(
+        1,
+        "Été",
+        0,
+        json!([line("a"), media("picture")]),
+    )]);
+    let mut out = io::Cursor::new(Vec::new());
+    let report = in_zip(&mut out, |put| html(&pack, put)).unwrap();
+    assert_eq!(report.left_out, []);
+    let mut zip = zip::ZipArchive::new(out).unwrap();
+    let names = (0..zip.len()).map(|at| zip.by_index(at).unwrap().name().unwrap().to_string());
+    let mut names: Vec<_> = names.collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.iter().any(|it| it.starts_with(FILES)), "{names:?}");
+    let mut text = String::new();
+    io::Read::read_to_string(&mut zip.by_name("Été.html").unwrap(), &mut text).unwrap();
+    assert!(text.contains("files/"));
+    // What stops an export stops the zip.
+    let full = in_zip(io::Cursor::new(Vec::new()), |put| {
+        put("a", b"a")?;
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert_eq!(full.unwrap_err().kind(), io::ErrorKind::StorageFull);
+}
