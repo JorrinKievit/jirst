@@ -201,6 +201,16 @@ pub fn lifted_shadow(cx: &App) -> Vec<BoxShadow> {
     ]
 }
 
+/// The spot of light around the pointer in presenter mode. The words below it stay readable.
+pub fn pointer_light(color: Hsla) -> Hsla {
+    color.alpha(0.2)
+}
+
+/// The squares of a QR code and what is behind them, in light and dark: a phone reads no other.
+pub fn code() -> (Hsla, Hsla) {
+    (gpui_kit::black(), gpui_kit::white())
+}
+
 /// A line around something that takes no room.
 pub fn ring(color: Hsla, width: f32) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), color).spread_radius(px(width))

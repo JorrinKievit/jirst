@@ -201,6 +201,7 @@ fn label_for_many(cx: &mut TestAppContext) {
     assert_eq!(made[0].made, made[1].made);
     assert!(is_on_screen(&mut app, ("batch", 0_usize)));
     assert!(has_label(&mut app, "Changing labels: 1 of 3"));
+    app.wait(std::time::Duration::from_secs(1));
     click_id(&mut app, "undo-around");
     assert_eq!(edits(&mut app).len(), 0);
     assert!(!is_on_screen(&mut app, ("batch", 0_usize)));
@@ -402,6 +403,7 @@ fn undo_of_a_delete_that_stopped(cx: &mut TestAppContext) {
         };
         store.put_content(&[gone]).unwrap();
     });
+    app.wait(std::time::Duration::from_secs(1));
     click_id(&mut app, "undo-delete");
     settle(&mut app);
     assert_eq!(steps(&mut app), [("restore".to_string(), 6)]);

@@ -856,7 +856,10 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
 pub fn turn(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     let page = shell.read_page(window, cx);
     if let Some(page) = page.filter(|it| it.read(cx).can_have_details()) {
-        page.update(cx, |page, cx| page.toggle_details(window, cx));
+        // It reads the shell, which is busy until this is done.
+        window.defer(cx, move |window, cx| {
+            page.update(cx, |page, cx| page.toggle_details(window, cx));
+        });
     }
 }
 

@@ -16,7 +16,9 @@ use jirst_core::wiki::{
 use super::{
     media_tests::{Fake, file, media, names_in, png, single},
     page_files::{FilesPage, commands},
-    page_tests::{click_id, content, go, line, open, says, settle, text, version, wiki, with},
+    page_tests::{
+        click_id, content, go, line, open, resize, says, settle, text, version, wiki, with,
+    },
     screens::WikiScreen,
 };
 use crate::{
@@ -376,6 +378,7 @@ fn from_the_details(cx: &mut TestAppContext) {
     go(&mut app, 5);
     click_id(&mut app, "page-details");
     settle(&mut app);
+    resize(&mut app, 1200., 2000.);
     click_id(&mut app, "details-add-files");
     assert!(app.cx.did_prompt_for_paths());
     app.cx.simulate_path_prompt_response(|_| Some(vec![plan]));

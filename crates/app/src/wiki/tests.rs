@@ -388,8 +388,9 @@ fn not_built_yet(cx: &mut TestAppContext) {
     app.click("page-in-browser");
     let expected = "https://example.atlassian.net/wiki/pages/viewpage.action?pageId=7";
     assert_eq!(app.cx.opened_url().as_deref(), Some(expected));
-    // This one has no address of its own, and the link doesn't promise one.
-    let space = "7".into();
+    // A link to a space that can't be one. It has no address of its own, and the link doesn't
+    // promise one.
+    let space = "HR".into();
     go(&mut app, Screen::Wiki(WikiScreen::Manage { space }));
     assert!(has_label(&mut app, "Open Confluence"));
     app.click("open-wiki");
@@ -526,6 +527,8 @@ fn keys_to_screens(cx: &mut TestAppContext) {
         press(&mut app, key);
         assert_eq!(here(&mut app), screen, "{key}");
     }
+    // Those have the keys of Jira, on both sides.
+    go(&mut app, Screen::Wiki(WikiScreen::Home));
     for (key, why) in [
         ("ctrl-alt-f", "Open a page first"),
         ("ctrl-shift-i", "Open a page first"),

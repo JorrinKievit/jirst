@@ -366,6 +366,7 @@ impl MacroView {
                 true => format!("{words}, overdue"),
                 false => words.clone(),
             })
+            .test_support()
             .when(is_late, |it| it.text_color(cx.roles().danger))
             .child(words)
             .into_any_element()

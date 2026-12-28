@@ -83,6 +83,7 @@ fn one_file(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn import_twice(cx: &mut TestAppContext) {
     let mut app = copied(cx);
+    go(&mut app, 2);
     let path = write(&app, "roof.md", "# Roof\n\nTiles");
     import(&mut app, vec![path.clone()]);
     click_id(&mut app, "import-pages");
@@ -136,6 +137,7 @@ fn import_thirty_files(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn for_everyone_and_one_left_out(cx: &mut TestAppContext) {
     let mut app = copied(cx);
+    go(&mut app, 2);
     let paths = ["a", "b", "c"].map(|it| write(&app, &format!("{it}.md"), &format!("# {it}")));
     import(&mut app, paths.to_vec());
     click_id(&mut app, ("import-top", 1_usize));
@@ -152,6 +154,7 @@ fn for_everyone_and_one_left_out(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn dropped_on_a_new_page(cx: &mut TestAppContext) {
     let mut app = copied(cx);
+    go(&mut app, 2);
     let path = write(&app, "roof.md", "# Roof\n\nTiles");
     let id = create_tests::create(&mut app, "Page");
     assert!(is_new(id));
@@ -225,6 +228,7 @@ fn dropped_on_the_tree(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn nothing_to_import(cx: &mut TestAppContext) {
     let mut app = copied(cx);
+    go(&mut app, 2);
     let paths = (0..30).map(|at| write(&app, &format!("{at}.txt"), "a"));
     let paths: Vec<_> = paths.collect();
     import(&mut app, paths);

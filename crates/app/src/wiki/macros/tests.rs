@@ -1788,6 +1788,8 @@ fn a_gallery_with_the_keyboard(cx: &mut TestAppContext) {
     tells(&mut app, WikiEvent::Changed(vec![PAGE]));
     assert!(has_label(&mut app, "Holiday, 29 pictures"));
     assert!(has_focus(&mut app, 24), "the next one");
+    // The first ones are above what is in view.
+    resize(&mut app, 1200., 3000.);
     app.window(|window, cx| window.click(("gallery-picture", 1_usize), cx));
     settle(&mut app);
     assert!(is_on_screen(&mut app, "large-picture"));
@@ -1834,6 +1836,7 @@ fn labels_from_elsewhere(cx: &mut TestAppContext) {
         ("att1".into(), all.iter().map(|it| it.to_string()).collect())
     };
     wiki(&mut app, |store| {
+        store.set_setting("sync.files_done", "yes").unwrap();
         let red = [label(&["red"])];
         store.put_file_labels(&red, chrono::Utc::now()).unwrap();
         let list = makro("attachments", &[("labels", "red")]);
@@ -1946,9 +1949,13 @@ fn cards_in_a_comment(cx: &mut TestAppContext) {
         let plan = text("Plan", vec![line("Words of the plan")], 1);
         store.put_text(20, &plan).unwrap();
         store.comments_are_read(PAGE).unwrap();
-        store.put_comments(&[comment]).unwrap();
     });
     show(&mut app, vec![line("Before")]);
+    // The copy takes no comments of a page that it doesn't have.
+    wiki(&mut app, |store| {
+        store.put_comments(&[comment]).unwrap();
+    });
+    tells(&mut app, WikiEvent::Changed(vec![PAGE]));
     assert!(is_on_screen(&mut app, "macro-link"));
     assert!(has_label(&mut app, "Included page Plan"));
 }
@@ -2104,7 +2111,21 @@ fn tick_in_a_report(cx: &mut TestAppContext) {
     let made = answers(&mut app, Some(vec![theirs(1, "Call Bob", 3)]));
     show(&mut app, vec![task_report()]);
     rest(&mut app);
-    tab_to(&mut app, "report-tick-1");
+    // The box makes its own focus handle, which only a screen reader hears of.
+    let has_keyboard = |app: &mut TestApp| {
+        VisualTestContext::from_window(app.handle, app.cx).simulate_accessibility_activation();
+        app.window(|window, _| window.refresh());
+        let tree = app.window(|window, _| window.debug_a11y_tree_json().expect("a tree"));
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        let on = tree["gpui_focus"].as_str().map(|id| &tree["nodes"][id]);
+        on.is_some_and(|it| it.to_string().contains("report-tick-1"))
+    };
+    let mut tabs = 0;
+    while !has_keyboard(&mut app) {
+        press(&mut app, "tab");
+        tabs += 1;
+        assert!(tabs < 60, "Tab never comes to the box");
+    }
     press(&mut app, "space");
     rest(&mut app);
     assert_eq!(is_ticked(&mut app, 1), Some(true));

@@ -41,7 +41,7 @@ use crate::{
     panel::rich_text::{Around, Reader, RichText},
     shell::Shell,
     shortcuts::{Group, Place, Shortcut},
-    theme::{ActiveRoles, Appearance, lifted_shadow},
+    theme::{self, ActiveRoles, Appearance, lifted_shadow},
     ui::chosen,
     wallboard::{awake::Awake, layout::Scaled},
 };
@@ -518,6 +518,7 @@ impl Presenter {
         // Whole pixels, or there would be lines between the squares.
         let square = (room / squares as f32).floor().max(px(2.));
         let side = square * squares as f32;
+        let (dark, light) = theme::code();
         let draw = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
             for (row, columns) in &code.dark {
                 let at = point(
@@ -526,7 +527,7 @@ impl Presenter {
                 );
                 let size = size(square * columns.len() as f32, square);
                 let place = Bounds::new(bounds.origin + at, size);
-                window.paint_quad(fill(place, gpui_kit::black()));
+                window.paint_quad(fill(place, dark));
             }
         };
         let code = div()
@@ -540,7 +541,7 @@ impl Presenter {
             .w(side)
             .h(side)
             .occlude()
-            .bg(gpui_kit::white())
+            .bg(light)
             .shadow(lifted_shadow(cx))
             .child(canvas(|_, _, _| (), draw).size_full());
         Some(code.into_any_element())
@@ -559,7 +560,7 @@ impl Presenter {
             .rounded_full()
             .border_2()
             .border_color(color)
-            .bg(color.opacity(0.2));
+            .bg(theme::pointer_light(color));
         Some(light)
     }
 }

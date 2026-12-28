@@ -552,11 +552,7 @@ fn side_panel(cx: &mut TestAppContext) {
     go(&mut app, 3);
     // Tab goes to the links from the page.
     on_page(&mut app, |_, _| ());
-    with(&mut app, |shell, window, cx| {
-        let page = shell.open_page().unwrap();
-        page.read(cx).focus(cx).focus(window, cx);
-    });
-    press(&mut app, "tab");
+    tab_into_page(&mut app);
     let link_focus = app.window(|window, cx| window.focused(cx));
     press(&mut app, "alt-enter");
     settle(&mut app);
@@ -663,11 +659,7 @@ fn without_room(cx: &mut TestAppContext) {
 fn menu_of_a_link(cx: &mut TestAppContext) {
     let mut app = open(cx);
     go(&mut app, 3);
-    with(&mut app, |shell, window, cx| {
-        let page = shell.open_page().unwrap();
-        page.read(cx).focus(cx).focus(window, cx);
-    });
-    press(&mut app, "tab");
+    tab_into_page(&mut app);
     press(&mut app, "shift-f10");
     settle(&mut app);
     crate::board::tests::click_in_menu(&mut app, "Open in side panel");
@@ -864,6 +856,14 @@ fn focus_page(app: &mut TestApp) {
     });
 }
 
+/// Tab from the page to its first link or row, past the two people below the title.
+fn tab_into_page(app: &mut TestApp) {
+    focus_page(app);
+    for _ in 0..3 {
+        press(app, "tab");
+    }
+}
+
 pub(super) fn choose_command(app: &mut TestApp, name: &str) {
     press(app, "secondary-k");
     crate::board::tests::type_text(app, name);
@@ -886,8 +886,7 @@ fn keys_and_clicks_on_a_link(cx: &mut TestAppContext) {
     assert_eq!((side(&mut app), panel_item(&mut app)), (Some(2), None));
     assert!(is_on_screen(&mut app, "next-in-side"));
     // From the keyboard too.
-    focus_page(&mut app);
-    press(&mut app, "tab");
+    tab_into_page(&mut app);
     press(&mut app, "secondary-enter");
     let waiting = with(&mut app, |shell, _, _| shell.side_counts().0);
     assert_eq!(waiting, 2);
@@ -1075,8 +1074,7 @@ fn folder_from_the_keyboard(cx: &mut TestAppContext) {
                 .position(|it| it.1.is_focused(window))
         })
     };
-    focus_page(&mut app);
-    press(&mut app, "tab");
+    tab_into_page(&mut app);
     assert_eq!(on(&mut app), Some(0));
     press(&mut app, "down");
     press(&mut app, "down");
@@ -1437,8 +1435,7 @@ fn rows_keep_the_keyboard(cx: &mut TestAppContext) {
                 .map(|it| it.0)
         })
     };
-    focus_page(&mut app);
-    press(&mut app, "tab");
+    tab_into_page(&mut app);
     press(&mut app, "end");
     assert_eq!(on(&mut app), Some(43));
     wiki(&mut app, |store| {

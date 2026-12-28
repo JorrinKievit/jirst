@@ -595,7 +595,7 @@ mod tests {
                 it.r#macro
             );
         }
-        // The form of a chart of Jira couldn't be recorded, and those of C50 weren't. The test site
+        // The form of a chart of Jira couldn't be recorded, and those of C50 and C55 weren't. The test site
         // kept their settings as they were sent.
         let mut not_recorded: Vec<_> = offers()
             .map(|it| it.about.key)
@@ -605,12 +605,14 @@ mod tests {
         assert_eq!(
             not_recorded,
             [
+                "attachments",
                 "change-history",
                 "contributors",
                 "contributors-summary",
                 "decisionreport",
                 "detailssummary",
                 "excerpt-include",
+                "iframe",
                 "include",
                 "jirachart",
                 "listlabels",

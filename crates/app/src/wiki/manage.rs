@@ -17,7 +17,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, ElementExt, Icon, Sizable, VirtualListScrollHandle,
+        ElementExt, Icon, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         h_flex,
@@ -57,7 +57,7 @@ use crate::{
     filter_bar::{FilterBar, FilterChanged, Offers},
     panel::{date_text, time_text},
     shell::{LocalCopy, Shell, thousands},
-    shortcuts::LIST,
+    shortcuts::{LIST, SELECTED},
     theme::{ActiveRoles, inner_ring},
     ui::{Hint, chosen as pressed, name, search_icon},
 };
@@ -1594,13 +1594,16 @@ impl Render for ManageView {
             .role(Role::ListBox)
             .aria_label(format!("Content of {}", self.title()))
             .aria_size_of_set(count)
-            .key_context(LIST)
+            .key_context(&*match self.chosen.is_empty() {
+                true => LIST.to_string(),
+                false => format!("{LIST} {SELECTED}"),
+            })
             .test_support()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .flex_1()
             .min_h_0()
-            .bg(cx.theme().background)
+            .bg(cx.roles().page)
             .child(list.size_full().track_scroll(&self.scroll))
             .vertical_scrollbar(&self.scroll);
         all.child(header).child(list)

@@ -154,7 +154,7 @@ impl<'a> Page<'a> {
     /// As many as a jump may take.
     fn frames(&mut self) {
         for _ in 0..8 {
-            self.window(|_, _| ());
+            self.window(|window, cx| window.simulate_next_frame(cx));
         }
     }
 
@@ -1092,8 +1092,8 @@ impl Page<'_> {
     fn press(&mut self, keys: &str) {
         for key in keys.split(' ') {
             self.window(|window, cx| window.press(key, cx));
+            self.frames();
         }
-        self.frames();
     }
 
     fn turn_caret(&mut self) -> Option<bool> {

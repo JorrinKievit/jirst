@@ -279,7 +279,7 @@ fn offline(cx: &mut TestAppContext) {
     go(&mut app, person("kim"));
     // The copy has the name, and what Kim made.
     assert_eq!(label(&mut app, "profile-name"), "Kim");
-    assert!(is_on_screen(&mut app, "profile-0-7"));
+    assert!(is_on_screen(&mut app, "profile-0-259"));
     let trouble = label(&mut app, "profile-trouble");
     let why = Asked::Offline;
     assert_eq!(trouble, format!("{why}. This is what Jirst has a copy of."));

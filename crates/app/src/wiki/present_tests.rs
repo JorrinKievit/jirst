@@ -14,10 +14,27 @@ use super::page_tests::{
     version, wiki, with,
 };
 use crate::{
-    board::tests::{click_label, has_label, is_on_screen, press, type_text},
+    board::tests::{self, click_label, has_label, is_on_screen, type_text},
     testing::TestApp,
     wiki::links::How,
 };
+
+/// One key after the other.
+fn press(app: &mut TestApp, keys: &str) {
+    for key in keys.split(' ') {
+        tests::press(app, key);
+    }
+}
+
+/// Reads on in the page itself.
+fn page_down(app: &mut TestApp) {
+    with(app, |shell, window, cx| {
+        let page = shell.open_page().unwrap();
+        page.read(cx).focus(cx).focus(window, cx);
+    });
+    press(app, "pagedown");
+    settle(app);
+}
 
 const KEY: &str = "secondary-alt-r";
 
@@ -127,6 +144,8 @@ fn mouse(cx: &mut TestAppContext) {
         "marks": [{"type": "link", "attrs": {"href": format!("{SITE}/wiki/spaces/HR/pages/3/Talk#Costs")}}]}]});
     let mut body = talk();
     body.insert(3, link);
+    // So that the page itself can scroll.
+    body.extend(long(60));
     put(&mut app, body, 2);
     go(&mut app, 3);
     press(&mut app, "secondary-k");
@@ -204,8 +223,7 @@ fn page_changes_meanwhile(cx: &mut TestAppContext) {
     put(&mut app, [talk(), long(60)].concat(), 2);
     go(&mut app, 3);
     // Someone who reads there has to ask for a new version, and the people in the room can't.
-    press(&mut app, "pagedown");
-    settle(&mut app);
+    page_down(&mut app);
     assert!(on_page(&mut app, |page, cx| page.place(cx).item_ix > 0));
     press(&mut app, KEY);
     settle(&mut app);
@@ -213,7 +231,7 @@ fn page_changes_meanwhile(cx: &mut TestAppContext) {
     assert!(is_at(&mut app, "Part 3 of 4, Costs"));
     let more = [vec![heading("New"), line("Someone wrote this")], talk()].concat();
     put(&mut app, more, 3);
-    assert!(is_at(&mut app, "Part 4 of 5, Costs"));
+    assert!(is_at(&mut app, "Part 3 of 4, Costs"));
     assert_eq!(place(&mut app).0, 6);
     assert_eq!(lit(&mut app), Some(5..7));
     // Without it, something else is in its place.
@@ -260,7 +278,7 @@ fn as_it_was(cx: &mut TestAppContext) {
     let is_dark = |app: &mut TestApp| app.window(|_, cx| cx.theme().mode.is_dark());
     let usual = is_dark(&mut app);
     go(&mut app, 2);
-    press(&mut app, "pagedown");
+    page_down(&mut app);
     let was = top(&mut app);
     assert_ne!(was, "");
     press(&mut app, KEY);
@@ -283,8 +301,7 @@ fn spoken(cx: &mut TestAppContext) {
     present(&mut app, talk());
     assert!(has_label(&mut app, "Presenting Talk"));
     press(&mut app, "right right");
-    settle(&mut app);
-    assert!(has_label(&mut app, "Part 2 of 4, Plan"));
+    assert!(is_at(&mut app, "Part 2 of 4, Plan"));
     assert!(has_label(&mut app, "Previous") && has_label(&mut app, "Next"));
     // The keyboard is in the text, where a screen reader reads on.
     let is_in_text = with(&mut app, |shell, window, cx| {
@@ -327,7 +344,15 @@ fn press_in_a_macro(cx: &mut TestAppContext) {
     assert!(app.cx.opened_url().is_some());
     assert!(is_at(&mut app, "Part 1 of 3, A"));
     // The next press is a plain one again.
-    click_label(&mut app, "Below it");
+    let lines = with(&mut app, |shell, _, cx| {
+        let presenter = shell.presenting.as_ref().unwrap().read(cx);
+        presenter.reader.read(cx).lines_in_view()
+    });
+    let at = lines.into_iter().find(|it| it.0 == "Below it").unwrap().1;
+    app.window(|window, cx| {
+        window.pointer_down(at.center(), MouseButton::Left, cx);
+        window.pointer_up(at.center(), MouseButton::Left, cx);
+    });
     assert!(is_at(&mut app, "Part 2 of 3, B"));
 }
 

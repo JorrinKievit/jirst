@@ -32,7 +32,7 @@ use crate::{
 const MOST: usize = 100;
 const NAME: &str = "Create a work item from the selected words";
 const NO_WORDS: &str = "Select some text first. Words in a code block can't get a link";
-const ONE: &str = "secondary-alt-w";
+const ONE: &str = "secondary-alt-i";
 
 actions!(work_items_of_a_page, [MakeItem]);
 

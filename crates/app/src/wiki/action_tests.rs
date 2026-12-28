@@ -969,6 +969,8 @@ fn keys_of_a_page(cx: &mut TestAppContext) {
     let has_details = |app: &mut TestApp| on_page(app, |page, _| page.shows_details());
     press(&mut app, "ctrl-shift-i");
     assert!(has_details(&mut app));
+    // The UI kit has an inspector on the same keys, only in a debug build. It wins inside the page.
+    app.window(|window, cx| window.blur(cx));
     press(&mut app, "ctrl-shift-i");
     assert!(!has_details(&mut app));
     press(&mut app, "ctrl-[");

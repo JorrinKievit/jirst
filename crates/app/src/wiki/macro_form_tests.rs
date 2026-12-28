@@ -960,8 +960,13 @@ fn places_of_a_task_report(cx: &mut TestAppContext) {
     assert_eq!(macros(&mut app)[0].1["spaces"]["value"], "HR");
     let places = &macros(&mut app)[0].1["spaceAndPage"]["value"];
     assert_eq!(places, "space:HR");
+}
+
+#[gpui_kit::test]
+fn task_report_of_a_page_that_is_gone(cx: &mut TestAppContext) {
+    let mut app = open(cx);
     form_of(&mut app, makro("tasks-report-macro", &[("pages", "2,999")]));
-    let gone = "A page that isn't here (999)";
-    assert!(has_label(&mut app, "Long page") && has_label(&mut app, gone));
+    let chosen = "Pages: Long page, A page that isn't here (999)";
+    assert!(has_label(&mut app, chosen));
     assert_eq!(macros(&mut app)[0].1["pages"]["value"], "2,999");
 }

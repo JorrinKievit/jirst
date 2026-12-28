@@ -13,7 +13,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, transparent_black,
+    px,
 };
 use jirst_core::wiki::{
     Asked, Content, WikiAsk, WikiEvent, WikiSync,
@@ -36,7 +36,7 @@ use crate::{
     screens::Screen,
     shell::{LocalCopy, Shell},
     shortcuts,
-    theme::ActiveRoles,
+    theme::{self, ActiveRoles},
     ui::{self, person, section, web_link},
 };
 
@@ -310,9 +310,7 @@ pub fn named(
                 .aria_label(format!("{name}, profile"))
                 .tab_index(0)
                 .rounded(corner)
-                .border_1()
-                .border_color(transparent_black())
-                .focus_visible(|it| it.border_color(ring))
+                .focus_visible(|it| it.shadow(vec![theme::ring(ring, 2.)]))
         })
         .test_support()
         .child(child)

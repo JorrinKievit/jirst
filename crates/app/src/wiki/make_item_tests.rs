@@ -256,7 +256,7 @@ fn required_fields(cx: &mut TestAppContext) {
 fn keyboard(cx: &mut TestAppContext) {
     let mut app = start(cx, vec![table(2), line("Loose words")]);
     select(&mut app, "Loose words");
-    press(&mut app, "secondary-alt-w");
+    press(&mut app, "secondary-alt-i");
     settle(&mut app);
     assert!(dialog(&mut app));
     type_text(&mut app, " here");

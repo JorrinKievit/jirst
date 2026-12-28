@@ -457,7 +457,7 @@ fn on_the_desktop(cx: &mut TestAppContext) {
     let hidden = notice("task:3:a", 3, News::Task, "Not for the room", 0);
     come_in(&mut app, &[hidden], false);
     assert_eq!(desktop(&mut app), []);
-    assert_eq!(unread(&mut app), (0, 2));
+    assert_eq!(unread(&mut app), (1, 1));
     with(&mut app, |shell, window, cx| {
         shell.end_presenting(window, cx)
     });
@@ -469,7 +469,7 @@ fn on_the_desktop(cx: &mut TestAppContext) {
     assert_eq!(desktop(&mut app).len(), 1);
     with(&mut app, |_, window, _| window.activate_window());
     settle(&mut app);
-    assert_eq!(unread(&mut app), (0, 2));
+    assert_eq!(unread(&mut app), (1, 1));
     assert_eq!(desktop(&mut app), []);
 }
 

@@ -87,7 +87,7 @@ pub struct Docs {
     /// `None` on another screen.
     state: Option<State>,
     /// Of the two that take turns.
-    shows_tree: bool,
+    shows_tree: Rc<Cell<bool>>,
     width: Rc<Cell<Pixels>>,
 }
 
@@ -380,7 +380,7 @@ impl Shell {
         let here = self.screens.here.as_ref().map(|it| it.screen.clone());
         let Some(Screen::Docs { space, content, .. }) = here else {
             self.wiki.docs.state = None;
-            self.wiki.docs.shows_tree = false;
+            self.wiki.docs.shows_tree.set(false);
             return None;
         };
         let state = self.docs_state(&space);
@@ -588,7 +588,8 @@ impl Shell {
 
     /// Brings the tree on the screen, with the keyboard.
     pub(crate) fn show_docs_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.wiki.docs.shows_tree = self.wiki.docs.is_narrow();
+        let docs = &self.wiki.docs;
+        docs.shows_tree.set(docs.is_narrow());
         if let Some(tree) = self.wiki.tree.clone() {
             // A dialog that closes gives the keyboard back first.
             window.defer(cx, move |window, cx| {
@@ -600,7 +601,7 @@ impl Shell {
 
     /// Someone opened a page in the tree.
     pub(crate) fn show_docs_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.wiki.docs.shows_tree = false;
+        self.wiki.docs.shows_tree.set(false);
         let tree = self.wiki.tree.as_ref();
         let in_tree = tree.is_some_and(|it| it.read(cx).has_keyboard(window, cx));
         if in_tree && self.wiki.docs.is_narrow() {
@@ -650,7 +651,7 @@ impl Shell {
                 .border_color(roles.line)
                 .child(button)
         };
-        let both = match (docs.is_narrow(), docs.shows_tree || !has_page) {
+        let both = match (docs.is_narrow(), docs.shows_tree.get() || !has_page) {
             (false, _) => div()
                 .flex()
                 .size_full()
@@ -691,26 +692,27 @@ impl Shell {
             }
         };
         let (width, shell) = (docs.width.clone(), cx.weak_entity());
+        let (shows_tree, list) = (docs.shows_tree.clone(), self.wiki.tree.clone());
         div()
             .id("docs")
             .flex_1()
             .min_h_0()
-            .on_prepaint(move |bounds, window, _| {
+            .on_prepaint(move |bounds, window, cx| {
                 let was = width.replace(bounds.size.width);
                 if was == bounds.size.width
                     || (was > px(0.) && was < BOTH) == (bounds.size.width < BOTH)
                 {
                     return;
                 }
-                // Another part shows now, and the keyboard stays where it was.
+                // Another part shows now, and the keyboard stays where it was. The next frame has to
+                // know it, because a tree that isn't drawn loses the keyboard.
+                let in_tree = list
+                    .as_ref()
+                    .is_some_and(|it| it.read(cx).has_keyboard(window, cx));
+                shows_tree.set(in_tree);
                 let shell = shell.clone();
-                window.on_next_frame(move |window, cx| {
-                    let _ = shell.update(cx, |shell, cx| {
-                        let tree = shell.wiki.tree.as_ref();
-                        shell.wiki.docs.shows_tree =
-                            tree.is_some_and(|it| it.read(cx).has_keyboard(window, cx));
-                        cx.notify();
-                    });
+                window.on_next_frame(move |_, cx| {
+                    let _ = shell.update(cx, |_, cx| cx.notify());
                 });
             })
             .child(both)

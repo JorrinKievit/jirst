@@ -1165,7 +1165,7 @@ impl<'a> Draw<'a> {
         }
         // What is in a copy isn't text of this page.
         let Some(page) = self.page.as_mut().filter(|_| !self.in_copy) else {
-            return line;
+            return line.spoken(!is_heading);
         };
         page.line += 1;
         line.on_page(words::OnPage {
@@ -1513,6 +1513,12 @@ impl<'a> Draw<'a> {
         body
     }
 
+    /// What Jirst says about a copy of a synced block.
+    fn about_copy(&mut self, words: &str) -> Line {
+        let is_on_page = self.around.macros.is_some();
+        self.line(Words::plain(words)).spoken(is_on_page)
+    }
+
     /// A text that several work items and pages share. It is changed in the browser, because only
     /// Atlassian passes a change on to the copies.
     fn synced(&mut self, id: &str, content: Option<&[Block]>, depth: usize) -> AnyElement {
@@ -1541,9 +1547,9 @@ impl<'a> Draw<'a> {
                 // two lines that share a selection never stop drawing.
                 v_flex().child(div().id(("inside", index)).child(body))
             }
-            None if waits => h_flex().child(self.line(Words::plain("Looking for this text…"))),
+            None if waits => v_flex().child(self.about_copy("Looking for this text…")),
             None => {
-                let words = self.line(Words::plain("This text lives in another place."));
+                let words = self.about_copy("This text lives in another place.");
                 // The editor has a menu for it, here and below.
                 let open = to.clone().filter(|_| !self.still).map(|to| {
                     let open = Words::link("Open in browser", to, self.cx);
@@ -1561,7 +1567,7 @@ impl<'a> Draw<'a> {
             })
         });
         let changed = source.as_ref().and_then(|it| it.changed.clone());
-        let changed = changed.map(|it| self.line(Words::plain(&it)));
+        let changed = changed.map(|it| self.about_copy(&it));
         let may_edit = source.as_ref().is_none_or(|it| it.may_edit);
         let change = to.filter(|_| has_content && may_edit && !self.still);
         let change = change.map(|to| self.line(Words::link("Edit in browser", to, self.cx)));

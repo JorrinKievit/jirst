@@ -30,6 +30,16 @@ fn docs(content: Option<u64>) -> Screen {
 
 /// On the board of the space "Alpha", with these spaces in Confluence.
 fn start<'a>(cx: &'a mut TestAppContext, names: [&str; 2]) -> TestApp<'a> {
+    let mut app = copying(cx, names);
+    wiki(&mut app, |store| {
+        store.set_setting("sync.lists_done", "yes").unwrap();
+    });
+    says(&mut app, WikiEvent::Spaces);
+    app
+}
+
+/// The same during the first copy.
+fn copying<'a>(cx: &'a mut TestAppContext, names: [&str; 2]) -> TestApp<'a> {
     let mut app = open(cx);
     wiki(&mut app, |store| {
         let spaces = [
@@ -41,7 +51,6 @@ fn start<'a>(cx: &'a mut TestAppContext, names: [&str; 2]) -> TestApp<'a> {
         let mut elsewhere = content(900, 0, "Elsewhere");
         elsewhere.space = OTHER;
         store.put_content(&[elsewhere]).unwrap();
-        store.set_setting("sync.lists_done", "yes").unwrap();
     });
     says(&mut app, WikiEvent::Spaces);
     app
@@ -214,12 +223,11 @@ fn chosen_space_disappears(cx: &mut TestAppContext) {
 /// During the first copy nothing says that it is gone.
 #[gpui_kit::test]
 fn space_that_is_not_here_yet(cx: &mut TestAppContext) {
-    let mut app = start(cx, ["Team", "Another"]);
+    let mut app = copying(cx, ["Team", "Another"]);
     app.click("tab-docs");
     choose(&mut app, "team");
     wiki(&mut app, |store| {
         store.remove_spaces(&[TEAM, OTHER]).unwrap();
-        store.set_setting("sync.lists_done", "").unwrap();
     });
     says(&mut app, WikiEvent::Spaces);
     let went = app.window(|window, _| window.find("docs-went").label().map(String::from));
@@ -242,7 +250,7 @@ fn keyboard(cx: &mut TestAppContext) {
     // The keys are those of Confluence in here, and of Jira elsewhere.
     let side = |app: &mut TestApp| with(app, |shell, window, cx| shell.side_of_keys(window, cx));
     assert_eq!(side(&mut app), Side::Confluence);
-    app.window(|window, cx| window.blur(cx));
+    app.click("tab-board");
     assert_eq!(side(&mut app), Side::Jira);
 }
 
@@ -253,7 +261,10 @@ fn narrow(cx: &mut TestAppContext) {
     choose(&mut app, "team");
     let both = |app: &mut TestApp| {
         app.settle();
-        app.window(|_, _| {});
+        // What shows depends on how wide it was drawn.
+        for _ in 0..2 {
+            app.window(|window, cx| window.simulate_next_frame(cx));
+        }
         (is_on_screen(app, "content-tree"), is_on_screen(app, "page"))
     };
     app.cx
@@ -384,10 +395,8 @@ fn space_goes_while_writing(cx: &mut TestAppContext) {
     says(&mut app, WikiEvent::Spaces);
     assert_eq!(here(&mut app), docs(Some(1)));
     assert_eq!(is_writing(&mut app), Some(1));
-    with(&mut app, |shell, window, cx| {
-        let page = shell.open_page().unwrap();
-        page.update(cx, |page, cx| page.leave_editor(window, cx));
-    });
+    let page = with(&mut app, |shell, _, _| shell.open_page().unwrap());
+    app.window(|window, cx| page.update(cx, |page, cx| page.leave_editor(window, cx)));
     settle(&mut app);
     assert_eq!(here(&mut app), docs(None));
     assert!(went(&mut app).unwrap().starts_with("Team is gone"));

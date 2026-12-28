@@ -784,6 +784,10 @@ fn worked_out(ask: &Ask) -> Vec<&'static str> {
             &["cql", "expand", "excerpt", "includeArchivedSpaces"],
         ]
         .concat(),
+        ("GET", ["v1", "search", "user"]) => [&list[..], &["cql", "expand"]].concat(),
+        ("GET", ["v1", "user", "memberof"]) => [&list[..], &["accountId"]].concat(),
+        ("GET", ["v1", "group", "by-id"]) => vec!["id"],
+        ("GET", ["v1", "group", "picker"]) => [&list[..], &["query"]].concat(),
         ("GET", ["v1", .., "search"]) => [&list[..], &["cql", "expand"]].concat(),
         ("POST", ["v1", .., "copy"]) => vec!["expand"],
         (_, ["v1", "content", _, "label"]) => vec!["name"],
