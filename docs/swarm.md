@@ -45,7 +45,9 @@ What each queue works towards: every row of the [feature map](feature-map.md) ou
 - **The test login** is in `~/.config/jirst`. It stays out of the repo, logs, screenshots, task texts and command lines.
 - **Accounts and publishing:** the repo is open source, so nothing about the owner, their work or their computer goes in, and no paid material. Only the owner publishes a release. No paid services, no posts anywhere.
 - **The computer:** stay in your worktree, `%USERPROFILE%\jirst-build` and `%USERPROFILE%\Jirst`. New system software is for the owner. The owner is using this computer: open test windows without taking focus and close them.
-- **Mac builds** run on GitHub once a week, because they use up free minutes ten times as fast.
+- **What's new:** a change that people notice adds a line under "Next" in `WHATS_NEW.md`, in the same commit, in words for people who use Jirst.
+- **A release** is `scripts/release.sh 0.3.0`, and everyone with Jirst gets it. Only when the owner asks. The workflow `Release` builds, tries the update on each system and publishes. Started by hand it publishes nothing.
+- **Mac tests** run on GitHub once a week, and for each release.
 
 ## End of a part
 

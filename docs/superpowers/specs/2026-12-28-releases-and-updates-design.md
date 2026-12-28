@@ -42,7 +42,7 @@ Whoever changes something that people notice adds a line under "Next" in the sam
 | Windows | an installer for one user, without administrator rights | the same installer, without questions |
 | Linux, x86-64 | one AppImage | the new file takes the place of the old one |
 
-The key that signs is a secret of the workflow, in an environment that only `v*` tags can use. No workflow with secrets runs for pull requests. The owner keeps a copy of the key: without it, installed copies can never be updated again.
+The key that signs is a secret of the workflow, and only jobs that sign or try an update get it. No workflow with secrets runs for pull requests. The owner keeps a copy of the key: without it, installed copies can never be updated again.
 
 ## An update
 
@@ -63,7 +63,7 @@ The key that signs is a secret of the workflow, in an environment that only `v*`
 
 ## What's new
 
-`WHATS_NEW.md` is the one source, written for people who use Jirst: a version, a date, one or two highlights with a picture, then New, Better and Fixed. It is built into the app and becomes the text of the GitHub release.
+`WHATS_NEW.md` is the one source, written for people who use Jirst: a version, a date, then New, Better and Fixed. What matters most has a title and becomes a card. Pictures can come later. It is built into the app and becomes the text of the GitHub release.
 
 - The page shows the newest version open and older ones folded.
 - It opens by itself once after an update with highlights. After a small one there is only a short message.
@@ -80,7 +80,7 @@ The README explains both with pictures.
 
 ## Tests
 
-With a fake server: a wrong signature, a changed file, an older version, a download that stops halfway, a full disk, no connection, and quitting during a download. Then an update with a draft, an unsent edit and a request under way: all three are still there afterwards. On Windows and Linux with two real builds. On a Mac the workflow installs one build over another and starts it. How it looks there needs someone with a Mac.
+With a fake server: a wrong signature, a changed file, an older version, a download that stops halfway, a full disk, no connection, and quitting during a download. Then an update with a draft, an unsent edit and a request under way: all three are still there afterwards. On Windows and Linux with two real builds. The workflow has the real files update themselves on all three systems, with `packaging/try_update.py`. How it looks there needs someone with a Mac.
 
 ## Order
 

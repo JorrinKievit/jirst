@@ -1,4 +1,4 @@
-# Windows and Linux are tested on the owner's computer. Mac minutes are expensive, so once a week.
+# Windows and Linux are tested before a change lands. A Mac once a week, and all three for a release.
 name: Mac
 on:
   workflow_dispatch:

@@ -138,6 +138,14 @@ A piece of text that shows in several descriptions and pages. One of them has it
 **Template**:
 A piece of text to start from in the editor. A few come with Jirst, and the ones you save are only on this computer.
 
+**Update**:
+A newer version of Jirst itself. It downloads in the background and goes in at the next start.
+_Avoid_: Upgrade, and version alone, which is something in Jira
+
+**What's new**:
+What changed in each version of Jirst, in the app and on GitHub.
+_Avoid_: Changelog, release notes. Releases are a screen of Jira
+
 **Local copy**:
 Everything Jirst has stored from a site on this computer.
 _Avoid_: Cache
