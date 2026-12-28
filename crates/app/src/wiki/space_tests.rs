@@ -455,8 +455,8 @@ fn no_overview(cx: &mut TestAppContext) {
     assert_eq!(here(&mut app), overview(20));
     assert!(has_label(
         &mut app,
-        "This space has no overview. What is in it is in the sidebar. An admin of the space can \
-         choose a page as its overview, in the space settings of Confluence."
+        "This space has no overview. What is in it is in the sidebar. An administrator of the \
+         space can choose a page as its overview, in the space settings."
     ));
     // It has one that this person can't see.
     put_spaces(

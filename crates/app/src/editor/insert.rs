@@ -548,7 +548,13 @@ const GROUPS: [(&str, &[&str]); 5] = [
     ),
     (
         "More",
-        &["Macro", "Templates", "Create synced block in browser"],
+        &[
+            "Variable",
+            "Instruction",
+            "Macro",
+            "Templates",
+            "Create synced block in browser",
+        ],
     ),
 ];
 

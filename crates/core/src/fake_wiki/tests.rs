@@ -582,11 +582,11 @@ fn undocumented_question() {
 #[should_panic(expected = "isn't in the fake Confluence yet")]
 fn documented_and_unknown_here() {
     let wiki = FakeWiki::start();
-    let path = "/wiki/rest/api/template/page";
+    let path = "/wiki/rest/api/audit/since";
     wiki.answer_with(&format!("GET {path}"), 200, json!({"results": []}));
     wiki.client().get(path, &[]).unwrap();
     wiki.client()
-        .get("/wiki/rest/api/template/blueprint", &[])
+        .get("/wiki/rest/api/audit/retention", &[])
         .unwrap_err();
 }
 

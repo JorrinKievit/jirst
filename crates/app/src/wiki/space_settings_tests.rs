@@ -19,7 +19,7 @@ use jirst_core::{
 
 use super::{
     action_tests::Made,
-    page_tests::{click_id, content, main, open, says, settle, wiki, with},
+    page_tests::{click_id, content, main, open, resize, says, settle, wiki, with},
     space::overview,
     space_settings::settings,
 };
@@ -255,6 +255,8 @@ fn made_after_a_while(cx: &mut TestAppContext) {
         assert_eq!(here == overview(id), !goes_on);
         if goes_on {
             assert_eq!(main(&mut app), Some(1));
+            // The message slides in.
+            app.wait(Duration::from_secs(1));
             click_id(&mut app, "open-made-space");
             settle(&mut app);
         }
@@ -440,7 +442,8 @@ fn discard_offline(cx: &mut TestAppContext) {
     click_label(&mut app, "Everyone on this site: Viewer");
     choose_in_list(&mut app, "Admin");
     let edit = edits(&mut app).pop().unwrap();
-    click_id(&mut app, "pending");
+    // Its button only comes when it waits longer.
+    with(&mut app, |shell, window, cx| shell.show_pending(window, cx));
     click_id(&mut app, ("drop-wiki-edit", edit.id as u64));
     press(&mut app, "escape");
     stored(&mut app);
@@ -611,6 +614,7 @@ fn no_connection(cx: &mut TestAppContext) {
     assert!(has_label(&mut app, "Name: People"));
     assert!(is_on_screen(&mut app, "ask-settings-again"));
     assert!(!is_on_screen(&mut app, "space-people"));
+    resize(&mut app, 1200., 3000.);
     click_id(&mut app, "archive-space");
     let all = edits(&mut app);
     assert_eq!((&*all[0].step, &*all[0].about), ("space", "archived"));
@@ -619,6 +623,7 @@ fn no_connection(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn delete_needs_the_key(cx: &mut TestAppContext) {
     let (mut app, _) = start(cx, usual);
+    resize(&mut app, 1200., 3000.);
     click_id(&mut app, "delete-space");
     settle(&mut app);
     type_text(&mut app, "People");

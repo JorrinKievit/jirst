@@ -41,6 +41,13 @@ impl Page<'_> {
         self.window(|_, _| ());
     }
 
+    /// It only shows with the pointer there.
+    fn press_handle(&mut self, block: u64) {
+        let at = self.middle(("block-handle", block));
+        point_at(self, at);
+        self.press_button(("block-handle", block));
+    }
+
     fn drag_block(&mut self, from: u64, to: Point<Pixels>) {
         let handle = self.middle(("block-handle", from));
         self.hold(handle, to);
@@ -264,8 +271,10 @@ fn several_blocks(cx: &mut TestAppContext) {
     let mut page = on_page(cx, texts.iter().map(|it| paragraph(it)).collect());
     let (first, last) = (page.block(0), page.block(4));
     // The menu of one closes, and Shift takes all to the last.
-    page.press_button(("block-handle", first));
+    page.press_handle(first);
     page.press("escape");
+    let at = page.middle(("block-handle", last));
+    point_at(&mut page, at);
     page.window(|window, cx| {
         let options = ClickOptions::new().with_modifiers(SHIFT);
         window.click_with_options(("block-handle", last), options, cx);
@@ -273,7 +282,7 @@ fn several_blocks(cx: &mut TestAppContext) {
     assert_eq!(page.selection(), ((0, 0), (4, 1)));
     assert_eq!(page.read(|it| it.chosen_blocks.len()), 5);
     // Its menu is about all of them.
-    page.press_button(("block-handle", last));
+    page.press_handle(last);
     assert!(page.offers("Delete 5 blocks"));
     page.press("escape");
     let bullets = block_menu::TURNS
@@ -524,13 +533,13 @@ fn copy_keeps_the_expand(cx: &mut TestAppContext) {
         paragraph("")
     ]));
     let more = page.block(0);
-    page.press_button(("block-handle", more));
+    page.press_handle(more);
     page.press("escape secondary-c");
     page.put((1, 0), (1, 0));
     page.press("secondary-v");
     assert_eq!(page.shown().matches("expand(a)").count(), 2);
     let more = page.block(0);
-    page.press_button(("block-handle", more));
+    page.press_handle(more);
     page.press("escape secondary-x");
     assert_eq!(page.shown().matches("expand(").count(), 1);
 
@@ -548,7 +557,7 @@ fn layout_with_one_column(cx: &mut TestAppContext) {
         "attrs": {"width": 100}, "content": [paragraph("a"), paragraph("b")]}]});
     let mut page = on_page(cx, json!([one, paragraph("below")]));
     let layout = page.block(0);
-    page.press_button(("block-handle", layout));
+    page.press_handle(layout);
     assert_eq!(page.read(|it| it.blocks_here()), [layout]);
     page.choose("Delete");
     assert_eq!(page.shown(), "below");
