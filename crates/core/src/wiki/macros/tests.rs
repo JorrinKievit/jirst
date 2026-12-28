@@ -471,6 +471,12 @@ fn plain_of_every_macro() {
             })
             .collect();
         let node = node(about.key, &params);
+        if about.key == "tasks-report-macro" {
+            // The copy doesn't have the tasks of everyone.
+            let out = work_out(&read(&node), &copy.around(HOST)).unwrap();
+            assert!(matches!(out, Out::Ask));
+            continue;
+        }
         let out = match about.key {
             "toc-zone" => {
                 let doc = in_doc(json!([zone]));
@@ -505,7 +511,7 @@ fn plain_of_every_macro() {
             about.key
         );
     }
-    assert_eq!(seen.len(), 58);
+    assert_eq!(seen.len(), 60);
 }
 
 /// A table with a mark that has this id, which is how a chart finds it.
