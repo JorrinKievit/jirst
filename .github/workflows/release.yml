@@ -35,6 +35,8 @@ jobs:
   test:
     needs: check
     strategy:
+      # What is wrong on one system says nothing about the others.
+      fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
@@ -46,11 +48,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: packaging/linux-needs.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --workspace --locked
+        with:
+          cache-on-failure: true
+      - run: cargo test --workspace --locked --no-fail-fast
 
   build:
     needs: check
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: macos-latest

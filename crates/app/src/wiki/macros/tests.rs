@@ -2028,7 +2028,9 @@ const ME: &str = "70121:sam";
 
 /// On page 2, for Kim.
 fn theirs(id: u64, words: &str, days: i64) -> ActionItem {
-    let due = Utc::now() + TimeDelta::days(days);
+    // Confluence gives the start of the day.
+    let due = Utc::now().date_naive().and_time(chrono::NaiveTime::MIN);
+    let due = due.and_utc() + TimeDelta::days(days);
     ActionItem {
         id,
         page: 2,

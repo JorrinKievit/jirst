@@ -256,7 +256,11 @@ fn required_fields(cx: &mut TestAppContext) {
 fn keyboard(cx: &mut TestAppContext) {
     let mut app = start(cx, vec![table(2), line("Loose words")]);
     select(&mut app, "Loose words");
-    press(&mut app, "secondary-alt-i");
+    // On a Mac, a debug build of GPUI has these keys for itself. A release doesn't.
+    match cfg!(target_os = "macos") {
+        true => choose_command(&mut app, "Create a work item from"),
+        false => press(&mut app, "secondary-alt-i"),
+    }
     settle(&mut app);
     assert!(dialog(&mut app));
     type_text(&mut app, " here");

@@ -1060,6 +1060,12 @@ pub(crate) fn type_text(app: &mut TestApp, text: &str) {
 }
 
 pub(crate) fn press(app: &mut TestApp, key: &str) {
+    // A text begins and ends there on a Mac.
+    let key = match key {
+        "secondary-home" if cfg!(target_os = "macos") => "cmd-up",
+        "secondary-end" if cfg!(target_os = "macos") => "cmd-down",
+        key => key,
+    };
     app.window(|window, cx| window.press(key, cx));
     app.settle();
 }

@@ -709,7 +709,7 @@ fn went_on_before_it_is_known(cx: &mut TestAppContext) {
         window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
         window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
     });
-    app.window(|window, cx| window.press("ctrl-k", cx));
+    app.window(|window, cx| window.press("secondary-k", cx));
     settle(&mut app);
     assert_eq!(app.cx.opened_path(), None);
 }

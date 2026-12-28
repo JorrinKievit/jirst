@@ -294,7 +294,8 @@ fn ten_thousand_entries(cx: &mut TestAppContext) {
     }
     change(&mut app, |view| view.layout = Layout::Table);
     choose(&mut app, 0, 1);
-    press(&mut app, "secondary-end");
+    // Not a text, so this is the same key on a Mac.
+    app.window(|window, cx| window.press("secondary-end", cx));
     settle(&mut app);
     click_id(&mut app, "search-entries");
     type_text(&mut app, "entry 777");

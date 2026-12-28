@@ -690,7 +690,7 @@ fn beside(cx: &mut TestAppContext) {
     app.settle();
     assert_eq!(side(&mut app), (Some(2), 0));
     focus(&mut app);
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     app.settle();
     assert_eq!(side(&mut app), (Some(2), 1));
     // The overview is a page as well.
