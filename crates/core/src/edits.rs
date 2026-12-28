@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 
 use crate::{adf, duration::WorkTime, model::WorkItem, service, store::StoreError};
 
-pub(crate) use create::differences;
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
+pub(crate) use create::{differences, with_real_ids};
 pub use fields::open_sprint;
 pub(crate) use fields::{moved_sprint, subtasks};
 pub(crate) use files::{

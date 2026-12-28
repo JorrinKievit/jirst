@@ -30,6 +30,7 @@ use crate::{
     api::{ApiError, Client, DASHBOARDS, Failed, reference, text},
     ask::Ask,
     dashboards::{GadgetColour, Setup},
+    edits::with_real_ids,
     forms::{from_json, to_json},
     model::{RefKind, Reference},
     store::{Store, StoreError},
@@ -367,9 +368,15 @@ impl Store {
         now: DateTime<Utc>,
     ) -> Result<i64, StoreError> {
         let sql = "INSERT INTO unfinished (change, before, open, tried) VALUES (?1, ?2, '[]', ?3)";
-        let values = params![to_json(change)?, to_json(&before)?, now.timestamp_millis()];
-        self.db.execute(sql, values)?;
-        Ok(self.db.last_insert_rowid())
+        // As one, because a new work item can get its real id at any moment. After this, that is put
+        // in the row too.
+        let saving = self.change()?;
+        let change = with_real_ids(&saving, to_json(change)?)?;
+        let values = params![change, to_json(&before)?, now.timestamp_millis()];
+        saving.execute(sql, values)?;
+        let id = saving.last_insert_rowid();
+        saving.commit()?;
+        Ok(id)
     }
 
     /// Forgets the sprints and boards that were maybe made long ago.

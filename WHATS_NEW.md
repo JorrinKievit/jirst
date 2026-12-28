@@ -5,6 +5,9 @@ Whoever changes something that people notice adds a line under "Next". `scripts/
 
 ## Next
 
+### Fixed
+- A work item that you made just before completing a sprint or releasing a version now goes along with the rest
+
 ## 0.2.0 (2026-12-28)
 
 The first release, for Mac, Windows and Linux.

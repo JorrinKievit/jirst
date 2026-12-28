@@ -429,8 +429,15 @@ fn complete_what_is_open_now() {
     assert_eq!(s.sprints_in_jira(5), [9, 12]);
 }
 
+/// Its real id comes while someone completes the sprint, or just before that is written down.
 #[test]
 fn complete_with_one_that_was_just_made() {
+    for is_real in [false, true] {
+        complete_with_new(is_real);
+    }
+}
+
+fn complete_with_new(is_real: bool) {
     let mut s = planned();
     let new = new_id();
     let fields = json!({"summary": "New", SPRINT: crate::fake_jira::sprint(9, "active"),
@@ -446,6 +453,9 @@ fn complete_with_one_that_was_just_made() {
     item.fields.remove("status");
     s.fake.set_defaults(json!({"status": status(TO_DO)}));
     s.add(new, Change::Create(item));
+    if is_real {
+        s.syncer.send_edits(Utc::now()).unwrap();
+    }
     // The next list after it is made.
     s.fake.leave_out_once(1001);
     let SiteChange::CompleteSprint {
@@ -467,6 +477,18 @@ fn complete_with_one_that_was_just_made() {
     s.round();
     assert_eq!(s.sprints_in_jira(1001), [9, 12]);
     assert_eq!(s.sprints_in_jira(1), [9, 12]);
+}
+
+#[test]
+fn release_one_that_was_just_made() {
+    let mut s = planned();
+    let new = s.new_item();
+    s.syncer.send_edits(Utc::now()).unwrap();
+    s.change_beside_sync(&release("2.1", &[1, new])).unwrap();
+    s.round();
+    let made = s.versions_named("2.1")[0]["id"].clone();
+    assert_eq!(json!(s.versions_in_jira(1)), json!([made]));
+    assert_eq!(json!(s.versions_in_jira(1001)), json!([made]));
 }
 
 #[test]

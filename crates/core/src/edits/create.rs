@@ -34,6 +34,9 @@ use crate::{
 pub const NOT_IN_JIRA: u64 = 1 << 62;
 /// The work items that Jirst made: their ids in Jira, with the time and the marker.
 const MADE: &str = "sync.made";
+/// The temporary ids of the last ones with their real ids, for what someone began before that came.
+const REAL_IDS: &str = "sync.real_ids";
+const KEEP_REAL_IDS: usize = 500;
 /// How long Jira's search may not know a work item that it just made.
 const SEARCH_IS_BEHIND: TimeDelta = TimeDelta::minutes(5);
 
@@ -759,6 +762,7 @@ impl Store {
             lists = save_work_item(&saving, real)?;
             start_from_real(&saving, &new, &create, real)?;
         }
+        remember_real_id(&saving, was, id)?;
         let mut keys = vec![was_key, key.to_string()];
         for item in touched {
             refresh_facts(&saving, item)?;
@@ -769,6 +773,32 @@ impl Store {
         saving.commit()?;
         Ok(Some(TakenOver { was, keys, lists }))
     }
+}
+
+fn real_ids(db: &Connection) -> Result<Vec<(u64, u64)>, StoreError> {
+    let all = read_setting(db, REAL_IDS)?;
+    let all = all.map(|it| serde_json::from_str(&it)).transpose();
+    Ok(all.map_err(|_| StoreError::Damaged)?.unwrap_or_default())
+}
+
+fn remember_real_id(saving: &Transaction, was: u64, id: u64) -> Result<(), StoreError> {
+    let mut all = real_ids(saving)?;
+    all.push((was, id));
+    let old = all.len().saturating_sub(KEEP_REAL_IDS);
+    let all = serde_json::to_string(&all[old..]).map_err(|_| StoreError::Damaged)?;
+    set_setting(saving, REAL_IDS, &all)
+}
+
+/// The same text with the real ids of work items that Jira has by now. Nothing else looks like a
+/// temporary one.
+pub(crate) fn with_real_ids(db: &Connection, mut text: String) -> Result<String, StoreError> {
+    for (was, id) in real_ids(db)? {
+        let was = was.to_string();
+        if text.contains(&was) {
+            text = text.replace(&was, &id.to_string());
+        }
+    }
+    Ok(text)
 }
 
 /// Has a dialog that was open for a while not name a parent that was discarded since.
