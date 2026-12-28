@@ -12,6 +12,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import feed
 
 SYSTEM = platform.system()
+FOLDER = pathlib.Path(tempfile.mkdtemp())
 
 
 def wait(what, until, seconds):
@@ -27,9 +28,19 @@ def running(program):
     if SYSTEM == "Windows":
         out = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process jirst -ErrorAction SilentlyContinue | Where-Object Path -eq '{program}').Id"], capture_output=True, text=True)
         return [int(it) for it in out.stdout.split()]
-    name = program.stem if SYSTEM == "Linux" else str(program)
-    out = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True).stdout.split()
-    return [int(it) for it in out if int(it) != os.getpid()]
+    if SYSTEM == "Darwin":
+        out = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
+        found = (line.strip().split(" ", 1) for line in out.splitlines())
+        return [int(pid) for pid, path in found if path.strip() == str(program)]
+    # An AppImage runs from a folder of its own, so only its data folder tells which one it is.
+    found = []
+    for it in pathlib.Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if f"JIRST_DIR={FOLDER}\0".encode() in it.read_bytes():
+                found.append(int(it.parent.name))
+        except OSError:
+            pass
+    return found
 
 
 def stop(program):
@@ -61,11 +72,10 @@ def main():
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    folder = pathlib.Path(tempfile.mkdtemp())
-    mine = folder / "a file of someone"
+    mine = FOLDER / "a file of someone"
     mine.write_text("stays")
-    env = {**os.environ, "JIRST_DIR": str(folder), "JIRST_RELEASES": f"http://127.0.0.1:{server.server_port}"}
-    updates = folder / "updates"
+    env = {**os.environ, "JIRST_DIR": str(FOLDER), "JIRST_RELEASES": f"http://127.0.0.1:{server.server_port}"}
+    updates = FOLDER / "updates"
     # Its time and number change when another file takes its place.
     identity = lambda: program.exists() and (program.stat().st_ino, program.stat().st_ctime_ns)
     try:
@@ -83,7 +93,7 @@ def main():
         assert mine.read_text() == "stays"
     finally:
         stop(program)
-        shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(FOLDER, ignore_errors=True)
     print("The update works")
 
 
