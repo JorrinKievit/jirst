@@ -1,6 +1,6 @@
 # Releases, updates and What's new
 
-Status: waits for the owner's approval.
+Status: approved by the owner on 2026-12-28, with releases by tag.
 
 ## Why
 
@@ -11,6 +11,7 @@ Jirst has no release that someone can download. The owner wants a build for Mac,
 - Jirst becomes open source, so releases are in this repo.
 - Builds for Mac with an Apple chip, Windows and Linux. No Intel Mac.
 - No paid signing, for Mac or Windows.
+- A release comes from a tag, as with Arke. Nothing is done by hand after that.
 
 ## Not included
 
@@ -26,13 +27,14 @@ An update that loses a draft or an unsent edit, or that installs something that 
 
 ## A release
 
-The owner starts the workflow `Release` with a version number. It
+`scripts/release.sh 0.2.0` puts the version in `Cargo.toml`, gives the part "Next" of `WHATS_NEW.md` that version and today's date, commits, and pushes the commit with the tag `v0.2.0`. The tag starts the workflow `Release`, which
 
-1. stops when `WHATS_NEW.md` has no text for that version, or the version in `Cargo.toml` is another one;
-2. runs all tests on the three systems. This is the first time the Confluence code runs on a Mac;
-3. builds the files below;
-4. writes `latest.json` with the version, the date, the text of What's new, and the name, size and SHA-256 of each file, and signs it;
-5. makes a **draft** release. Nobody gets it until the owner presses Publish on GitHub.
+1. stops when the tag, `Cargo.toml` and `WHATS_NEW.md` don't have the same version, or the commit isn't on `main`;
+2. runs all tests on the three systems, and builds the files below next to them;
+3. when all of that passed, writes `latest.json` with the version, the date, the text of What's new, and the name, size and SHA-256 of each file, and signs it;
+4. publishes the release, with all files at once. If anything failed, nothing is published.
+
+Whoever changes something that people notice adds a line under "Next" in the same commit, so a release needs no writing. Agents only make a tag when the owner asks for a release.
 
 | System | File | Update |
 |---|---|---|
@@ -40,7 +42,7 @@ The owner starts the workflow `Release` with a version number. It
 | Windows | an installer for one user, without administrator rights | the same installer, without questions |
 | Linux, x86-64 | one AppImage | the new file takes the place of the old one |
 
-The key that signs is a secret of the workflow, in an environment that only `main` can use. No workflow with secrets runs for pull requests. The owner keeps a copy of the key: without it, installed copies can never be updated again.
+The key that signs is a secret of the workflow, in an environment that only `v*` tags can use. No workflow with secrets runs for pull requests. The owner keeps a copy of the key: without it, installed copies can never be updated again.
 
 ## An update
 
@@ -61,7 +63,7 @@ The key that signs is a secret of the workflow, in an environment that only `mai
 
 ## What's new
 
-`WHATS_NEW.md` is the one source, written by hand for people who use Jirst: a version, a date, one or two highlights with a picture, then New, Better and Fixed. It is built into the app and becomes the text of the GitHub release.
+`WHATS_NEW.md` is the one source, written for people who use Jirst: a version, a date, one or two highlights with a picture, then New, Better and Fixed. It is built into the app and becomes the text of the GitHub release.
 
 - The page shows the newest version open and older ones folded.
 - It opens by itself once after an update with highlights. After a small one there is only a short message.
@@ -85,4 +87,4 @@ With a fake server: a wrong signature, a changed file, an older version, a downl
 1. The workflow, and tests on a Mac until they pass.
 2. The updater, with its tests.
 3. What's new, in the app and in the release.
-4. A draft release 0.2.0 for the owner to try.
+4. The first release, 0.2.0, when the owner says so.
