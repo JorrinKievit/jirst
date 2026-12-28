@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::{Block, Inline, Marks},
-    wiki::macros::{Cell, Table, TableRow, written},
+    wiki::macros::{Cell, Table, TableRow, compare, written},
 };
 
 use super::{MacroView, Ready};
@@ -35,8 +35,6 @@ use crate::{
     wiki::links::with_shell,
 };
 
-/// How many rows a page has.
-const PAGE: usize = 20;
 /// The narrowest a column gets. With less room the table scrolls sideways.
 const COLUMN: f32 = 110.;
 
@@ -49,32 +47,6 @@ pub struct TablePart {
     /// The rows in that order, and of which table.
     order: Option<(Rc<Ready>, Rc<[usize]>)>,
     scroll: ScrollHandle,
-}
-
-/// Empty cells come last, whichever way it goes.
-fn compare(one: &Cell, other: &Cell, is_down: bool) -> Ordering {
-    let turn = |order: Ordering| if is_down { order.reverse() } else { order };
-    let words = |it: &Cell| match it {
-        Cell::Title(text) => Some(text.to_lowercase()),
-        Cell::Person(by) => by.as_ref()?.name.as_ref().map(|it| it.to_lowercase()),
-        Cell::Text(blocks) => Some(super::words(blocks).to_lowercase()).filter(|it| !it.is_empty()),
-        _ => None,
-    };
-    match (one, other) {
-        (Cell::Number(one), Cell::Number(other)) => turn(one.cmp(other)),
-        (Cell::Amount { value: one, .. }, Cell::Amount { value: other, .. }) => {
-            match (one, other) {
-                (Some(one), Some(other)) => turn(one.total_cmp(other)),
-                (one, other) => one.is_none().cmp(&other.is_none()),
-            }
-        }
-        (Cell::When(Some(one)), Cell::When(Some(other))) => turn(one.cmp(other)),
-        (Cell::When(one), Cell::When(other)) => one.is_none().cmp(&other.is_none()),
-        _ => match (words(one), words(other)) {
-            (Some(one), Some(other)) => turn(one.cmp(&other)),
-            (one, other) => one.is_none().cmp(&other.is_none()),
-        },
-    }
 }
 
 /// The places of the rows in this order.
@@ -108,7 +80,8 @@ impl MacroView {
         }
         let roles = cx.roles();
         let count = table.rows.len();
-        let last = (count - 1) / PAGE;
+        let size = table.page.max(1);
+        let last = (count - 1) / size;
         // It can be shorter than the last time.
         self.table.page = self.table.page.min(last);
         let (page, sort) = (self.table.page, self.table.sort);
@@ -168,7 +141,7 @@ impl MacroView {
             .role(Role::Row)
             .items_stretch()
             .children(heads);
-        let shown = order.iter().skip(page * PAGE).take(PAGE);
+        let shown = order.iter().skip(page * size).take(size);
         let rows = shown.map(|at| {
             let row = &table.rows[*at];
             let cells = row.cells.iter().enumerate().map(|(column, it)| {
@@ -194,8 +167,8 @@ impl MacroView {
             .border_color(roles.line)
             .child(head)
             .children(rows);
-        let from = page * PAGE + 1;
-        let to = (from + PAGE - 1).min(count);
+        let from = page * size + 1;
+        let to = (from + size - 1).min(count);
         let turn = |id: &'static str, icon, label: &'static str, to: Option<usize>| {
             Button::new(id)
                 .ghost()
@@ -336,7 +309,7 @@ impl MacroView {
                 .text_right()
                 .children(value.map(|it| written(it, unit.as_deref())))
                 .into_any_element(),
-            Cell::Text(blocks) => self
+            Cell::Text(blocks) | Cell::Value { blocks, .. } => self
                 .text(("cell", id), blocks.clone().into())
                 .into_any_element(),
         }

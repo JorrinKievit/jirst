@@ -126,11 +126,12 @@ fn click_first(app: &mut TestApp, label: &str) {
     });
 }
 
-fn tab_to(app: &mut TestApp, id: &'static str) {
+fn tab_to(app: &mut TestApp, id: impl Into<ElementId>) {
+    let id = id.into();
     for _ in 0..60 {
         let is_there = app.window(|window, _| {
             window
-                .try_find(id)
+                .try_find(id.clone())
                 .is_some_and(|it| it.focused() == Some(true))
         });
         if is_there {
@@ -1594,4 +1595,114 @@ fn a_lost_space_of_jira(cx: &mut TestAppContext) {
     settle(&mut app);
     assert!(!has_label(&mut app, "12 secret things"));
     assert!(!has_label(&mut app, "5 work items"));
+}
+
+/// A page that others show something of.
+fn source(app: &mut TestApp, words: &str, number: u64) {
+    let excerpt = with_body(makro("excerpt", &[]), json!([line(words)]));
+    wiki(app, |store| {
+        let content = Content {
+            version: Some(version(number)),
+            ..content(50, "Rules")
+        };
+        store.put_content(&[content]).unwrap();
+        let blocks = vec![excerpt, line("The rest")];
+        store.put_text(50, &text("Rules", blocks, number)).unwrap();
+    });
+}
+
+#[gpui_kit::test]
+fn shows_another_page(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    source(&mut app, "Old words", 1);
+    let blocks = vec![
+        makro("excerpt-include", &[("", "Rules")]),
+        makro("include", &[("", "Rules")]),
+        makro("include", &[("", "Nowhere")]),
+    ];
+    show(&mut app, blocks);
+    assert!(has_label(&mut app, "Excerpt from Rules"));
+    assert!(has_label(&mut app, "Included page Rules"));
+    assert!(has_label(&mut app, "Old words") && has_label(&mut app, "The rest"));
+    assert!(has_label(
+        &mut app,
+        "There is no page called “Nowhere” here, or you can't see it."
+    ));
+    // The page that it comes from changes.
+    source(&mut app, "New words", 2);
+    tells(&mut app, WikiEvent::Changed(vec![50]));
+    assert!(has_label(&mut app, "New words"));
+    assert!(!has_label(&mut app, "Old words"));
+    // And this person loses it.
+    wiki(&mut app, |store| store.remove(&[50]).unwrap());
+    tells(&mut app, WikiEvent::Gone(vec![50]));
+    assert!(!has_label(&mut app, "New words") && !has_label(&mut app, "Excerpt from Rules"));
+}
+
+#[gpui_kit::test]
+fn labels_go_to_their_page(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let labelled = |id: u64, labels: &[&str]| Content {
+        extras: Some(Extras {
+            labels: labels.iter().map(|it| it.to_string()).collect(),
+            ..Extras::default()
+        }),
+        ..content(id, &format!("Page {id}"))
+    };
+    put(
+        &mut app,
+        &[labelled(50, &["tax", "vat"]), labelled(51, &["vat"])],
+    );
+    show(&mut app, vec![makro("popular-labels", &[])]);
+    assert!(has_label(&mut app, "Popular labels, 2 labels"));
+    assert!(has_label(&mut app, "vat, used 2 times") && has_label(&mut app, "tax, used once"));
+    // One stop for Tab, and the arrows go on.
+    tab_to(&mut app, ("macro-label", 0_usize));
+    press(&mut app, "right");
+    press(&mut app, "enter");
+    settle(&mut app);
+    let labels = crate::wiki::screens::WikiScreen::Labels {
+        space: None,
+        label: Some("tax".into()),
+    };
+    let now = crate::wiki::tests::here(&mut app);
+    assert!(now == crate::screens::Screen::Wiki(labels));
+}
+
+#[gpui_kit::test]
+fn people_in_a_page(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    wiki(&mut app, |store| {
+        store
+            .put_people(&[("sam".into(), "Sam Sample".into())])
+            .unwrap();
+    });
+    let (asked, _) = confluence(&mut app, Err(Asked::Offline));
+    show(&mut app, vec![makro("profile", &[("user", "sam")])]);
+    assert!(has_label(&mut app, "Sam Sample"));
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+/// Confluence saves some macros in a line of their own. They show as any other.
+#[gpui_kit::test]
+fn people_and_excerpts_alone_in_a_line(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    source(&mut app, "One line", 1);
+    wiki(&mut app, |store| {
+        store
+            .put_people(&[("sam".into(), "Sam Sample".into())])
+            .unwrap();
+    });
+    let in_line = |mut it: Value| {
+        it["type"] = "inlineExtension".into();
+        json!({"type": "paragraph", "content": [it]})
+    };
+    let bare = [("", "Rules"), ("nopanel", "true")];
+    let blocks = vec![
+        in_line(makro("profile-picture", &[("User", "sam")])),
+        in_line(makro("excerpt-include", &bare)),
+    ];
+    show(&mut app, blocks);
+    assert!(is_on_screen(&mut app, "macro-people"));
+    assert!(has_label(&mut app, "Excerpt from Rules"));
 }

@@ -247,6 +247,7 @@ impl Store {
 
     /// What a macro calls `Title`, `KEY:Title` or `/2026/12/27/Title`, on a page in the space `here`.
     pub(crate) fn shown_by(&self, page: &str, here: u64) -> Result<Option<u64>, StoreError> {
+        let page = &*links::named(page);
         if let Some((day, title)) = links::posted(page) {
             return self.find_title(here, title, Some(day));
         }

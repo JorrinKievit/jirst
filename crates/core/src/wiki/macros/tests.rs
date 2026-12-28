@@ -461,6 +461,7 @@ fn plain_of_every_macro() {
             .filter(|it| it.required)
             .map(|it| match (it.kind, it.name) {
                 (ParamKind::Labels, _) => (it.name, "c19-a"),
+                (ParamKind::Page, _) => (it.name, "C19 item 2"),
                 (ParamKind::Cql, _) => (it.name, "label = \"c19-a\""),
                 (ParamKind::People, _) => (it.name, ME),
                 (ParamKind::Choice(all), _) => (it.name, all[0].0),
@@ -476,7 +477,8 @@ fn plain_of_every_macro() {
                 let around = Around::new(HOST, Some(&doc), &copy.store, &copy.now, &copy.site);
                 work_out(&read(&zone), &around).unwrap()
             }
-            "info" | "tip" | "note" | "warning" | "panel" | "section" | "column" | "expand" => {
+            "info" | "tip" | "note" | "warning" | "panel" | "section" | "column" | "expand"
+            | "excerpt" | "details" => {
                 let node = with_body(node, json!([paragraph("Inside")]));
                 work_out(&read(&node), &copy.around(HOST)).unwrap()
             }
@@ -485,6 +487,8 @@ fn plain_of_every_macro() {
                 work_out(&read(&node), &copy.around(HOST)).unwrap()
             }
             "jira" => copy.out(HOST, "jira", &[("key", "BELV-1")]),
+            // Of a page with one version.
+            "contributors" => copy.out(67576, "contributors", &[]),
             _ => work_out(&read(&node), &copy.around(HOST)).unwrap(),
         };
         assert!(!matches!(out, Out::Ask | Out::Problem(_)), "{}", about.key);
@@ -496,7 +500,7 @@ fn plain_of_every_macro() {
             about.key
         );
     }
-    assert_eq!(seen.len(), 34);
+    assert_eq!(seen.len(), 47);
 }
 
 /// A table with a mark that has this id, which is how a chart finds it.
@@ -705,19 +709,34 @@ fn plain_of_the_other_results() {
         value: std::sync::Arc::new(3),
         plain: adf::read(&doc(&["1 2 3"])),
     };
+    let people = |people: Vec<Person>| {
+        let someone = |who| Someone {
+            who,
+            count: None,
+            at: None,
+        };
+        Out::People(People {
+            name: "People".into(),
+            people: people.into_iter().map(someone).collect(),
+            in_line: false,
+            of: Vec::new(),
+        })
+    };
+    let labels = |labels| {
+        Out::Labels(LabelList {
+            name: "Labels".into(),
+            space: None,
+            labels,
+            by_size: false,
+            gaps: None,
+            empty: "There are no labels.",
+        })
+    };
     for (out, words, spoken) in [
-        (
-            Out::People(vec![kim, unknown]),
-            "Kim Someone",
-            "People, 2 items",
-        ),
-        (Out::Labels(vec![label]), "vat (3)", "Labels, 1 item"),
-        (
-            Out::People(vec![]),
-            "There is nobody to show.",
-            "People, empty",
-        ),
-        (Out::Labels(vec![]), "There are no labels.", "Labels, empty"),
+        (people(vec![kim, unknown]), "Kim Someone", "People, 2 items"),
+        (labels(vec![label]), "vat (3)", "Labels, 1 item"),
+        (people(vec![]), "There is nobody to show.", "People, empty"),
+        (labels(vec![]), "There are no labels.", "Labels, empty"),
         (own, "1 2 3", "Chart"),
         (Out::Problem("No.".into()), "No.", "No."),
     ] {
@@ -2138,3 +2157,5 @@ fn database_in_a_page() {
     let of_view = inside(&copy, &card(None, Some("v1"))).unwrap();
     assert_eq!(of_view.view.as_deref(), Some("Open quotes"));
 }
+
+mod elsewhere;

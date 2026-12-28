@@ -7,6 +7,8 @@ mod database;
 mod fallback;
 mod jira;
 mod lists;
+mod people;
+mod reuse;
 mod search;
 mod table;
 mod tree;
@@ -42,14 +44,20 @@ use jirst_core::{
     wiki::{
         Asked, WikiAsk, WikiEvent, cql,
         links::link_to,
-        macros::{self, Contents, Converter, Kept, NoResult, Out, Pages, SearchBox, Table},
+        macros::{
+            self, Contents, Converter, Kept, LabelList, NoResult, Out, Pages, People, Reused,
+            SearchBox, Table,
+        },
     },
 };
 use serde_json::Value;
 use url::Url;
 
 pub(crate) use self::chart::{ChartPart, chart_in_editor};
-use super::copy::{Away, WikiCopy};
+use super::{
+    copy::{Away, WikiCopy},
+    rows::Rows,
+};
 use crate::{
     board::BoardArea,
     panel::rich_text::{Around, Macros, RichText, Seat, Shown},
@@ -91,6 +99,10 @@ enum Ready {
     Text(Rc<[Block]>, Option<SharedString>),
     List(Pages),
     Table(Table),
+    People(People),
+    Labels(LabelList),
+    /// Of another page.
+    Reused(Arc<Reused>, Rc<[Block]>),
     Contents(Contents),
     Search(SearchBox),
     Chart(Box<chart::Drawn>),
@@ -115,6 +127,8 @@ impl Ready {
         match out {
             Out::Pages(it) => Ready::List(it),
             Out::Table(it) => Ready::Table(it),
+            Out::People(it) => Ready::People(it),
+            Out::Labels(it) => Ready::Labels(it),
             Out::Contents(it) => Ready::Contents(it),
             Out::Search(it) => Ready::Search(it),
             Out::Chart(it) => Ready::Chart(Box::new(chart::Drawn::new(it))),
@@ -124,6 +138,12 @@ impl Ready {
             Out::Doc(blocks) if blocks.is_empty() => Ready::Nothing,
             Out::Own { value, .. } if value.is::<macros::Inside>() => {
                 value.downcast().map_or(Ready::Nothing, database::ready)
+            }
+            Out::Own { value, .. } if value.is::<Reused>() => {
+                value.downcast::<Reused>().map_or(Ready::Nothing, |it| {
+                    let blocks = it.blocks.clone().into();
+                    Ready::Reused(it, blocks)
+                })
             }
             other => Ready::Text(other.plain().into(), spoken),
         }
@@ -808,7 +828,6 @@ fn hash(key: &impl Hash) -> u64 {
 /// Which macros have a text that is text of the page itself, so it can be selected, commented on
 /// and gone to.
 fn is_text(one: &Macro) -> bool {
-    // Until C50 has them.
     matches!(&*one.key, "excerpt" | "details")
 }
 
@@ -858,10 +877,29 @@ impl Macros for PageMacros {
         macros::database_of(url, &self.site)
     }
 
+    fn is_block(&self, one: &Macro, cx: &App) -> bool {
+        let ready = self
+            .works
+            .read(cx)
+            .get(one)
+            .and_then(|it| it.ready.as_deref());
+        matches!(ready, Some(Ready::People(_) | Ready::Reused(..)))
+    }
+
     fn inline(&self, one: &Macro, cx: &App) -> Option<Vec<Inline>> {
         let one = self.works.read(cx).get(one)?;
         let blocks = match one.ready.as_deref()? {
             Ready::Text(blocks, _) => blocks,
+            Ready::Reused(it, blocks) if !it.framed => blocks,
+            // Such as a picture of someone, which is their name here.
+            Ready::People(it) => {
+                let names = it.people.iter().map(|it| it.who.words());
+                let names = names.collect::<Vec<_>>().join(", ");
+                return Some(vec![Inline::Text {
+                    text: names,
+                    marks: Default::default(),
+                }]);
+            }
             Ready::Ask => &one.result.as_ref().filter(|it| !it.kept.is_unknown)?.blocks,
             Ready::Nothing => return Some(Vec::new()),
             _ => return None,
@@ -896,6 +934,7 @@ pub struct MacroView {
     list: lists::ListPart,
     tree: tree::TreePart,
     table: table::TablePart,
+    labels: Rows,
     search: Option<search::SearchPart>,
     chart: chart::ChartPart,
     work: Option<jira::WorkPart>,
@@ -932,6 +971,7 @@ impl MacroView {
             list: lists::ListPart::default(),
             tree: tree::TreePart::new(cx),
             table: table::TablePart::default(),
+            labels: Rows::default(),
             search: None,
             chart: chart::ChartPart::new(cx),
             work: None,
@@ -1059,6 +1099,9 @@ impl Render for MacroView {
                 }
                 Ready::List(pages) => self.draw_list(&ready, pages, window, cx),
                 Ready::Table(table) => self.draw_table(&ready, table, cx),
+                Ready::People(it) => self.draw_people(it, cx),
+                Ready::Labels(it) => self.draw_labels(it, cx),
+                Ready::Reused(it, blocks) => self.draw_reused(it, blocks, cx),
                 Ready::Contents(contents) => self.draw_contents(contents, cx),
                 Ready::Search(it) => self.draw_search(it, window, cx),
                 Ready::Chart(it) => self.draw_chart(&ready, it, cx),

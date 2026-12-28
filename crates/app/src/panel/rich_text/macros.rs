@@ -29,6 +29,11 @@ pub trait Macros {
         None
     }
 
+    /// Whether its result is more than its words, so that one alone in its paragraph shows as a block.
+    fn is_block(&self, _: &Macro, _: &App) -> bool {
+        false
+    }
+
     /// A card that shows more than a link, such as a database.
     fn card(&self, _: &str) -> Option<Macro> {
         None

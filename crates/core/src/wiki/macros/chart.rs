@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use super::out::words;
 use super::{
     About, Around, Cell, File, Group, Out, ParamKind as Is, Params, Table, TableRow, convert, param,
 };
@@ -179,6 +180,7 @@ impl Chart {
             name: self.name(),
             columns: [first].into_iter().chain(names).collect(),
             rows: rows.collect(),
+            page: 20,
             more: false,
             search: Default::default(),
             gaps: self.more.then_some("Only the first 500 rows are here."),
@@ -762,15 +764,13 @@ impl Texts {
     }
 }
 
-fn words(blocks: &[Block]) -> String {
-    let mut all = String::new();
-    adf::each_part(blocks, &mut |part| {
-        if let adf::Part::Text(_, text) = part {
-            all += &adf::words(text);
-            all.push(' ');
-        }
-    });
-    all.split_whitespace().collect::<Vec<_>>().join(" ")
+/// What these texts are as numbers, read together. `None` when one of them is something else. An
+/// empty one has none.
+pub(super) fn numbers(texts: &[String]) -> Option<Vec<Option<f64>>> {
+    let rows: Vec<Vec<String>> = texts.iter().map(|it| vec![it.clone()]).collect();
+    let mut read = Numbers::read(&rows, &[0], None);
+    let column = read.columns.pop()?;
+    (read.unread == 0).then_some(column)
 }
 
 /// Numbers of some columns, read together because one tells how the others are written.

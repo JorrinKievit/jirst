@@ -203,6 +203,7 @@ fn leads_to_other_places() {
     let mut it = copy();
     it.put(page(2, 7, None, "Rounding"), vec![line("x")]);
     it.put(page(3, 8, None, "Budget"), vec![line("x")]);
+    it.put(page(5, 8, None, "Rules"), vec![line("x")]);
     let blocks = vec![
         link("/wiki/spaces/HR/pages/2"),
         link(&format!("{SITE}/display/HR/Rounding")),
@@ -210,6 +211,10 @@ fn leads_to_other_places() {
         link("javascript:alert(1)"),
         macro_of("include", "FIN:Budget"),
         macro_of("include", "Not here"),
+        macro_of(
+            "include",
+            r#"<ri:page ri:space-key="FIN" ri:content-title="Rules" />"#,
+        ),
         link("https://example.atlassian.net/browse/AB-3"),
         link(&format!("{SITE}/spaces/HR/pages/99")),
         link(&format!("{SITE}/spaces/HR/pages/4")),
@@ -225,6 +230,7 @@ fn leads_to_other_places() {
     let wanted = [
         "Rounding".to_string(),
         "Budget".into(),
+        "Rules".into(),
         "there https://example.atlassian.net/browse/AB-3".into(),
         format!("there {SITE}/spaces/HR/pages/99"),
     ];

@@ -11,6 +11,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 block=${1:?Which block?}; shift
+[[ $block != -* ]] || { sed -n '2,/^set /{/^#/p}' "$0"; exit 2; } # queue.py takes --help as fine, and it would land
 base= rows= note=
 while (($#)); do
   case $1 in

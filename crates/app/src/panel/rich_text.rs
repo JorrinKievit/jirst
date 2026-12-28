@@ -1150,7 +1150,8 @@ impl<'a> Draw<'a> {
         let (Some(Inline::Macro(one)), None) = (all.next(), all.next()) else {
             return None;
         };
-        let is_line = one.anchor().is_some() || macros.inline(one, self.cx).is_some();
+        let is_line = !macros.is_block(one, self.cx) && macros.inline(one, self.cx).is_some();
+        let is_line = is_line || one.anchor().is_some();
         (!is_line).then_some(one)
     }
 

@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{About, CORE, Group, Param, ParamKind as Is, conditions, known, param, params::since};
 use crate::adf::Macro;
+use crate::wiki::links::named;
 
 /// A macro that can still be put in a page.
 #[derive(Clone, Copy)]
@@ -66,6 +67,38 @@ const OFFERS: &[(&str, &str, &str, bool)] = &[
     ("jirachart", "A chart of work items in Jira", "1", false),
     ("excerpt", "A part that other pages can show", "1", true),
     ("details", "A table that a report can collect", "1", true),
+    ("include", "The whole text of another page", "1", false),
+    ("excerpt-include", "An excerpt of another page", "1", false),
+    (
+        "detailssummary",
+        "A table of the content properties of pages",
+        "2",
+        false,
+    ),
+    ("contributors", "Who worked on a page", "1", false),
+    (
+        "contributors-summary",
+        "How much each person did, as a table",
+        "1",
+        false,
+    ),
+    ("change-history", "The versions of this page", "1", false),
+    ("profile", "A person with their name", "1", false),
+    ("profile-picture", "The picture of a person", "1", false),
+    ("userlister", "The people in a group", "1", false),
+    ("listlabels", "The labels of a space", "1", false),
+    (
+        "popular-labels",
+        "The labels that are used most",
+        "1",
+        false,
+    ),
+    (
+        "related-labels",
+        "Labels that go together with those of this page",
+        "1",
+        false,
+    ),
     (
         "widget",
         "Shows a video or a post of another site",
@@ -75,27 +108,73 @@ const OFFERS: &[(&str, &str, &str, bool)] = &[
 ];
 
 /// These have a form, but Jirst has Confluence work them out.
-// ponytail: C50 and C55 can put them in `known()`. Then they go from here, because `about` looks
+// ponytail: C55 can put `widget` in `known()`. Then it goes from here, because `about` looks
 // there first.
 const MORE: &[About] = &[
     About {
-        key: "excerpt",
-        name: "Excerpt",
+        key: "contributors-summary",
+        name: "Contributors summary",
         group: Group::Content,
         params: &[
-            param("name", "Name", Is::Text),
-            param("hidden", "Hide it on this page", Is::Switch).or("false"),
+            param("page", "Page", Is::Page),
+            param(
+                "groupby",
+                "A row for each",
+                Is::Choice(&[("contributors", "Person"), ("pages", "Page")]),
+            )
+            .or("contributors"),
+            param(
+                "columns",
+                "Columns",
+                Is::Several(&[
+                    ("edits", "Edits"),
+                    ("comments", "Comments"),
+                    ("labels", "Labels"),
+                    ("watches", "Watches"),
+                    ("lastupdate", "Last contribution"),
+                ]),
+            )
+            .or("edits,comments,labels"),
+            param(
+                "order",
+                "Sort by",
+                Is::Choice(&[
+                    ("edits", "Edits"),
+                    ("name", "Name"),
+                    ("editTime", "Last edit"),
+                    ("update", "Last contribution"),
+                ]),
+            )
+            .or("edits"),
+            param("reverse", "Reverse order", Is::Switch).or("false"),
+            param("limit", "Maximum number of rows", Is::Number { most: None }),
+            param("showAnonymous", "Show anonymous contributions", Is::Switch).or("false"),
+            param("showZeroCounts", "Show rows with nothing", Is::Switch).or("false"),
+            param(
+                "scope",
+                "Also below the page",
+                Is::Choice(&[
+                    ("children", "The pages directly below it"),
+                    ("descendants", "Everything below it"),
+                ]),
+            ),
+            param("labels", "Labels", Is::Labels),
+            param("spaces", "Spaces", Is::Spaces),
         ],
         can_insert: true,
     },
     About {
-        key: "details",
-        name: "Content properties",
+        key: "change-history",
+        name: "Change history",
         group: Group::Content,
-        params: &[
-            param("id", "Name for the report", Is::Text).old(&["label"]),
-            param("hidden", "Hide it on this page", Is::Switch).or("false"),
-        ],
+        params: &[],
+        can_insert: true,
+    },
+    About {
+        key: "userlister",
+        name: "User list",
+        group: Group::Content,
+        params: &[param("groups", "Groups, or * for all", Is::Text).required()],
         can_insert: true,
     },
     About {
@@ -113,6 +192,9 @@ const MORE: &[About] = &[
 
 const WIDGET: &str = "widget";
 const BY_LABEL: &str = "contentbylabel";
+const REPORT: &str = "detailssummary";
+/// These find their content with CQL.
+const WITH_QUERY: [&str; 2] = [BY_LABEL, REPORT];
 const JIRA_CHART: &str = "jirachart";
 
 /// What Jirst knows about one of Confluence's own macros.
@@ -236,10 +318,10 @@ impl Settings {
         found.unwrap_or_default()
     }
 
-    /// The query of "Filter by label", also when it is one from before there was CQL. `None` when
+    /// The query of [`WITH_QUERY`], also when it is one from before there was CQL. `None` when
     /// CQL can't say the same.
     pub fn query(&self) -> Option<String> {
-        if self.about.key != BY_LABEL {
+        if !WITH_QUERY.contains(&self.about.key) {
             return Some(String::new());
         }
         match self.stored("cql") {
@@ -304,16 +386,17 @@ impl Settings {
         })
     }
 
-    /// Whether an include shows the page that it is on, which Confluence refuses to draw. `here`
+    /// Whether an include shows the page that it is on, which Confluence refuses to draw. An excerpt
+    /// of the page itself is fine. `here`
     /// are the key of its space and its title.
     pub fn shows_itself(&self, here: (&str, &str)) -> bool {
-        if !crate::wiki::links::SHOW_A_PAGE.contains(&self.about.key) {
+        if self.about.key != "include" {
             return false;
         }
-        let page = self.stored("").unwrap_or_default();
+        let page = named(self.stored("").unwrap_or_default());
         let is_title = |it: &str| it.trim().to_lowercase() == here.1.trim().to_lowercase();
         let in_space = page.split_once(':');
-        is_title(page)
+        is_title(&page)
             || in_space.is_some_and(|(key, title)| {
                 key.trim().eq_ignore_ascii_case(here.0) && is_title(title)
             })
@@ -329,10 +412,12 @@ fn goes_with(key: &str, name: &str) -> &'static [&'static str] {
         ("children", "first") => &["allChildren"],
         ("children", "sort" | "reverse") => &["sortAndReverse"],
         (BY_LABEL, "max") => &["maxCheckbox"],
-        (BY_LABEL, "cql") => conditions::OLD,
+        (BY_LABEL | REPORT, "cql") => conditions::OLD,
         ("recently-updated", "max") => &["maxToggle"],
         ("jira", "columns") => &["columnIds"],
         ("anchor", "") => &["legacyAnchorId"],
+        // The id of the page that the title was about.
+        ("include" | "excerpt-include", "") => &["_referencedContentId"],
         (WIDGET, "url") => &["overlay", "_template"],
         _ => &[],
     }
@@ -471,10 +556,31 @@ mod tests {
                 it.r#macro
             );
         }
-        // All of them, but the one whose form couldn't be recorded.
-        for offer in offers().filter(|it| it.about.key != "jirachart") {
-            assert!(all.iter().any(|it| it.r#macro == offer.about.key));
-        }
+        // The form of a chart of Jira couldn't be recorded, and those of C50 weren't. The test site
+        // kept their settings as they were sent.
+        let mut not_recorded: Vec<_> = offers()
+            .map(|it| it.about.key)
+            .filter(|key| !all.iter().any(|it| it.r#macro == *key))
+            .collect();
+        not_recorded.sort();
+        assert_eq!(
+            not_recorded,
+            [
+                "change-history",
+                "contributors",
+                "contributors-summary",
+                "detailssummary",
+                "excerpt-include",
+                "include",
+                "jirachart",
+                "listlabels",
+                "popular-labels",
+                "profile",
+                "profile-picture",
+                "related-labels",
+                "userlister",
+            ]
+        );
     }
 
     /// Nothing that Confluence wrote itself is wrong, so its own macros can be changed and saved.
@@ -510,6 +616,13 @@ mod tests {
         assert_eq!(form.query().unwrap(), cql);
         assert!(conditions::read(cql).is_some());
         assert!(form.missing().is_none());
+        // A report has them too.
+        let mut attrs = super::attrs(about(REPORT).unwrap(), &[]);
+        attrs["parameters"]["macroParams"] = json!({"label": {"value": "vat"}});
+        let mut report = Settings::of(&Macro::of(&attrs)).unwrap();
+        assert_eq!(report.query().unwrap(), "label = \"vat\"");
+        report.set(param_of(&report, "cql"), "label = \"tax\"");
+        assert_eq!(text_of(&report).keys().collect::<Vec<_>>(), ["cql"]);
         // Nobody changed it, so it stays as it was.
         assert_eq!(form.get(param_of(&form, "cql")), "");
         form.set(param_of(&form, "cql"), cql);
@@ -658,31 +771,24 @@ mod tests {
 
     #[test]
     fn include_yourself() {
-        const INCLUDE: About = About {
-            key: "include",
-            name: "Include",
-            group: Group::Content,
-            params: &[param("", "Page", Is::Page)],
-            can_insert: true,
-        };
         let here = ("HR", "Leave");
         for (page, is_it) in [
             ("Leave", true),
             ("hr:leave ", true),
             ("VAT:Leave", false),
+            ("<ri:page ri:content-title=\"Leave\" />", true),
             ("Other", false),
             ("", false),
         ] {
-            let mut form = Settings {
-                about: &INCLUDE,
-                parameters: Value::Null,
-            };
-            form.set(&INCLUDE.params[0], page);
+            let mut form = new("include");
+            form.set(param_of(&form, ""), page);
             assert_eq!(form.shows_itself(here), is_it, "{page}");
         }
-        let mut form = new("children");
-        form.set(param_of(&form, "page"), "Leave");
-        assert!(!form.shows_itself(here));
+        for (key, name) in [("children", "page"), ("excerpt-include", "")] {
+            let mut form = new(key);
+            form.set(param_of(&form, name), "Leave");
+            assert!(!form.shows_itself(here));
+        }
     }
 
     #[test]

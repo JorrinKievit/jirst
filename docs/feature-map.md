@@ -278,8 +278,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 |---|---|---|---|---|---|
 | F233 | Contents, anchors and navigation | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-macros-to-add-navigation-on-confluence-pages/) |
 | F234 | Lists of pages | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-macros-to-show-confluence-content-on-pages/) |
-| F235 | Excerpts, included pages and content properties | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-page-properties-report-macro/) |
-| F236 | People, labels and spaces | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-contributors-macro/) |
+| F235 | Excerpts, included pages and content properties | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-page-properties-report-macro/) |
+| F236 | People, labels and spaces | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-contributors-macro/) |
 | F237 | Task and decision reports | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-task-report-macro/) |
 | F238 | Files, video and web pages | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/use-macros-to-include-media-on-confluence-pages/) |
 | F239 | Charts | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/charts-and-connected-data/) |

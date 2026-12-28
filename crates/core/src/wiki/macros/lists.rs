@@ -359,7 +359,7 @@ pub(super) const FILE: File = File {
     work_out,
 };
 
-const COPYING: &str = "Jirst is still copying Confluence, so this can miss some.";
+pub(super) const COPYING: &str = "Jirst is still copying Confluence, so this can miss some.";
 const NO_FILES: &str = "Files aren't in this list.";
 const FILES_WITH_LABELS: &str =
     "Jirst doesn't know the labels of files, so a file can still have this label.";
@@ -524,13 +524,7 @@ fn with(it: &Macro, name: &str, value: &str) -> Macro {
 }
 
 fn work_out(it: &Macro, params: &Params, around: &Around) -> Result<Out, StoreError> {
-    let site = around.all()?;
-    let on = On {
-        params,
-        around,
-        site,
-        here: around.here()?.map(|it| it.space),
-    };
+    let on = On::new(params, around)?;
     match &*it.key {
         "children" => on.children(),
         "pagetree" => on.tree(),
@@ -549,16 +543,17 @@ fn work_out(it: &Macro, params: &Params, around: &Around) -> Result<Out, StoreEr
     }
 }
 
-struct On<'a> {
-    params: &'a Params<'a>,
-    around: &'a Around<'a>,
-    site: &'a Site,
+/// What the macros that look through the copy share.
+pub(super) struct On<'a> {
+    pub params: &'a Params<'a>,
+    pub around: &'a Around<'a>,
+    pub site: &'a Site,
     /// The space of the page.
-    here: Option<u64>,
+    pub here: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Order {
+pub(super) enum Order {
     /// Of the content tree.
     Tree,
     Title,
@@ -570,7 +565,7 @@ enum Order {
     Changed,
 }
 
-fn sort(all: &mut [&Content], by: Order, reverse: bool) {
+pub(super) fn sort(all: &mut [&Content], by: Order, reverse: bool) {
     match by {
         Order::Tree => {}
         Order::Title => all.sort_by_cached_key(|it| fold(&it.title)),
@@ -651,8 +646,49 @@ struct Like {
     labels: bool,
 }
 
-impl On<'_> {
-    fn person(&self, id: Option<&str>) -> Result<Option<Person>, StoreError> {
+/// What a filter finds.
+pub(super) struct Found<'a> {
+    /// The labels that it is about.
+    pub name: String,
+    pub all: Vec<&'a Content>,
+    gaps: Option<&'static str>,
+    empty: &'static str,
+}
+
+impl<'a> On<'a> {
+    pub fn new(params: &'a Params<'a>, around: &'a Around<'a>) -> Result<On<'a>, StoreError> {
+        Ok(On {
+            params,
+            around,
+            site: around.all()?,
+            here: around.here()?.map(|it| it.space),
+        })
+    }
+
+    /// A page or blog post by what a macro calls it. Its title, with the key of another space in
+    /// front, or a blog post by its day.
+    pub fn page(&self, name: &str) -> Result<Option<Content>, StoreError> {
+        let store = self.around.store;
+        let Some(here) = self.here else {
+            return Ok(None);
+        };
+        // Looking for a title reads all titles of the space, and pages that show pages ask for the
+        // same ones.
+        let key = (here, name.to_string());
+        let known = self.around.titles.borrow().get(&key).copied();
+        let found = match known {
+            Some(found) => found,
+            None => {
+                let found = store.shown_by(name, here)?;
+                self.around.titles.borrow_mut().insert(key, found);
+                found
+            }
+        };
+        let content = found.map(|id| store.content(id)).transpose()?;
+        Ok(content.flatten())
+    }
+
+    pub fn person(&self, id: Option<&str>) -> Result<Option<Person>, StoreError> {
         let Some(id) = id else {
             return Ok(None);
         };
@@ -663,7 +699,7 @@ impl On<'_> {
     }
 
     /// Empty when it has none.
-    fn address(&self, it: &Content) -> String {
+    pub fn address(&self, it: &Content) -> String {
         let key = self.site.space(it.space).map_or("", |it| &it.key);
         let link = link_to(self.around.site, key, it, None, None);
         link.map(String::from).unwrap_or_default()
@@ -755,7 +791,7 @@ impl On<'_> {
         }
     }
 
-    fn no_page(&self, title: &str) -> Out {
+    pub fn no_page(&self, title: &str) -> Out {
         // Confluence doesn't tell these apart either.
         Out::Problem(format!(
             "There is no page called “{title}” here, or you can't see it."
@@ -888,19 +924,21 @@ impl On<'_> {
         Ok(Out::Pages(self.pages(like, all)?))
     }
 
-    fn no_space(&self, key: &str) -> Out {
+    pub fn no_space(&self, key: &str) -> Out {
         Out::Problem(format!("There is no space {key}, or you can't see it."))
     }
 
-    fn by_label(&self) -> Result<Out, StoreError> {
+    /// What a query finds, or the labels and spaces from before there were queries. Otherwise what
+    /// the macro shows instead.
+    pub fn found(&self) -> Result<Result<Found<'a>, Out>, StoreError> {
         let params = self.params;
-        let (name, mut found, gaps, nothing) = match params.chosen("cql") {
+        let (name, all, gaps, empty) = match params.chosen("cql") {
             Some(query) => {
                 let cql = match cql::parse(query) {
                     Ok(cql) => cql,
                     Err(error) => {
                         let why = format!("This filter isn't right: {}.", error.message);
-                        return Ok(Out::Problem(why));
+                        return Ok(Err(Out::Problem(why)));
                     }
                 };
                 let now = self.around.cql()?;
@@ -915,7 +953,7 @@ impl On<'_> {
                     cql::answer(&cql, &copy, &now)
                 };
                 let cql::Answer::Known(hits) = ask(false) else {
-                    return Ok(Out::Ask);
+                    return Ok(Err(Out::Ask));
                 };
                 let files = matches!(ask(true), cql::Answer::Ask(_));
                 let hits = hits.iter().filter_map(|hit| self.site.get(hit.id));
@@ -927,7 +965,7 @@ impl On<'_> {
                 let words = params.chosen("labels").or_else(|| params.chosen("label"));
                 let labels = Labels::read(words.unwrap_or_default(), all);
                 if labels.is_empty() {
-                    return Ok(Out::Problem("Choose a label for this list.".into()));
+                    return Ok(Err(Out::Problem("Choose a label for this list.".into())));
                 }
                 let kinds = Kinds::read(params.chosen("type").unwrap_or_default());
                 let keys = ["spaces", "space", "key"];
@@ -939,7 +977,7 @@ impl On<'_> {
                     labels: &labels,
                 };
                 let Some(mut found) = self.find(&filter) else {
-                    return Ok(Out::Ask);
+                    return Ok(Err(Out::Ask));
                 };
                 sort(&mut found, Order::Changed, true);
                 let nothing = none_in(&filter.spaces, NO_FIT);
@@ -950,6 +988,25 @@ impl On<'_> {
                     nothing,
                 )
             }
+        };
+        Ok(Ok(Found {
+            name,
+            all,
+            gaps,
+            empty,
+        }))
+    }
+
+    fn by_label(&self) -> Result<Out, StoreError> {
+        let params = self.params;
+        let Found {
+            name,
+            all: mut found,
+            gaps,
+            empty: nothing,
+        } = match self.found()? {
+            Ok(found) => found,
+            Err(out) => return Ok(out),
         };
         // Without a choice Confluence puts first what fits best, and nobody can say what that is.
         if let Some(order) = self.order() {
@@ -1028,6 +1085,7 @@ impl On<'_> {
             name: with_label(&labels.words()),
             columns: columns.into_iter().map(String::from).collect(),
             rows,
+            page: 20,
             more,
             search: self.search_of(&filter, order),
             gaps: (!is_whole).then_some(COPYING),
@@ -1487,7 +1545,7 @@ impl On<'_> {
     }
 
     /// Whether the copy has all content that this macro is about.
-    fn is_whole(&self) -> bool {
+    pub fn is_whole(&self) -> bool {
         let by_star = ["spaces", "space", "key", "spacekey"]
             .iter()
             .any(|it| self.params.get(it).contains("@fav"));
@@ -1495,13 +1553,13 @@ impl On<'_> {
     }
 
     /// All of them when nobody chose.
-    fn spaces(&self, chosen: Option<&str>) -> HashSet<u64> {
+    pub fn spaces(&self, chosen: Option<&str>) -> HashSet<u64> {
         spaces(chosen.unwrap_or("@all"), &self.site.spaces, self.here)
     }
 
     /// In no order. `None` when only Confluence can say it, because the copy doesn't have the labels
     /// of something that could be in it.
-    fn find(&self, filter: &Filter) -> Option<Vec<&Content>> {
+    fn find(&self, filter: &Filter) -> Option<Vec<&'a Content>> {
         if filter.labels.strange {
             return None;
         }

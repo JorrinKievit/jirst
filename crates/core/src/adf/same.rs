@@ -143,6 +143,7 @@ fn normal_attrs(kind: &str, attrs: &Map<String, Value>) -> Map<String, Value> {
                 if let Some(all) = all.get_mut("macroParams").and_then(Value::as_object_mut) {
                     all.remove("_parentId");
                     all.remove("legacyAnchorId");
+                    all.remove("_referencedContentId");
                     normal_params(is_widget, all);
                 }
                 all.retain(|_, value| !is_empty(value));

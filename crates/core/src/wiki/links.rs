@@ -266,7 +266,7 @@ pub fn in_text(doc: &Value) -> Vec<InText> {
             && let Some(page) = attrs["parameters"]["macroParams"][""]["value"].as_str()
             && !page.trim().is_empty()
         {
-            all.push(InText::Shows(page.trim().into()));
+            all.push(InText::Shows(named(page).into_owned()));
         }
         let inside = node["content"].as_array().map_or(&[][..], Vec::as_slice);
         left.extend(inside.iter().enumerate().rev().map(|(at, it)| {
@@ -282,6 +282,35 @@ fn link_on(node: &Value) -> Option<&str> {
     let marks = node["marks"].as_array().into_iter().flatten();
     let mut links = marks.filter(|it| it["type"] == "link");
     links.find_map(|it| it["attrs"]["href"].as_str())
+}
+
+/// A page as an old text can have it: `<ri:page ri:space-key="HR" ri:content-title="Leave" />`.
+pub(crate) fn named(text: &str) -> std::borrow::Cow<'_, str> {
+    let text = text.trim();
+    if !text.contains("<ri:") {
+        return text.into();
+    }
+    let attribute = |name: &str| {
+        let start = text.find(&format!("ri:{name}=\""))? + name.len() + 5;
+        let value = &text[start..];
+        let value = &value[..value.find('"')?];
+        let signs = [
+            ("&quot;", "\""),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&#39;", "'"),
+        ];
+        let value = signs
+            .iter()
+            .fold(value.to_string(), |it, (code, sign)| it.replace(code, sign));
+        Some(value.replace("&amp;", "&"))
+    };
+    let title = attribute("content-title").unwrap_or_default();
+    match (attribute("posting-day"), attribute("space-key")) {
+        (Some(day), _) => format!("/{day}/{title}").into(),
+        (None, Some(key)) => format!("{key}:{title}").into(),
+        _ => title.into(),
+    }
 }
 
 /// `KEY:Title` taken apart. A title can have a colon in it too.

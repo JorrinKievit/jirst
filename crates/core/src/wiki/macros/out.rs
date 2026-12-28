@@ -1,12 +1,13 @@
 //! What comes out of a macro, and the same as ordinary blocks and in words.
 
-use std::{any::Any, sync::Arc};
+use std::{any::Any, cmp::Ordering, sync::Arc};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
-use super::{Chart, Contents, SearchBox, WorkAsked, preview::text, written};
+pub(super) use super::preview::text;
+use super::{Chart, Contents, Reused, SearchBox, WorkAsked, written};
 use crate::{
-    adf::{Block, Cell as BlockCell, Inline, Look, Marks},
+    adf::{self, Block, Cell as BlockCell, Inline, Look, Marks},
     wiki::{Kind, find::Filters},
 };
 
@@ -17,8 +18,8 @@ pub enum Out {
     Pages(Pages),
     /// Ordinary text. Nothing at all for an anchor, which nobody sees.
     Doc(Vec<Block>),
-    People(Vec<Person>),
-    Labels(Vec<Label>),
+    People(People),
+    Labels(LabelList),
     Table(Table),
     Contents(Contents),
     Search(SearchBox),
@@ -161,6 +162,44 @@ impl Person {
     }
 }
 
+/// People in the order of the macro.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
+pub struct People {
+    /// Such as "Contributors".
+    pub name: String,
+    pub people: Vec<Someone>,
+    /// Next to each other, and not below.
+    pub in_line: bool,
+    /// The title and address of the pages that it is about, when the macro says them.
+    pub of: Vec<(String, String)>,
+}
+
+/// A person, with what the macro says about them.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Someone {
+    pub who: Person,
+    /// How often they did something.
+    pub count: Option<usize>,
+    /// When they did so last.
+    pub at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
+pub struct LabelList {
+    /// Such as "Popular labels".
+    pub name: String,
+    /// The space that they are all in. `None` for more than one.
+    pub space: Option<u64>,
+    pub labels: Vec<Label>,
+    /// The more it is used, the bigger.
+    pub by_size: bool,
+    pub gaps: Option<&'static str>,
+    pub empty: &'static str,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub name: String,
@@ -174,6 +213,8 @@ pub struct Table {
     pub name: String,
     pub columns: Vec<String>,
     pub rows: Vec<TableRow>,
+    /// How many rows show at once.
+    pub page: usize,
     pub more: bool,
     /// What finds all of it on the page "Search".
     pub search: Filters,
@@ -205,6 +246,83 @@ pub enum Cell {
         unit: Option<String>,
     },
     Text(Vec<Block>),
+    /// What someone wrote, in a column that sorts by what is in it.
+    Value {
+        blocks: Vec<Block>,
+        key: Key,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Key {
+    Nothing,
+    Number(f64),
+    Day(NaiveDate),
+    /// Without capitals and accents.
+    Words(String),
+}
+
+/// All words in these blocks, on one line.
+pub(super) fn words(blocks: &[Block]) -> String {
+    let mut all = String::new();
+    adf::each_part(blocks, &mut |part| {
+        if let adf::Part::Text(_, text) = part {
+            all += &adf::words(text);
+            all.push(' ');
+        }
+    });
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The order of two cells of a column. Empty ones come last, whichever way it goes.
+pub fn compare(one: &Cell, other: &Cell, is_down: bool) -> Ordering {
+    let turn = |order: Ordering| if is_down { order.reverse() } else { order };
+    let said = |it: &Cell| match it {
+        Cell::Title(text) => Some(text.to_lowercase()),
+        Cell::Person(by) => by.as_ref()?.name.as_ref().map(|it| it.to_lowercase()),
+        Cell::Text(blocks) => Some(words(blocks).to_lowercase()).filter(|it| !it.is_empty()),
+        Cell::Value {
+            key: Key::Words(words),
+            ..
+        } => Some(words.clone()),
+        _ => None,
+    };
+    let number = |it: &Cell| match it {
+        Cell::Number(number) => Some(*number as f64),
+        Cell::Amount { value, .. } => *value,
+        Cell::Value {
+            key: Key::Number(number),
+            ..
+        } => Some(*number),
+        _ => None,
+    };
+    let day = |it: &Cell| match it {
+        Cell::Value {
+            key: Key::Day(day), ..
+        } => Some(*day),
+        _ => None,
+    };
+    let time = |it: &Cell| match it {
+        Cell::When(at) => *at,
+        _ => None,
+    };
+    if let (Some(one), Some(other)) = (number(one), number(other)) {
+        return turn(one.total_cmp(&other));
+    }
+    if let (Some(one), Some(other)) = (day(one), day(other)) {
+        return turn(one.cmp(&other));
+    }
+    if let (Some(one), Some(other)) = (time(one), time(other)) {
+        return turn(one.cmp(&other));
+    }
+    let (first, second) = (said(one), said(other));
+    if let (Some(one), Some(other)) = (&first, &second) {
+        return turn(one.cmp(other));
+    }
+    let is_empty = |it: &Cell, said: &Option<String>| {
+        said.is_none() && number(it).is_none() && day(it).is_none() && time(it).is_none()
+    };
+    is_empty(one, &first).cmp(&is_empty(other, &second))
 }
 
 pub(super) fn paragraph(words: &str) -> Block {
@@ -221,7 +339,7 @@ pub(super) fn bold(words: &str) -> Inline {
     }
 }
 
-fn linked(words: &str, address: &str) -> Inline {
+pub(super) fn linked(words: &str, address: &str) -> Inline {
     Inline::Text {
         text: words.into(),
         marks: Marks {
@@ -277,19 +395,19 @@ impl Out {
         match self {
             Out::Pages(it) => it.plain(),
             Out::Doc(blocks) => blocks.clone(),
-            Out::People(all) if all.is_empty() => vec![paragraph("There is nobody to show.")],
-            Out::People(all) => {
-                let all = all.iter().map(|it| vec![paragraph(it.words())]);
-                vec![bullets(all.collect())]
+            Out::People(it) => it.plain(),
+            Out::Labels(it) if it.labels.is_empty() => {
+                let gaps = it.gaps.map(paragraph);
+                [paragraph(it.empty)].into_iter().chain(gaps).collect()
             }
-            Out::Labels(all) if all.is_empty() => vec![paragraph("There are no labels.")],
             Out::Labels(all) => {
                 let words = |it: &Label| match it.count {
                     Some(count) => format!("{} ({count})", it.name),
                     None => it.name.clone(),
                 };
-                let all = all.iter().map(|it| vec![paragraph(&words(it))]);
-                vec![bullets(all.collect())]
+                let items = all.labels.iter().map(|it| vec![paragraph(&words(it))]);
+                let gaps = all.gaps.map(paragraph);
+                [bullets(items.collect())].into_iter().chain(gaps).collect()
             }
             Out::Table(it) => it.plain(),
             Out::Contents(it) => it.plain(),
@@ -316,8 +434,8 @@ impl Out {
                 let more = if it.more { ", and there are more" } else { "" };
                 format!("{}{more}", items(&it.name, it.rows.len()))
             }
-            Out::People(all) => items("People", all.len()),
-            Out::Labels(all) => items("Labels", all.len()),
+            Out::People(it) => items(&it.name, it.people.len()),
+            Out::Labels(it) => items(&it.name, it.labels.len()),
             Out::Table(it) => {
                 let more = if it.more { ", and there are more" } else { "" };
                 format!("{}{more}", items(&it.name, it.rows.len()))
@@ -327,10 +445,41 @@ impl Out {
             Out::Chart(it) => it.name(),
             Out::Work(it) => it.name().into(),
             Out::Gadget(name) => name.clone(),
-            Out::Own { name, .. } => (*name).into(),
+            Out::Own { name, value, .. } => match value.downcast_ref::<Reused>() {
+                Some(it) => it.name(),
+                None => (*name).into(),
+            },
             Out::Problem(why) => why.clone(),
             Out::Doc(_) | Out::Ask => return None,
         })
+    }
+}
+
+impl People {
+    fn plain(&self) -> Vec<Block> {
+        if self.people.is_empty() {
+            return vec![paragraph("There is nobody to show.")];
+        }
+        let names: Vec<String> = self.people.iter().map(Someone::words).collect();
+        let mut out = vec![match self.in_line {
+            true => paragraph(&names.join(", ")),
+            false => bullets(names.iter().map(|it| vec![paragraph(it)]).collect()),
+        }];
+        let of = self.of.iter();
+        out.extend(of.map(|(title, address)| Block::paragraph(vec![linked(title, address)])));
+        out
+    }
+}
+
+impl Someone {
+    /// "Kim, 3, 3 Dec 2026".
+    fn words(&self) -> String {
+        let parts = [
+            Some(self.who.words().to_string()),
+            self.count.map(|it| it.to_string()),
+            self.at.map(day),
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -449,7 +598,7 @@ impl Table {
                         let text = value.map(|it| written(it, unit.as_deref()));
                         vec![paragraph(&text.unwrap_or_default())]
                     }
-                    Cell::Text(blocks) => blocks.clone(),
+                    Cell::Text(blocks) | Cell::Value { blocks, .. } => blocks.clone(),
                 };
                 cell(false, blocks)
             });

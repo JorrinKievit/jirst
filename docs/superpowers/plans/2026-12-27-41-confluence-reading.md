@@ -252,7 +252,7 @@ Open: suggestions while someone writes CQL. C08 has `cql::suggest` for it, and t
 | `recently-updated` | without the space itself and its logo, which aren't in the copy |
 | lists with files | the copy doesn't have the labels of files, nor who added them. `gaps` says so |
 
-Left out, because the text of the page has another way to show it: first line and theme of `code`, border and title colours of `panel`, border of `section`, `subtle` of `status`, `class` of `toc`. The width of a list is in its parameters. A result of Confluence has no pictures. A list shows a part of the text for its first 500 items, and as blocks it is at most 30 levels deep. No macro of this block names a blog post by its date, or has `ri:page`: C50 reads those for `include` and `excerpt-include`. After an error or a minute without an answer Jirst can ask for a macro that Confluence is still working on, and what that does to their choices isn't measured. To Confluence go: `search` with operators, for a contributor, or in comments, files, profiles and spaces, a filter that the copy can't answer, labels that aren't known yet, and a pattern that Rust can't read.
+Left out, because the text of the page has another way to show it: first line and theme of `code`, border and title colours of `panel`, border of `section`, `subtle` of `status`, `class` of `toc`. The width of a list is in its parameters. A result of Confluence has no pictures. A list shows a part of the text for its first 500 items, and as blocks it is at most 30 levels deep. No macro of this block names a blog post by its date, or has `ri:page`: only `include` and `excerpt-include` do (C50). After an error or a minute without an answer Jirst can ask for a macro that Confluence is still working on, and what that does to their choices isn't measured. To Confluence go: `search` with operators, for a contributor, or in comments, files, profiles and spaces, a filter that the copy can't answer, labels that aren't known yet, and a pattern that Rust can't read.
 
 **Open:** `speed` on a quiet computer. With 25 other jobs on 16 cores it took 147 to 280 ms, of which 70 to 130 for reading the list of content, which the macros of a page share. It runs in the background. `scripts/cargo.sh test --release -p jirst-core --lib -- macros::tests::speed --ignored --nocapture` measures it again.
 
@@ -272,7 +272,7 @@ Left out, because the text of the page has another way to show it: first line an
 - What sync brings in works them out again, at most once per second, and what shows stays until then. The macros of a page that is out of view hear it too, and wait until they come into view. When something left the copy, all results go at once, and an answer from before that is thrown away, because it can have a title that this person lost.
 - The copy isn't open while Confluence works. `convert` takes a `Reach`, which opens the file only to read and to keep the answer.
 - An error waits for "Try again". Without a connection it also goes on by itself once there is one.
-- What is in a macro that Jirst doesn't know stays text of the page until there is a result, and stays when the app is gone. For `excerpt` and `details` that is all until C50, and a hidden one shows nothing.
+- What is in a macro that Jirst doesn't know stays text of the page until there is a result, and stays when the app is gone. For `excerpt` and `details` that is all, and a hidden one shows nothing.
 - Confluence saves some macros in a line, also a content tree and a search box. One that is alone in its paragraph shows as any other. Between words it shows when its result is one line, and else its name, which opens the browser. An anchor draws nothing.
 - "Find more results" of the content report opens the page "Search" (C18) with the same labels, kinds and spaces.
 
@@ -597,29 +597,70 @@ Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in
 
 ### Task 11: Macros that show other pages, people and labels (C50)
 
-**Files:** Create `crates/core/src/wiki/macros/{reuse,report,people,labels}.rs`, `crates/app/src/wiki/macros/{reuse,report,people}.rs`.
+**Files:** Create `crates/core/src/wiki/macros/{reuse,report,people,labels}.rs`, `crates/core/src/wiki/macros/tests/elsewhere.rs`, `crates/app/src/wiki/macros/{reuse,people}.rs`. A report is drawn by `table.rs` of C20.
 
 **Behaviour**, for the rows of the table in task 4 that say C50:
-- An include in an include goes 5 deep, and a page inside itself says "This page includes itself". The body counts against one limit of 2,000 blocks.
-- A page that this person can't see is left out of lists, and an include of it says "You can't see this page".
-- A report collects the first header column or row of each table, with the rules of the help page, and sorts numbers and dates as such. A click on a column sorts, 30 rows to a page.
-- An excerpt, an include and a report show where they come from, and update when that page changes.
-- Labels as a list or by size. A click goes to `WikiScreen::Labels`, which C18 built. **With C54:** people show their card.
-- The names of parameters come from pages that this block makes on the test site.
-- `include` and `excerpt-include` can name a blog post by its date, as `/2026/12/27/Title`, and a page with `ri:page`. `params::page()` of C19 reads neither, so add both here.
-- `contributors` over a tree, or with those who comment, label or watch, goes through `Ask`: the copy only has the last change of each page.
+- An include in an include goes 5 deep, and deeper there is a link. A page inside itself says "This page includes itself". What comes from other pages counts against one limit of 2,000 blocks per macro, and then a line says that the rest is on the page itself.
+- A page that this person can't see is left out of lists. An include of it says "There is no page called “X” here, or you can't see it", as for a page that doesn't exist.
+- A report has a row for each content properties macro, from the first table in it. Heads are in the first column, or in the first row when only that has them. With both, the first row is about the two columns and is left out.
+- A report has at most 1,000 pages, and says so when there are more.
+- A column of a report where every filled cell is a number sorts as numbers, and the same for days. Otherwise it sorts as words. A click on a heading sorts, 30 rows to a page. `sortBy` can name a column that doesn't show; what Confluence does then wasn't measured.
+- An include and an excerpt with its frame show where they come from, with a link. An excerpt "Without title and frame" only says it to a screen reader. All of them update when that page changes.
+- Macros in an included page are worked out for that page, and become ordinary blocks, also those in a task, a synced block, a zone or a panel. None may stay: on the screen it would be about the wrong page, and a page in itself would draw without an end. A chart, a search box and what only Confluence can work out are a link to that page.
+- Labels as a list or by size. A click goes to `WikiScreen::Labels`. One Tab stop, with arrows. **With C54:** people show their card.
+- `include` and `excerpt-include` can name a blog post by its date, as `/2026/12/27/Title`, and a page or blog post with `ri:page` or `ri:blog-post`.
+- `contributors` is worked out here for the authors of one page with at most two versions, because the copy only knows who made a page and who changed it last. Everything else goes through `Ask`.
 
-**Help:** the pages `insert-the-…-macro` of these macros, and `create-a-custom-report`.
+**Public:** `Out::Own` with a `Reused` for an include and an excerpt. `Out::People(People)`, `Out::Labels(LabelList)`. `Cell::Value` with a `Key` that says how it sorts, `compare` for two cells, and `Table::page` for the rows on a page.
+
+**Measured** on 2026-12-28 in the space C50 of the test site, with `export_view`. The tests in `elsewhere.rs` have the same pages and answers.
+
+| Macro | Confluence |
+|---|---|
+| `include` | Takes titles in any capitals. A blog post needs its day, and the day before was fine too. `A` in `B` in `A` gives an error in its place |
+| `excerpt-include` | `name` in any capitals, also a hidden one. Without a name the first without a name, or else the first. A name that isn't there gives an empty frame |
+| `detailssummary` | Columns by name. The last changed page first. A page without the macro isn't in it, one without a table is an empty row. A column name with a comma goes in quotes. Without a page's index it leaves rows out: the same question gave 0, 2, 4 and 11 rows in the first three minutes |
+| `popular-labels` | 100 of the whole site by number, `heatmap` by name |
+| `related-labels` | The labels next to one of the chosen ones, or of the page itself. Then its own are in it too, when they stand next to each other |
+| `contributors` | "No contributors found" for most questions about a page of a minute old |
+| `userlister` | Needs `groups`, and gives an error without. `*` is every group |
+| `profile-picture` | The person is in `User`, for `profile` in `user` |
+
+**Different on purpose:** empty cells of a report come last both ways, where Confluence puts them first from high to low. "1.200" is 1200 or 1.2 by the other numbers in its column, as in a chart. An excerpt name that isn't there says so.
+
+**Through Confluence** (`Ask`): `contributors-summary`, `change-history` and `userlister`, which have a form, and `recently-used-labels`, `network` and `create-space-button`, which can't be put in a page any more. The copy doesn't have versions, groups or when a label was added.
+
+**Forms:** `include`, `excerpt-include`, `detailssummary`, `contributors`, `contributors-summary`, `change-history`, `profile`, `profile-picture`, `userlister`, `listlabels`, `popular-labels` and `related-labels` can be inserted. The names of their choices were sent to the test site and came back the same. What Confluence's own form writes wasn't recorded.
+
+**Help**, read on 2026-12-28 through a summary of each page.
+
+| Page | Left out |
+|---|---|
+| `insert-the-excerpt-macro` | `atlassian-macro-output-type`, which only exists in the storage format |
+| `insert-the-excerpt-include-macro` | A list of the excerpts of the chosen page: the name is typed |
+| `insert-the-include-page-macro` | Nothing. A personal space is `~key:Title` |
+| `insert-the-page-properties-macro` | Nothing |
+| `insert-the-page-properties-report-macro` | The most rows on a page is 30, also when someone wrote more |
+| `create-a-custom-report` | The button "Create from template" |
+| `insert-the-contributors-macro`, `insert-the-contributors-summary-macro` | "Blog post date" in the form. In a page it goes to Confluence |
+| `insert-the-change-history-macro`, `insert-the-user-list-macro`, `insert-the-network-macro` | Nothing else than Confluence's own result |
+| `insert-the-create-space-button-macro` | Its button: Confluence gives nothing for it outside a browser |
+| `insert-the-profile-picture-macro`, `insert-the-user-profile-macro` | The card and going to the profile: C54. The mail address, which the copy doesn't have |
+| `insert-the-space-details-macro` | Who made the space and who manages it. A line says where that is |
+| `insert-the-spaces-list-macro` | The tabs: it is the list that the macro names, or all. `new` goes to Confluence |
+| `insert-the-labels-list-macro` | The groups by letter |
 
 | Test | Asserts |
 |---|---|
-| `includes_itself` | A includes B includes A: a message, no hang |
+| `includes_itself`, `five_deep_and_not_too_much` | A includes B includes A: a message, no hang. The limits |
 | `names_of_a_page` | a title, `KEY:Title`, a blog post by its date, and `ri:page` |
-| `excerpt_by_name` | several excerpts, one name, one hidden |
-| `report` | 200 pages, "columns to show" with a comma in a name, a number column sorted as numbers |
+| `excerpt_by_name`, `includes_as_confluence_does` | several excerpts, one name, one hidden |
+| `macros_of_the_other_page` | what is in an included page is about that page |
+| `report`, `sorts_a_report`, `reports_as_confluence_does`, `report_in_a_report` | 200 pages, "columns to show" with a comma in a name, a number column sorted as numbers |
 | `not_allowed` | an include of a page that isn't there or can't be seen looks the same |
-| `source_changes` | a new excerpt shows within one round |
-| `as_confluence_does` | the same pages and people as `export_view` (recorded) |
+| `source_changes`, `shows_another_page` | a new excerpt shows within one round, and nothing of a page that this person lost |
+| `labels_as_confluence_does`, `labels_go_to_their_page` | the measured lists, and the arrows and Enter |
+| `who_wrote_it`, `people_and_spaces`, `people_in_a_page` | when Confluence is asked and when not |
 
 ### Task 12: Addresses of Confluence, without a screen (C53)
 
@@ -672,7 +713,7 @@ Tests: `embed_of_a_restricted_page`, `embed_in_an_embed` (one deep), `title_from
 
 **Behaviour**
 - `tasks-report-macro` through `tasks(Of::…)` of C14, kept for a minute. **With C42:** ticking. `decisionreport` from the texts in the copy.
-- **Synced blocks:** reading as for descriptions (`adf/synced.rs`), with sources in pages and work items.
+- **Synced blocks:** reading as for descriptions (`adf/synced.rs`), with sources in pages and work items. A copy in an included page has `blocks: None` until the app fills it in. Its macros have to be worked out for the page of the source, through `reuse::take`: worked out for the page that includes it, a source that includes that page draws without an end.
 
 **Help** (`insert-the-task-report-macro`, `insert-the-decision-report-macro`, `reuse-content-with-synced-blocks`).
 

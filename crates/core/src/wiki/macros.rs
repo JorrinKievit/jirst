@@ -12,21 +12,28 @@ mod database;
 mod formatting;
 pub mod forms;
 mod jira;
+mod labels;
 mod lists;
 mod out;
 mod params;
+mod people;
 pub(super) mod preview;
+mod report;
+mod reuse;
 mod site;
 
 #[cfg(test)]
 mod tests;
 
-use std::{cell::OnceCell, collections::HashSet};
+use std::{
+    cell::{Cell as StdCell, OnceCell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use serde_json::Value;
 
 pub(crate) use self::preview::start_of;
-use self::site::Site;
 pub use self::{
     chart::{Chart, LegendAt, Series, Setup, Shape, Side, written},
     contents::{Bullet, Contents, Flat, Heading, Place},
@@ -34,9 +41,14 @@ pub use self::{
     database::{Inside, Part as DatabasePart, database_of, is_database},
     jira::{Work, WorkAsked, is_about_work, is_work_list, list_of},
     lists::{SearchBox, Shows, Within, of_starred_spaces, search, with_more},
-    out::{Cell, Entry, Happened, Label, Listing, Out, Pages, Person, Row, Table, TableRow},
+    out::{
+        Cell, Entry, Happened, Key, Label, LabelList, Listing, Out, Pages, People, Person, Row,
+        Someone, Table, TableRow, compare,
+    },
     params::Params,
+    reuse::{CUT, Reused},
 };
+use self::{reuse::Taken, site::Site};
 use super::{Content, Store, Text, cql};
 use crate::{adf::Macro, site::SiteUrl, store::StoreError};
 
@@ -47,6 +59,10 @@ const FILES: &[File] = &[
     formatting::FILE,
     chart::FILE,
     jira::FILE,
+    reuse::FILE,
+    report::FILE,
+    people::FILE,
+    labels::FILE,
 ];
 
 struct File {
@@ -152,6 +168,9 @@ pub fn known() -> impl Iterator<Item = &'static About> {
     FILES.iter().flat_map(|file| file.about)
 }
 
+/// The space that a name was used in, the name, and what has it.
+type Titles = HashMap<(u64, String), Option<u64>>;
+
 /// Where a macro is, and who looks at it. All macros of a page can share one, because it reads the
 /// list of content only once.
 pub struct Around<'a> {
@@ -162,10 +181,16 @@ pub struct Around<'a> {
     /// Also who looks. The space in it doesn't count: that is the one of the page.
     pub now: &'a cql::Now,
     pub site: &'a SiteUrl,
-    all: OnceCell<Site>,
+    all: Rc<OnceCell<Site>>,
     here: OnceCell<Option<Content>>,
     text: OnceCell<Option<Text>>,
-    texts: OnceCell<HashSet<u64>>,
+    texts: Rc<OnceCell<HashSet<u64>>>,
+    /// The page itself, and then what was taken from other pages to get here.
+    taken: Vec<Taken>,
+    /// What was found for the name of a page in a space.
+    titles: Rc<RefCell<Titles>>,
+    /// How many blocks can still come from other pages.
+    left: Rc<StdCell<usize>>,
 }
 
 impl<'a> Around<'a> {
@@ -182,10 +207,28 @@ impl<'a> Around<'a> {
             store,
             now,
             site,
-            all: OnceCell::new(),
+            all: Rc::default(),
             here: OnceCell::new(),
             text: OnceCell::new(),
-            texts: OnceCell::new(),
+            texts: Rc::default(),
+            taken: vec![Taken::Page(page)],
+            titles: Rc::default(),
+            left: Rc::default(),
+        }
+    }
+
+    /// For the macros in what is taken from another page.
+    fn on(&self, what: Taken) -> Around<'a> {
+        let mut taken = self.taken.clone();
+        let page = what.page();
+        taken.push(what);
+        Around {
+            all: self.all.clone(),
+            texts: self.texts.clone(),
+            titles: self.titles.clone(),
+            left: self.left.clone(),
+            taken,
+            ..Around::new(page, None, self.store, self.now, self.site)
         }
     }
 

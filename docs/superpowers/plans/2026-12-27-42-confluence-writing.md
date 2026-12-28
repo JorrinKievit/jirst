@@ -574,7 +574,7 @@ Tests: `drop_is_what_the_line_showed`, `opens_under_the_pointer`, `sync_during_a
 - Fields: text, number, switch, choice, page, space, label, person, date, query with conditions as in the help, columns. Required ones first, with the default of Confluence in grey.
 - What the form writes is what Confluence writes for the same choices: this block records each macro from the browser and compares.
 - An existing macro opens the same form. Parameters that the form doesn't know stay. For a macro of an app: its body can be edited, its settings in the browser.
-- **With C24, C50, C55 and C56:** the forms of their macros, which are in `known()` once those land.
+- **With C55 and C56:** the forms of their macros, which are in `known()` once those land.
 - Excerpt, content properties and expand go around what is selected, or make an empty one.
 - Paste an address of YouTube or another known one: it becomes a widget macro after asking. The choice is remembered.
 - Copy, delete, take out of its frame.
@@ -595,16 +595,16 @@ Tests: `drop_is_what_the_line_showed`, `opens_under_the_pointer`, `sync_during_a
 - The addresses of YouTube, Vimeo and Flickr ask the first time, on a line of their own. The answer counts per site. "Show in the page" on the link and "Show as a link" on the macro change it. Confluence draws the video. In Jirst it is the box of `widget`, until C55.
 - `forms.json` has what Confluence's own editor wrote for 15 macros, recorded on 2026-12-27 in the space C36. `writes_what_confluence_writes` compares. `jirachart` isn't in there, because its dialog in the browser didn't take choices from a script. Published pages showed what it needs instead: Confluence draws nothing without `chartType` and the fields of that chart, so Jirst always writes those.
 - Tried on the test site from the Windows app: a table of contents, a Jira chart, an excerpt and a video, published and read back with every setting.
-- `include_yourself` is tested on the function in the core. The macros that show another page come with C50, and the form shows the warning for them without more work.
+- `include_yourself` is tested on the function in the core. The form of `include` and `excerpt-include` shows the warning (C50).
 - `chart` isn't offered: Confluence hides it too, and C37 makes the charts of today.
 
 | Help page | Left out |
 |---|---|
 | `what-are-macros` | The message about a macro of an app that an administrator blocked: the API doesn't say which ones are |
 | `insert-elements-into-a-page` | Cards, the roadmap planner, synced blocks. Apps: "Set up in browser" |
-| `insert-the-excerpt-macro` | `atlassian-macro-output-type`, which only exists in the storage format. Showing an excerpt on another page is C50 |
-| `insert-the-page-properties-macro` | The report is C55 |
-| `create-a-custom-report` | The report is C55. The other steps are the content properties and the labels |
+| `insert-the-excerpt-macro` | `atlassian-macro-output-type`, which only exists in the storage format. |
+| `insert-the-page-properties-macro` | Nothing: the report is C50 |
+| `create-a-custom-report` | The button "Create from template". The report is C50, the other steps are the content properties and the labels |
 | Widget | A YouTube address with a start time, SlideRocket, and Flickr pages other than a set or a tag stay links, as in the browser |
 
 Tests: `every_known_macro` (form, write, read, the same), `unknown_parameter_stays`, `cancel_changes_nothing`, `include_yourself` (says so), `macro_in_a_macro` (not offered), `keyboard`, `narrow`.

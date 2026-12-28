@@ -207,10 +207,25 @@ fn options(param: &Param, known: Option<&Known>, own: &str) -> Vec<Named> {
             let mut all = Vec::new();
             for it in known.into_iter().flat_map(|it| &it.content) {
                 let space = known.and_then(|known| known.space(it.space));
-                let Some(space) = space.filter(|_| it.kind == Kind::Page) else {
+                // What shows a page can show a blog post too, by its day.
+                let shows = param.name.is_empty();
+                let is_post = shows && it.kind == Kind::Blog;
+                let Some(space) = space.filter(|_| it.kind == Kind::Page || is_post) else {
                     continue;
                 };
                 let is_own = space.key == own;
+                if is_post {
+                    if let Some(made) = it.made.filter(|_| is_own) {
+                        let day = made.format("%Y/%m/%d");
+                        all.push(named(&format!("/{day}/{}", it.title), it.title.clone()));
+                    }
+                    continue;
+                }
+                if shows && is_own {
+                    // Confluence takes the key of the own space off.
+                    all.push(named(&it.title, it.title.clone()));
+                    continue;
+                }
                 match is_title_only {
                     true if is_own => all.push(named(&it.title, it.title.clone())),
                     true => {}
@@ -242,6 +257,7 @@ fn hint(param: &Param) -> String {
         Is::Cql => "label = \"vat\"".into(),
         Is::Text if param.name == "url" => "https://www.youtube.com/watch?v=…".into(),
         Is::Text if param.name.contains("jql") => "project = VAT and status = Done".into(),
+        Is::People if param.required => "Choose a person".into(),
         Is::People => "Everyone".into(),
         Is::Labels if param.required => "Choose labels".into(),
         Is::Labels => "Any label".into(),
@@ -528,6 +544,15 @@ impl MacroForm {
             Is::Labels => {
                 let value = parts().map(|it| json!(it)).collect();
                 (FieldKind::Labels, Value::Array(value))
+            }
+            // Such as whose picture it is.
+            Is::People if param.required => {
+                let name = known.and_then(|it| it.person(&chosen)).unwrap_or("Someone");
+                let value = match chosen.is_empty() {
+                    true => Value::Null,
+                    false => json!({"accountId": &*chosen, "displayName": name}),
+                };
+                (FieldKind::Person, value)
             }
             Is::People => {
                 let name = |id: &str| known.and_then(|it| it.person(id)).unwrap_or("Someone");
