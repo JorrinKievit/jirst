@@ -100,6 +100,9 @@ impl WikiSyncer {
         let Some(step) = step(&edit.step) else {
             return Ok(Next::Dropped);
         };
+        if edit.is_same() {
+            return Ok(Next::Done);
+        }
         let arrived = match edit.may_have_arrived {
             true => step.arrived(self, edit)?,
             false => Arrived::No,
@@ -205,6 +208,7 @@ impl WikiSyncer {
         if !self.store.trying_edit(edit.id, self.now())? {
             return Ok(None);
         }
+        self.store.pace(edit, self.now())?;
         let answer = self.write_as_often(send);
         match answer {
             Ok(answer) => Ok(Some(answer)),

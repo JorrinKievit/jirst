@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use ureq::http::Method;
@@ -557,7 +557,28 @@ impl WikiSyncer {
     }
 }
 
+/// Whether an edit of this one waits for this person. A trash would wait behind that, and look as
+/// if it is gone.
+fn needs_answer(db: &Connection, id: u64) -> Result<bool, StoreError> {
+    let is_stopped = |it: &WikiEdit| !matches!(it.state, WikiState::Waiting | WikiState::Sending);
+    Ok(rows::edits_of(db, id)?.iter().any(is_stopped))
+}
+
 impl Store {
+    /// Whether [`Store::trash`] refuses this one with [`NotNow::AnswerFirst`].
+    pub fn needs_answer(&self, id: u64) -> Result<bool, StoreError> {
+        needs_answer(&self.db, id)
+    }
+
+    /// Whether this is in the trash or goes there. One that the copy doesn't have can be there.
+    pub fn is_thrown(&self, id: u64) -> Result<bool, StoreError> {
+        let goes = rows::edits_of(&self.db, id)?
+            .iter()
+            .any(|it| it.step == TRASH);
+        let known = self.content(id)?;
+        Ok(goes || known.is_none_or(|it| it.status == Life::Trashed))
+    }
+
     /// Puts these in the trash. What is below them moves up, unless it goes too: from the bottom of
     /// the tree to the top, so that nothing is somewhere for a moment where more people see it.
     pub fn trash(
@@ -573,11 +594,7 @@ impl Store {
             if is_new(id) {
                 return Ok(Err(NotNow::OnlyHere));
             }
-            // It would wait behind that, and look as if it is gone.
-            let waits = rows::edits_of(&change, id)?;
-            let is_stopped =
-                |it: &WikiEdit| !matches!(it.state, WikiState::Waiting | WikiState::Sending);
-            if waits.iter().any(is_stopped) {
+            if needs_answer(&change, id)? {
                 return Ok(Err(NotNow::AnswerFirst));
             }
             made.extend(add(

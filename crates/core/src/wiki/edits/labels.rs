@@ -36,15 +36,32 @@ impl Store {
         remove: &[&str],
         now: DateTime<Utc>,
     ) -> Result<Result<Undo, NotNow>, StoreError> {
-        let one = |on, name: &str| Set::switch(content, LABEL, on).about(name);
-        let mut all: Vec<Set> = remove.iter().map(|it| one(false, it)).collect();
+        self.set_labels_of(&[content], add, remove, now)
+    }
+
+    /// The same for several, with one undo. What has a label already keeps it when that is undone.
+    pub fn set_labels_of(
+        &mut self,
+        contents: &[u64],
+        add: &[&str],
+        remove: &[&str],
+        now: DateTime<Utc>,
+    ) -> Result<Result<Undo, NotNow>, StoreError> {
+        let mut names: Vec<(bool, String)> =
+            remove.iter().map(|it| (false, it.to_string())).collect();
         for typed in add {
             match label(typed) {
                 Ok(name) if name.is_empty() => {}
-                Ok(name) => all.push(one(true, &name)),
+                Ok(name) => names.push((true, name)),
                 Err(why) => return Ok(Err(why)),
             }
         }
+        let of = |id: &u64| {
+            let id = *id;
+            let one = move |(on, name): &(bool, String)| Set::switch(id, LABEL, *on).about(name);
+            names.iter().map(one).collect::<Vec<_>>()
+        };
+        let all: Vec<Set> = contents.iter().flat_map(of).collect();
         self.set(&all, now)
     }
 }

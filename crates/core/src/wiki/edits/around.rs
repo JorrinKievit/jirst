@@ -11,11 +11,11 @@ use super::{
     EDIT_COMMENT, EMOJI, FILE, LABEL, LIKE, NotNow, PAGE_FILE, PUBLISH, RENAME, RESTRICT, ROLE,
     SPACE, STAR, STAR_SPACE, STATUS, WIDTH, Why, WikiEdit, WikiState,
     files::{drop_unused_covers, send_cover},
-    refuse,
+    refuse, remember,
     restrictions::shows_more,
     rows,
     space_people::opens_up,
-    step,
+    step, step_back,
 };
 use crate::{
     edits::mark_in,
@@ -23,22 +23,49 @@ use crate::{
     wiki::{
         Asked, Content, Kind, Life, Space, Store, Text,
         edits::Next,
-        store::{new_file, put_content, read_content, read_space, real_id},
+        store::{new_file, put_content, read_content, read_space, real_id, time},
         sync::{Halt, WikiEvent, WikiSyncer},
     },
 };
 
 /// What takes a change back, also after Confluence got it. For [`Store::undo`].
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 #[must_use]
-pub struct Undo(Vec<Set>);
+pub struct Undo {
+    known: Vec<Set>,
+    /// What the copy didn't know the old value of, with the moment of its edit. This only comes
+    /// back while that edit waits.
+    unknown: Vec<(Set, i64)>,
+    stays: Vec<u64>,
+}
 
 impl Undo {
     /// Everything was that way already, or the copy didn't know how it was. Turning that back would
     /// take away what Confluence had.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.known.is_empty()
+    }
+
+    /// For a change that can't be taken back.
+    pub fn nothing() -> Undo {
+        Undo::default()
+    }
+
+    /// What it is about, each once.
+    pub fn contents(&self) -> Vec<u64> {
+        let unknown = self.unknown.iter().map(|it| &it.0);
+        let all = self.known.iter().chain(unknown);
+        let mut all: Vec<u64> = all.map(|it| it.content).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// Of what [`Store::undo`] gives: how many can still have the change. It doesn't wait any more,
+    /// and nobody knows what they had before.
+    pub fn stays(&self) -> usize {
+        self.stays.len()
     }
 }
 
@@ -112,7 +139,7 @@ impl Store {
         now: DateTime<Utc>,
     ) -> Result<Result<Undo, NotNow>, StoreError> {
         let change = self.change()?;
-        let mut undo = Vec::new();
+        let mut undo = Undo::default();
         for set in all {
             // Confluence can have made the page since the screen or an undo took its id.
             let mut set = Set {
@@ -128,8 +155,9 @@ impl Store {
                 return Ok(Err(NotNow::NoPicture));
             }
             match put(&change, set, now)? {
-                Ok(true) if is_known => undo.insert(0, set.back()),
-                Ok(_) => {}
+                Ok(true) if is_known => undo.known.insert(0, set.back()),
+                Ok(true) => undo.unknown.insert(0, (set.clone(), time(now))),
+                Ok(false) => {}
                 Err(why) => return Ok(Err(why)),
             }
             if set.step == COVER {
@@ -137,7 +165,7 @@ impl Store {
             }
         }
         change.commit()?;
-        Ok(Ok(Undo(undo)))
+        Ok(Ok(undo))
     }
 
     /// Takes a change back. What it gives does it again. [`NotNow::OwnRole`] when that takes away
@@ -147,10 +175,29 @@ impl Store {
         undo: &Undo,
         now: DateTime<Utc>,
     ) -> Result<Result<Undo, NotNow>, StoreError> {
-        if undo.0.iter().any(|it| it.data["loses"] == true) {
+        if undo.known.iter().any(|it| it.data["loses"] == true) {
             return Ok(Err(NotNow::OwnRole));
         }
-        self.set(&undo.0, now)
+        let mut again = match self.set(&undo.known, now)? {
+            Ok(again) => again,
+            Err(why) => return Ok(Err(why)),
+        };
+        let change = self.change()?;
+        for (set, made) in &undo.unknown {
+            let all = rows::edits_of(&change, set.content)?;
+            let edit = all
+                .iter()
+                .find(|it| it.step == set.step && it.about == set.about && time(it.made) == *made);
+            let is_back = match edit {
+                Some(edit) => step_back(&change, edit)?.is_ok(),
+                None => false,
+            };
+            if !is_back && !again.stays.contains(&set.content) {
+                again.stays.push(set.content);
+            }
+        }
+        change.commit()?;
+        Ok(Ok(again))
     }
 
     /// The last value that waits for something that the copy doesn't have.
@@ -242,6 +289,8 @@ fn put(
         rows::remove(change, it.id)?;
     }
     let is_so = is_so(change, set)?;
+    let stays = remember(change, &old, &mut data, now, is_so)?;
+    let is_so = is_so && !stays;
     let Some(place) = place else {
         if !is_so {
             rows::insert(change, set.content, (set.step, &set.about), &data, now)?;
@@ -254,6 +303,7 @@ fn put(
     }
     // It keeps its place: a publish that waits for a restriction waits for this one now.
     rows::set_data(change, place.id, &data)?;
+    rows::set_made(change, place.id, now)?;
     rows::set_state(change, place.id, &WikiState::Waiting)?;
     Ok(Ok(true))
 }

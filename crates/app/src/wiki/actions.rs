@@ -30,13 +30,14 @@ use jirst_core::{
         calls::{
             classification::{self, Level},
             people::{self, Account},
-            restrictions,
+            restrictions, search,
             space_people::{self, SpacePeople},
             spaces::{self, Theme},
             states::{self, Choices},
-            tasks, tree, watch,
+            tasks, tree, views, watch,
         },
         edits::{Audience, LINK_ITEMS, NotNow, Undo, Weighing, Why, WikiEdit, WikiState},
+        find::Search,
         macros::Reach,
     },
 };
@@ -45,7 +46,9 @@ use url::Url;
 use super::{
     edit::NOT_NOW,
     links::{How, with_shell},
-    make_item, owner,
+    make_item,
+    manage::{self, ManageView},
+    owner,
     page::{PageView, Where, has_text},
     page_labels, restrict,
     screens::WikiScreen,
@@ -87,6 +90,12 @@ pub trait AskAround: Send + Sync {
     fn theme(&self, space: &str) -> Result<Option<String>, Asked>;
     /// The action items of a space, page or person, open and done.
     fn tasks(&self, of: &Of) -> Result<Vec<ActionItem>, Asked>;
+    /// The ids of the content that a search finds, and whether those are all.
+    fn found(&self, search: &Search) -> Result<(Vec<u64>, bool), Asked>;
+    /// Which of these people don't work here any more. At most 250.
+    fn left(&self, people: &[String]) -> Result<Vec<String>, Asked>;
+    /// How often a page was looked at.
+    fn views(&self, content: u64) -> Result<u64, Asked>;
 }
 
 impl AskAround for WikiAsk {
@@ -170,6 +179,18 @@ impl AskAround for WikiAsk {
             self.check_sign_in()?;
         }
         Ok(all)
+    }
+
+    fn found(&self, search: &Search) -> Result<(Vec<u64>, bool), Asked> {
+        search::ids(self, search)
+    }
+
+    fn left(&self, all: &[String]) -> Result<Vec<String>, Asked> {
+        self.ask(|it| people::left(it, all))
+    }
+
+    fn views(&self, content: u64) -> Result<u64, Asked> {
+        Ok(self.ask(|it| views::of(it, content))?.views)
     }
 }
 
@@ -701,6 +722,9 @@ impl Shell {
         self.wiki.finder.update(cx, |finder, cx| {
             finder.hear(&WikiEvent::Changed(vec![id]), cx);
         });
+        for list in self.screens.all::<ManageView>() {
+            list.update(cx, |it, cx| it.hear(&WikiEvent::Edits, cx));
+        }
         self.send_wiki_edits(cx);
     }
 
@@ -748,9 +772,12 @@ impl Shell {
                 let trash = trash.or(is_setting.then(|| settings(it.content)));
                 all.push((it, title, trash));
             }
-            Ok(all)
+            let batches = store.batches()?.into_iter().map(|it| it.made);
+            Ok((all, batches.collect::<HashSet<_>>()))
         });
-        let Ok(Some(all)) = read else { return };
+        let Ok(Some((all, batches))) = read else {
+            return;
+        };
         let told: HashSet<i64> = all.iter().map(|it| it.0.id).collect();
         // One that goes again and is refused again is said again.
         let before = std::mem::replace(&mut self.wiki.told, told);
@@ -770,8 +797,12 @@ impl Shell {
             let (title, trash) = (title.clone(), trash.clone());
             // Many in one trash are one message, because that has them all. Anything else is said
             // with its name and a way to it.
+            // Of several that someone changed at once, the list of what waits has them all.
+            let is_batch = trash.is_none() && batches.contains(&edit.made);
             let is_with = |(it, _, there): &&(WikiEdit, Option<String>, Option<Screen>)| {
-                it.id == edit.id || trash.is_some() && *there == trash && is_same_trouble(it, edit)
+                it.id == edit.id
+                    || trash.is_some() && *there == trash && is_same_trouble(it, edit)
+                    || is_batch && it.made == edit.made
             };
             let same: Vec<i64> = all.iter().filter(is_with).map(|it| it.0.id).collect();
             // The trash itself says it, with what to do, right where this would be.
@@ -796,6 +827,26 @@ impl Shell {
                 continue;
             }
             let said = said.id1::<Refused>(same[0] as u64);
+            if is_batch && same.len() > 1 {
+                let shell = cx.weak_entity();
+                let said = said.message("These need you, and the others go on.");
+                let said = said.action(move |_, _, cx| {
+                    let shell = shell.clone();
+                    Button::new("show-refused")
+                        .label("Show them")
+                        .on_click(cx.listener(move |note, _, window, cx| {
+                            note.dismiss(window, cx);
+                            with_shell(
+                                &shell,
+                                |shell, window, cx| shell.show_pending(window, cx),
+                                window,
+                                cx,
+                            );
+                        }))
+                });
+                self.notify(said, cx);
+                continue;
+            }
             let shown = self.shown_pages().into_iter().flatten();
             let is_shown = shown
                 .into_iter()
@@ -903,18 +954,57 @@ impl Shell {
         undo: Undo,
         cx: &mut Context<Self>,
     ) {
+        let time = std::time::Duration::from_secs(10);
+        self.say_changed_for(time, id, said, undo, cx);
+    }
+
+    pub(super) fn say_changed_for(
+        &mut self,
+        time: std::time::Duration,
+        id: u64,
+        said: String,
+        undo: Undo,
+        cx: &mut Context<Self>,
+    ) {
         if undo.is_empty() {
             // The copy didn't know how it was.
             return self.say(said, cx);
         }
         let back = move |shell: &mut Shell, cx: &mut Context<Shell>| {
-            let undo = undo.clone();
+            let (undo, all) = (undo.clone(), undo.contents());
             // Confluence is asked again about what the copy doesn't have.
-            shell.wiki.details.forget(id);
-            let act = move |store: &mut Store, now| plainly(store.undo(&undo, now));
-            shell.change_content(id, None, act, cx);
+            all.iter().for_each(|id| shell.wiki.details.forget(*id));
+            let count = all.len();
+            let act = move |store: &mut Store, now: DateTime<Utc>| {
+                if count > 1 {
+                    plainly(store.start_batch("undo", count, now).map(Ok))?;
+                }
+                plainly(store.undo(&undo, now))
+            };
+            let changing = shell.change_around(id, act, cx);
+            cx.spawn(async move |shell, cx| {
+                let done = changing.await;
+                let _ = shell.update(cx, |shell, cx| match done {
+                    Ok(again) => {
+                        if count > 1 {
+                            shell.on_wiki(WikiEvent::Changed(all), cx);
+                        }
+                        let stays = match again.stays() {
+                            0 => return,
+                            1 => "1 item can still have the change. Jirst doesn't know what it had before"
+                                .into(),
+                            count => format!(
+                                "{} can still have the change. Jirst doesn't know what they had before",
+                                manage::items(count)
+                            ),
+                        };
+                        shell.say(stays, cx);
+                    }
+                    Err(why) => shell.say_not_changed(&why, cx),
+                });
+            })
+            .detach();
         };
-        let time = std::time::Duration::from_secs(10);
         self.say_with_undo_for((time, id), "undo-around", said, back, cx);
     }
 

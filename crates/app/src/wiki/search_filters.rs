@@ -1,7 +1,7 @@
 //! What there is to choose in the filters of a search in Confluence.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -35,7 +35,12 @@ pub struct FromCopy {
     pub jira: LocalCopy,
     /// Whether archived spaces are there to choose.
     pub archived: Rc<Cell<bool>>,
+    /// Only these count, such as those of one space. `None` is everything.
+    pub among: Option<Rc<RefCell<HashSet<u64>>>>,
 }
+
+/// CQL has another word for them.
+const LINKS: (&str, &str) = ("embed", "Smart links");
 
 /// What [`KINDS`] calls it.
 fn kind_of(it: &Content) -> Option<&'static str> {
@@ -70,9 +75,11 @@ impl FromCopy {
                 archived.map(|it| it.id).collect()
             }
         };
+        let among = self.among.as_ref().map(|it| it.borrow());
         let content = || {
             let all = known.content.iter();
-            all.filter(|it| !archived.contains(&it.space))
+            let all = all.filter(|it| !archived.contains(&it.space));
+            all.filter(|it| among.as_ref().is_none_or(|among| among.contains(&it.id)))
         };
         let mut all: Vec<Found> = match field {
             SPACE => {
@@ -96,9 +103,15 @@ impl FromCopy {
                 let files = known.files.iter().filter_map(|it| known.get(it.page));
                 let files = files.filter(|it| !archived.contains(&it.space)).count();
                 counts.insert("attachment", files);
+                // In their own order. A list of content has no files and comments, but smart links.
+                let is_list = among.is_some();
+                let links = content().filter(|it| it.kind == Kind::Link).count();
+                counts.insert(LINKS.0, links);
                 let count = |id: &str| counts.get(id).copied().unwrap_or(0);
-                // In their own order.
-                let kinds = KINDS.iter();
+                let kinds = KINDS
+                    .iter()
+                    .filter(|it| !is_list || !["attachment", "comment"].contains(&it.0));
+                let kinds = kinds.chain(is_list.then_some(&LINKS));
                 return kinds
                     .map(|(id, name)| found(*name, *id, count(id)))
                     .collect();

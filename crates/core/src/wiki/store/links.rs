@@ -1,6 +1,6 @@
 //! Which page has a link to which, from the texts in the copy.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use rusqlite::{Transaction, params};
@@ -166,6 +166,58 @@ impl Store {
         }
         all.sort_by_cached_key(|it| (fold(&it.title), it.id));
         Ok(all)
+    }
+
+    /// Which of these have a link from another one, or show in it, as [`Store::links_to`] finds
+    /// them. Give it everything that is current on the whole site, because links come from anywhere.
+    pub(crate) fn linked(
+        &self,
+        site: &SiteUrl,
+        all: &[Content],
+    ) -> Result<HashSet<u64>, StoreError> {
+        let spaces = self.spaces()?.into_iter();
+        let spaces: HashMap<String, u64> =
+            spaces.map(|it| (it.key.to_lowercase(), it.id)).collect();
+        let space_of: HashMap<u64, u64> = all.iter().map(|it| (it.id, it.space)).collect();
+        let titled = all.iter().map(|it| {
+            let title = fold(it.title.trim());
+            ((it.space, it.kind.name(), title), it.id)
+        });
+        let titled: HashMap<(u64, &str, String), u64> = titled.collect();
+        let sql = "SELECT source, target, key, title, kind FROM link WHERE host IN ('', ?1)";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([site.host()])?;
+        let mut linked = HashSet::new();
+        while let Some(row) = rows.next()? {
+            let source = row.get::<_, i64>(0)? as u64;
+            // Something in the archive or the trash doesn't count.
+            let Some(own) = space_of.get(&source) else {
+                continue;
+            };
+            let target = match row.get::<_, Option<i64>>(1)? {
+                Some(target) => Some(target as u64),
+                None => {
+                    let key: Option<String> = row.get(2)?;
+                    let space = match &key {
+                        Some(key) => spaces.get(key),
+                        None => Some(own),
+                    };
+                    let (title, kind): (Option<String>, Option<String>) =
+                        (row.get(3)?, row.get(4)?);
+                    let kind = Kind::ALL
+                        .into_iter()
+                        .find(|it| Some(it.name()) == kind.as_deref());
+                    match (space, kind, title) {
+                        (Some(space), Some(kind), Some(title)) => {
+                            titled.get(&(*space, kind.name(), title)).copied()
+                        }
+                        _ => None,
+                    }
+                }
+            };
+            linked.extend(target.filter(|it| *it != source));
+        }
+        Ok(linked)
     }
 
     /// Whether the links of every current page and blog post are known. The texts of old ones aren't

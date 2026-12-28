@@ -105,6 +105,8 @@ pub fn empty_name(field: &str) -> &'static str {
         "parent" => "No parent",
         "labels" => "No label",
         jirst_core::plan::TEAM => "No team",
+        crate::wiki::manage::STATUS => "No status",
+        crate::wiki::manage::OWNER => "No owner",
         _ => "Empty",
     }
 }

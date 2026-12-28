@@ -328,7 +328,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F267 | Trash, restore and delete | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/delete-restore-or-purge-a-page/) |
 | F268 | Archive | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/archive-pages/) |
 | F269 | Folders and smart links in the tree | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-folders-to-organize-your-work/) |
-| F270 | Change many pages at once | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/manage-your-content-tree/) |
+| F270 | Change many pages at once | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/manage-your-content-tree/) |
 | F271 | Create and set up a space | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-a-space/) |
 | F272 | People and roles of a space | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-change-or-remove-peoples-access-from-your-space/) |
 

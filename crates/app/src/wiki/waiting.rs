@@ -67,7 +67,12 @@ impl Row {
 }
 
 pub fn read(store: &Store) -> Result<Vec<Row>, StoreError> {
-    let (all, tasks) = (store.edits()?, store.long_tasks()?);
+    let (mut all, tasks) = (store.edits()?, store.long_tasks()?);
+    // Of a long list only the first ones show, and these need someone.
+    if all.len() > MOST {
+        let waits = |it: &WikiEdit| matches!(it.state, WikiState::Waiting | WikiState::Sending);
+        all.sort_by_key(waits);
+    }
     let mut rows: Vec<Row> = Vec::new();
     for edit in &all {
         let is_new = |it: &WikiEdit| it.content == edit.content && it.step == "create";
@@ -75,7 +80,11 @@ pub fn read(store: &Store) -> Result<Vec<Row>, StoreError> {
         if edit.step == "publish" && all.iter().any(is_new) {
             continue;
         }
-        let page = store.content(edit.content)?;
+        // With some room, because not all of them count.
+        let page = match rows.len() < 2 * MOST {
+            true => store.content(edit.content)?,
+            false => None,
+        };
         let title = match &page {
             Some(page) => untitled(&page.title),
             None => match store.space(edit.content)? {
@@ -92,6 +101,7 @@ pub fn read(store: &Store) -> Result<Vec<Row>, StoreError> {
         let is_over = |it: &WikiEdit| {
             it.step == LINK_ITEMS && !matches!(it.state, WikiState::Waiting | WikiState::Sending)
         };
+        let before = before.filter(|it| it.id < edit.id);
         let mut before =
             before.filter(|it| it.content == edit.content && !it.goes_beside() && !is_over(it));
         rows.push(Row {

@@ -680,6 +680,7 @@ impl TemplateEdit {
                 finder: finder.clone(),
                 jira: shell.copy.clone(),
                 archived: Default::default(),
+                among: None,
             },
             finder,
             questions: shell.editing.questions.clone(),

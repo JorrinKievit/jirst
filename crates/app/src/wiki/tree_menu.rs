@@ -2,12 +2,12 @@
 //! the questions before them: what happens to what is below, and who can see it afterwards.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     rc::Rc,
     time::Duration,
 };
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use gpui_kit::{
     AnyElement, Context, Entity, FocusHandle, FontWeight, IntoElement, Render, Role, SharedString,
     Task, WeakEntity, Window,
@@ -29,7 +29,7 @@ use jirst_core::{
     wiki::{
         Asked, Content, Kind, Life, Store, WikiEvent,
         edits::{
-            Agreed, Audience, CopyWith, Target as Goal, TreeChange, WikiEdit, WikiState,
+            Agreed, Audience, CopyWith, NotNow, Target as Goal, TreeChange, WikiEdit, WikiState,
             title_taken_text,
         },
     },
@@ -41,6 +41,7 @@ use super::{
     drafts::untitled,
     edit::{NOT_NOW, TO_UNDO},
     links::look_of,
+    manage::items,
     page::has_text,
     pick,
     tree::{Step, Tree},
@@ -553,7 +554,6 @@ fn pages(count: usize) -> String {
 #[derive(Default)]
 struct Below {
     title: String,
-    space: u64,
     /// What moves up. Without what goes itself.
     direct: usize,
     /// All pages below, which can go along to the archive.
@@ -570,11 +570,12 @@ impl Below {
     fn read(store: &Store, ids: &[u64]) -> Result<Below, StoreError> {
         let mut all = Below::default();
         let mut trees = HashMap::new();
+        let (chosen, mut seen) = (ids.iter().collect::<HashSet<_>>(), HashSet::new());
         for id in ids {
             let Some(it) = store.content(*id)? else {
                 continue;
             };
-            (all.title, all.space) = (untitled(&it.title).to_string(), it.space);
+            all.title = untitled(&it.title).to_string();
             all.is_for_good |= matches!(it.kind, Kind::Whiteboard | Kind::Database);
             let tree = match trees.entry(it.space) {
                 Entry::Occupied(it) => it.into_mut(),
@@ -585,10 +586,10 @@ impl Below {
             let mut rows = rows.skip_while(|row| row.id != *id);
             let Some(top) = rows.next() else { continue };
             for row in rows.take_while(|row| row.level > top.level) {
-                if ids.contains(&row.id) || all.pages.contains(&row.id) {
+                if chosen.contains(&row.id) || !seen.insert(row.id) {
                     continue;
                 }
-                all.direct += usize::from(row.parent.is_some_and(|it| ids.contains(&it)));
+                all.direct += usize::from(row.parent.is_some_and(|it| chosen.contains(&it)));
                 if row.kind == Kind::Page && row.status == Life::Current {
                     all.pages.push(row.id);
                 } else {
@@ -616,6 +617,23 @@ impl Below {
             ),
         }
     }
+}
+
+/// The moment for changes of this many things. More than one are a batch, see [`Store::start_batch`].
+fn begin(store: &mut Store, what: &str, count: usize) -> Result<DateTime<Utc>, Refusal> {
+    let now = Utc::now();
+    if count > 1 {
+        plainly(store.start_batch(what, count, now).map(Ok))?;
+    }
+    Ok(now)
+}
+
+fn restore_all(store: &mut Store, ids: &[u64], agreed: &Agreed) -> Result<(), Refusal> {
+    let now = begin(store, "restore", ids.len())?;
+    for id in ids {
+        plainly(store.restore(*id, agreed, now))?;
+    }
+    Ok(())
 }
 
 impl Shell {
@@ -651,6 +669,12 @@ impl Shell {
         read.ok().flatten().flatten()
     }
 
+    /// Those of a list can be in several.
+    fn spaces_at(&self, ids: &[u64]) -> HashMap<u64, u64> {
+        let all = ids.iter().filter_map(|id| Some((*id, self.space_of(*id)?)));
+        all.collect()
+    }
+
     fn title_of(&self, id: u64) -> SharedString {
         let read = self.wiki.copy.read(|store| store.shown_title(id));
         let title = read.ok().flatten().flatten().map(|it| untitled(&it));
@@ -668,7 +692,7 @@ impl Shell {
         let Some(first) = ids.first().copied() else {
             return;
         };
-        let mut spaces: Vec<u64> = ids.iter().filter_map(|id| self.space_of(*id)).collect();
+        let mut spaces: Vec<u64> = self.spaces_at(&ids).into_values().collect();
         if let To::At(goal) = &to {
             spaces.push(goal.space);
         }
@@ -681,7 +705,8 @@ impl Shell {
             };
             let before = plainly(store.places_of(&ids).map(Ok))?;
             let said = plainly(moved_text(store, &before, &goal).map(Ok))?;
-            plainly(store.move_to(&ids, &goal, &agreed, Utc::now()))?;
+            let now = begin(store, "move", ids.len())?;
+            plainly(store.move_to(&ids, &goal, &agreed, now))?;
             Ok(Ok((before, goal.space, said)))
         };
         let about = (first, spaces.clone());
@@ -698,6 +723,7 @@ impl Shell {
                 let back = move |store: &mut Store| {
                     // The last one first, because each goes in front of the one behind it. One that
                     // can't doesn't stop the others.
+                    let now = begin(store, "undo", before.len())?;
                     let mut stay = Vec::new();
                     let mut behind: HashMap<u64, Option<u64>> = HashMap::new();
                     for (id, place) in before.iter().rev() {
@@ -706,7 +732,7 @@ impl Shell {
                         while let Some(next) = place.before.and_then(|it| behind.get(&it)) {
                             place.before = *next;
                         }
-                        let to = store.move_to(&[*id], &place, &Agreed::NotAsked, Utc::now());
+                        let to = store.move_to(&[*id], &place, &Agreed::NotAsked, now);
                         if let Err(why) = plainly(to) {
                             behind.insert(*id, place.before);
                             stay.push(why);
@@ -830,7 +856,7 @@ impl Shell {
         };
         let is_undone = !below.is_for_good && !below.is_archived;
         if ids.len() == 1 && below.direct == 0 && is_undone {
-            return self.trash_content(ids, below.space, Agreed::NotAsked, cx);
+            return self.trash_content(ids, Agreed::NotAsked, cx);
         }
         let mut lines: Vec<SharedString> = vec![match below.is_for_good {
             true => "It goes to the trash of the space. Only the browser can bring a whiteboard or database back.".into(),
@@ -847,49 +873,103 @@ impl Shell {
             also: None,
             yes: "Delete",
         };
-        let (space, all) = (below.space, ids.clone());
+        let all = ids.clone();
         let change: Change = Rc::new(move |_| TreeChange::Trash(all.clone()));
         let act: Act = Rc::new(move |shell, _, agreed, _, cx| {
-            shell.trash_content(ids.clone(), space, agreed, cx);
+            shell.trash_content(ids.clone(), agreed, cx);
         });
         Question::open(words, Viewers::new(), Some(change), act, self, window, cx);
     }
 
-    fn trash_content(&mut self, ids: Vec<u64>, space: u64, agreed: Agreed, cx: &mut Context<Self>) {
+    /// One of several with another change that needs an answer stays, and the others go.
+    fn trash_content(&mut self, ids: Vec<u64>, agreed: Agreed, cx: &mut Context<Self>) {
         let Some(first) = ids.first().copied() else {
             return;
         };
-        let name = match &ids[..] {
-            [id] => self.title_of(*id).to_string(),
-            all => format!("{} items", all.len()),
-        };
+        let (count, title) = (ids.len(), self.title_of(first));
+        let at = self.spaces_at(&ids);
+        let mut spaces: Vec<u64> = at.values().copied().collect();
+        spaces.sort();
+        spaces.dedup();
         let read = self.wiki.copy.read(|store| Below::read(store, &ids));
         let read = read.ok().flatten();
         let is_for_good = read.is_some_and(|it| it.is_for_good || it.is_archived);
-        let all = ids.clone();
-        let act = move |store: &mut Store| plainly(store.trash(&all, &agreed, Utc::now()));
-        let then =
-            move |shell: &mut Shell, _: Vec<i64>, window: &mut Window, cx: &mut Context<Shell>| {
-                for id in &ids {
-                    shell.content_went(*id, space, window, cx);
+        let act = move |store: &mut Store| {
+            let mut go = Vec::new();
+            for id in &ids {
+                if !plainly(store.needs_answer(*id).map(Ok))? {
+                    go.push(*id);
                 }
-                if is_for_good {
-                    return shell.say(format!("Deleted {name}"), cx);
-                }
-                let undo = move |shell: &mut Shell, cx: &mut Context<Shell>| {
-                    shell.restore_content(ids.clone(), space, Agreed::NotAsked, cx);
-                };
-                let said = format!("Deleted {name}");
-                shell.say_with_undo_for((TO_UNDO, first), "undo-delete", said, undo, cx);
+            }
+            if go.is_empty() {
+                // Then the store says why.
+                go = ids;
+            }
+            let now = begin(store, "trash", go.len())?;
+            plainly(store.trash(&go, &agreed, now))?;
+            Ok(go)
+        };
+        let in_these = spaces.clone();
+        let then = move |shell: &mut Shell,
+                         went: Vec<u64>,
+                         window: &mut Window,
+                         cx: &mut Context<Shell>| {
+            for id in &went {
+                shell.content_went(*id, at.get(id).copied(), window, cx);
+            }
+            let mut said = match count {
+                1 => format!("Deleted {title}"),
+                _ => format!("Deleted {}", items(went.len())),
             };
-        self.change_tree((first, vec![space]), act, then, cx);
+            if went.len() < count {
+                let stay = count - went.len();
+                said += &format!(". {stay} of {count} stay: {}", NotNow::AnswerFirst);
+            }
+            if is_for_good {
+                return shell.say(said, cx);
+            }
+            let undo = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+                shell.undo_trash(went.clone(), in_these.clone(), cx);
+            };
+            shell.say_with_undo_for((TO_UNDO, first), "undo-delete", said, undo, cx);
+        };
+        self.change_tree((first, spaces), act, then, cx);
     }
 
     /// It isn't in the tree any more, so no screen stays on it. An editor keeps what is in it.
-    fn content_went(&mut self, id: u64, space: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn content_went(
+        &mut self,
+        id: u64,
+        space: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor_of(id, cx).is_none() {
-            self.close_content(id, Some(space), window, cx);
+            self.close_content(id, space, window, cx);
         }
+    }
+
+    /// "Stop" can have kept some of them from going, and those are where they were.
+    fn undo_trash(&mut self, ids: Vec<u64>, spaces: Vec<u64>, cx: &mut Context<Self>) {
+        let Some(first) = ids.first().copied() else {
+            return;
+        };
+        let act = move |store: &mut Store| {
+            let mut back = Vec::new();
+            for id in ids {
+                if plainly(store.is_thrown(id).map(Ok))? {
+                    back.push(id);
+                }
+            }
+            restore_all(store, &back, &Agreed::NotAsked)?;
+            Ok(back.len())
+        };
+        let then = |shell: &mut Shell, count: usize, _: &mut Window, cx: &mut Context<Shell>| {
+            if count == 0 {
+                shell.say("Nothing of this is in the trash".into(), cx);
+            }
+        };
+        self.change_tree((first, spaces), act, then, cx);
     }
 
     /// Back from the trash, to where it was when Jirst knows that.
@@ -903,12 +983,7 @@ impl Shell {
         let Some(first) = ids.first().copied() else {
             return;
         };
-        let act = move |store: &mut Store| {
-            for id in &ids {
-                plainly(store.restore(*id, &agreed, Utc::now()))?;
-            }
-            Ok(())
-        };
+        let act = move |store: &mut Store| restore_all(store, &ids, &agreed);
         self.change_tree((first, vec![space]), act, |_, (), _, _| {}, cx);
     }
 
@@ -940,7 +1015,6 @@ impl Shell {
             also: (count > 0).then(|| format!("Also archive the {} below it", pages(count)).into()),
             yes: "Archive",
         };
-        let space = below.space;
         let all: Rc<dyn Fn(bool) -> Vec<u64>> = Rc::new(move |also| {
             let more = below.pages.iter().filter(|_| also);
             ids.iter().chain(more).copied().collect()
@@ -948,18 +1022,12 @@ impl Shell {
         let of = all.clone();
         let change: Change = Rc::new(move |also| TreeChange::Archive(of(also)));
         let act: Act = Rc::new(move |shell, also, agreed, _, cx| {
-            shell.archive_content(all(also), space, agreed, cx);
+            shell.archive_content(all(also), agreed, cx);
         });
         Question::open(words, Viewers::new(), Some(change), act, self, window, cx);
     }
 
-    fn archive_content(
-        &mut self,
-        ids: Vec<u64>,
-        space: u64,
-        agreed: Agreed,
-        cx: &mut Context<Self>,
-    ) {
+    fn archive_content(&mut self, ids: Vec<u64>, agreed: Agreed, cx: &mut Context<Self>) {
         let Some(first) = ids.first().copied() else {
             return;
         };
@@ -967,12 +1035,17 @@ impl Shell {
             [id] => format!("Archived {}", self.title_of(*id)),
             all => format!("Archived {}", pages(all.len())),
         };
-        let act =
-            move |store: &mut Store| plainly(store.archive(&ids, &agreed, Utc::now())).map(drop);
+        let mut spaces: Vec<u64> = self.spaces_at(&ids).into_values().collect();
+        spaces.sort();
+        spaces.dedup();
+        let act = move |store: &mut Store| {
+            let now = begin(store, "archive", ids.len())?;
+            plainly(store.archive(&ids, &agreed, now)).map(drop)
+        };
         let then = move |shell: &mut Shell, (): (), _: &mut Window, cx: &mut Context<Shell>| {
             shell.say(said, cx);
         };
-        self.change_tree((first, vec![space]), act, then, cx);
+        self.change_tree((first, spaces), act, then, cx);
     }
 
     pub(super) fn copy_content(

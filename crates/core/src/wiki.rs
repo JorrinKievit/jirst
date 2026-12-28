@@ -17,6 +17,7 @@ pub mod layers;
 pub mod links;
 pub mod live;
 pub mod macros;
+pub mod manage;
 pub mod merge;
 pub mod model;
 pub mod notices;
@@ -35,7 +36,7 @@ pub use self::{
     edits::{NewSpace, SpaceChange, Undo},
     model::*,
     publish::{BrowserAnswer, BrowserChanges},
-    store::{LeadsTo, Lock, NewFile, Node, Post, Store, Tree, Unpublished, Unsent},
+    store::{Batch, LeadsTo, Lock, NewFile, Node, Post, Store, Tree, Unpublished, Unsent},
     sync::{WikiCommand, WikiEvent, WikiSync},
     words::Fit,
 };

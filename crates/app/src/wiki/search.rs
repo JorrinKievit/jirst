@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable, IntoElement, KeyDownEvent, Render, Role,
-    SharedString, Subscription, Task, Window,
+    SharedString, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     finder::FinderEvent,
+    links::with_shell,
     results::{Answered, Results},
     screens::WikiScreen,
     search_filters::{FIELDS, FromCopy, with_titles, without_titles},
@@ -77,6 +78,7 @@ struct Last {
 }
 
 pub struct SearchPage {
+    shell: WeakEntity<Shell>,
     jira: LocalCopy,
     filters: Filters,
     /// The CQL that someone made of them. It stays until a filter changes.
@@ -103,7 +105,7 @@ fn to_keep(mut search: Search) -> Search {
 impl SearchPage {
     pub fn new(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Entity<SearchPage> {
         let (jira, results) = (shell.copy.clone(), Results::new(shell, cx));
-        let finder = shell.wiki.finder.clone();
+        let (finder, weak) = (shell.wiki.finder.clone(), cx.weak_entity());
         let last = jira.store.borrow().as_ref().and_then(|it| {
             let last = it.setting(LAST).ok().flatten()?;
             serde_json::from_str::<Last>(&last).ok()
@@ -117,6 +119,7 @@ impl SearchPage {
                 finder: finder.clone(),
                 jira: jira.clone(),
                 archived: archived.clone(),
+                among: None,
             };
             let bar = cx.new(|cx| FilterBar::new(Rc::new(offers), false, cx.focus_handle()));
             let saved = Views::<Search>::new("wiki-search", "site", jira.clone()).called(SEARCHES);
@@ -156,6 +159,7 @@ impl SearchPage {
                 }),
             ];
             let mut page = SearchPage {
+                shell: weak,
                 jira,
                 filters: last.filters,
                 written: last.cql,
@@ -315,6 +319,19 @@ impl SearchPage {
         self.fill(window, cx);
         self.look(cx);
         self.focus_field(window, cx);
+    }
+
+    /// Opens what it finds as a list to change several at once.
+    fn manage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_typed(cx);
+        let Ok(search) = serde_json::to_string(&to_keep(self.search())) else {
+            return;
+        };
+        let shell = self.shell.clone();
+        let go = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            shell.go(Screen::Wiki(WikiScreen::ManageFound { search }), window, cx);
+        };
+        with_shell(&shell, go, window, cx);
     }
 
     pub fn focus_field(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -523,6 +540,15 @@ impl Render for SearchPage {
             true => self.cql_line(cx),
             false => self.filters_line(cx),
         };
+        let manage = (!is_empty).then(|| {
+            Button::new("manage-found")
+                .ghost()
+                .small()
+                .icon(IconName::ListChecks)
+                .label("Manage these")
+                .tooltip("Show them in a list to change several at once")
+                .on_click(cx.listener(|this, _, window, cx| this.manage(window, cx)))
+        });
         let line = h_flex()
             .flex_shrink_0()
             .h_8()
@@ -540,9 +566,9 @@ impl Render for SearchPage {
                     .child(name("count", count)),
             )
             .children(self.clear(cx))
-            .when(has_sort, |line| {
-                line.child(div().flex_shrink_0().ml_auto().child(self.sort(cx)))
-            });
+            .child(div().flex_1())
+            .children(manage)
+            .children(has_sort.then(|| self.sort(cx)));
         let body = match is_empty {
             true => self.start(),
             false => self.results.clone().into_any_element(),

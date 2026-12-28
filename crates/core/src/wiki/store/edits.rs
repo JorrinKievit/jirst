@@ -118,6 +118,7 @@ impl Store {
                        WHERE new.id = it.content))
                    ORDER BY state <> 'sending', id"
         );
+        let batched = self.batched()?;
         let mut query = self.db.prepare_cached(sql)?;
         let mut rows = query.query([])?;
         let mut soonest: Option<DateTime<Utc>> = None;
@@ -131,6 +132,9 @@ impl Store {
                 continue;
             }
             let mut later = edit.next_try;
+            if batched.contains(&edit.made) {
+                later = later.max(self.batch_from);
+            }
             if is_beside(&edit.step) {
                 match turn(&self.db, &edit) {
                     Ok(Turn::Now) => {}
@@ -303,6 +307,13 @@ pub(crate) fn insert(
     let id = change.last_insert_rowid();
     make_way(change, content, step)?;
     Ok(id)
+}
+
+/// Someone changed it again, so it counts as made now.
+pub(crate) fn set_made(db: &Connection, id: i64, now: DateTime<Utc>) -> Result<(), StoreError> {
+    db.prepare_cached("UPDATE edit SET made = ?2 WHERE id = ?1")?
+        .execute(params![id, time(now)])?;
+    Ok(())
 }
 
 pub(crate) fn set_data(db: &Connection, id: i64, data: &Value) -> Result<(), StoreError> {

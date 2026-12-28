@@ -74,7 +74,9 @@ use super::{
     databases::edits::{Add, Change, take_theirs},
     jira::LinkItems,
     publish::{Publish, cancel},
-    store::{drop_new, edits as rows, layers, put_content, read_text},
+    store::{
+        drop_new, edits as rows, from_time, kind_of_batch, layers, put_content, read_text, time,
+    },
     sync::{Halt, WikiSyncer},
 };
 use crate::store::StoreError;
@@ -840,13 +842,13 @@ impl Store {
     /// Takes an edit back. The text of a publish goes into the draft, and so does one that waits
     /// for a restriction that is taken back. A page that isn't made yet is only a draft again. A
     /// picture whose file doesn't go becomes the name of that file. A later publish still goes out,
-    /// see [`Store::back_to_draft`].
+    /// see [`Store::back_to_draft`]. What an edit of a batch took the place of comes back.
     pub fn drop_edit(&mut self, id: i64) -> Result<Result<(), NotNow>, StoreError> {
         let change = self.change()?;
         let Some(edit) = rows::edit(&change, id)? else {
             return Ok(Ok(()));
         };
-        let done = drop(&change, &edit)?;
+        let done = step_back(&change, &edit)?;
         if done.is_ok() {
             change.commit()?;
         }
@@ -884,10 +886,127 @@ fn add(
     if let Some(last) = last {
         rows::remove(change, last.id)?;
         is_left = step(about.0).is_none_or(|it| it.replace(&last.data, &mut data));
+        is_left |= remember(change, &[last], &mut data, now, !is_left)?;
     }
     is_left
         .then(|| rows::insert(change, content, about, &data, now))
         .transpose()
+}
+
+/// What an edit of a batch took the place of. Someone made that by itself, so it comes back when
+/// the batch stops.
+#[derive(Serialize, Deserialize)]
+struct Was {
+    data: Value,
+    made: i64,
+    state: String,
+    why: Option<Why>,
+}
+
+const WAS: &str = "was";
+/// In the data of an edit that only cancels an earlier one, so Confluence has it that way already.
+/// Nothing goes out for it. It is there for its [`WAS`].
+const SAME: &str = "same";
+
+/// Keeps these in the data of the edit of a batch that takes their place, as the one change that
+/// they are together. With `is_same` nothing has to go out any more, and then it gives whether the
+/// edit has to be there for "Stop".
+fn remember(
+    change: &Transaction,
+    old: &[WikiEdit],
+    data: &mut Value,
+    now: DateTime<Utc>,
+    is_same: bool,
+) -> Result<bool, StoreError> {
+    let Some((last, before)) = old.split_last() else {
+        return Ok(false);
+    };
+    let Some(what) = kind_of_batch(change, now)? else {
+        return Ok(false);
+    };
+    // Someone who takes a change back that waits has that at once.
+    let stays = is_same && what != "undo";
+    if time(last.made) == time(now) {
+        // Twice in one batch.
+        let Some(was) = last.data.get(WAS) else {
+            return Ok(false);
+        };
+        data[WAS] = was.clone();
+        if stays {
+            data[SAME] = true.into();
+        }
+        return Ok(stays);
+    }
+    let mut was = last.data.clone();
+    for it in before.iter().rev() {
+        step(&it.step).map(|step| step.replace(&it.data, &mut was));
+    }
+    let why = match &last.state {
+        WikiState::Refused(why) => Some(why.clone()),
+        _ => None,
+    };
+    let was = Was {
+        data: was,
+        made: time(last.made),
+        state: last.state.name().into(),
+        why,
+    };
+    data[WAS] = serde_json::to_value(was).map_err(|_| StoreError::Damaged)?;
+    if stays {
+        data[SAME] = true.into();
+    }
+    Ok(stays)
+}
+
+impl WikiEdit {
+    /// See [`SAME`].
+    fn is_same(&self) -> bool {
+        self.data.get(SAME).is_some_and(|it| *it == true)
+    }
+
+    /// When it was made, and what it took the place of, and what that did.
+    pub(super) fn moments(&self) -> Vec<i64> {
+        let mut all = vec![time(self.made)];
+        let mut was = self.data.get(WAS);
+        while let Some(it) = was {
+            all.extend(it["made"].as_i64());
+            was = it["data"].get(WAS);
+        }
+        all
+    }
+}
+
+/// Takes this one back. What it took the place of in a batch is there again, as it was.
+fn step_back(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, StoreError> {
+    let Some(was) = edit.data.get(WAS) else {
+        return drop(change, edit);
+    };
+    if !edit.is_here() {
+        return Ok(Err(NotNow::OnItsWay));
+    }
+    let was = Was::deserialize(was).map_err(|_| StoreError::Damaged)?;
+    let state = WikiState::read(&was.state, was.why).ok_or(StoreError::Damaged)?;
+    if let Err(why) = hold_behind(change, edit, &was.data["to"])? {
+        return Ok(Err(why));
+    }
+    rows::set_data(change, edit.id, &was.data)?;
+    rows::set_made(change, edit.id, from_time(was.made)?)?;
+    rows::set_state(change, edit.id, &state)?;
+    Ok(Ok(()))
+}
+
+/// Words behind it were meant for those who would see it then. `back` is what it goes back to.
+fn hold_behind(
+    change: &Transaction,
+    edit: &WikiEdit,
+    back: &Value,
+) -> Result<Result<(), NotNow>, StoreError> {
+    if !around::loosens(edit, back) && !move_content::hides(change, edit, back)? {
+        return Ok(Ok(()));
+    }
+    let mut behind = rows::all_of(change, edit.content)?;
+    behind.retain(|it| it.id > edit.id);
+    around::hold_words(change, behind)
 }
 
 fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, StoreError> {
@@ -928,13 +1047,8 @@ fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, Sto
     if edit.step == FILE {
         files::take_back(change, edit)?;
     }
-    // Words behind it were meant for those who would see it then.
-    if around::loosens(edit, &edit.data["from"]) || move_content::hides(change, edit)? {
-        let mut behind = rows::all_of(change, edit.content)?;
-        behind.retain(|it| it.id > edit.id);
-        if let Err(why) = around::hold_words(change, behind)? {
-            return Ok(Err(why));
-        }
+    if let Err(why) = hold_behind(change, edit, &edit.data["from"])? {
+        return Ok(Err(why));
     }
     trash::take_back(change, edit)?;
     if edit.step == MAKE {

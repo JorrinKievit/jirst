@@ -23,6 +23,9 @@ pub struct Rows {
     pub next: Option<String>,
 }
 
+/// More than this takes too long to wait for.
+const MOST_IDS: usize = 10_000;
+
 /// Around each word that was found.
 const START: &str = "@@@hl@@@";
 const END: &str = "@@@endhl@@@";
@@ -62,6 +65,36 @@ pub fn look(ask: &WikiAsk, site: &SiteUrl, of: &Search, next: Option<&str>) -> R
         ask.check_sign_in()?;
     }
     Ok(rows)
+}
+
+/// The ids of all content that a search finds, and whether those are all. For a list that shows
+/// more than a page of results.
+pub fn ids(ask: &WikiAsk, of: &Search) -> Result<(Vec<u64>, bool), Asked> {
+    let cql = of.cql();
+    let mut query = vec![("cql", &*cql), ("limit", "200")];
+    if of.has_archived() {
+        query.push(("includeArchivedSpaces", "true"));
+    }
+    let mut next = Some(address(&format!("{V1}/content/search"), &query));
+    let mut all = Vec::new();
+    while let Some(at) = next {
+        if all.len() >= MOST_IDS {
+            return Ok((all, false));
+        }
+        let some = ask.ask(|client| part(client, &at))?;
+        // Files and comments aren't content that this is for, and a file has no number.
+        let is_content = |it: &&Value| {
+            let kind = it["type"].as_str().unwrap_or_default();
+            Kind::ALL.into_iter().any(|it| type_of(it) == kind)
+        };
+        let some_ids = some.items.iter().filter(is_content);
+        all.extend(some_ids.filter_map(|it| id_in(&it["id"])));
+        next = some.next;
+    }
+    if all.is_empty() {
+        ask.check_sign_in()?;
+    }
+    Ok((all, true))
 }
 
 /// `None` for something that Jirst doesn't know.
@@ -188,6 +221,31 @@ mod tests {
         // It answers 200 with nothing in it.
         let refused = look(&ask, &site, &of("ladder"), None).err();
         assert_eq!(refused, Some(Asked::SignIn));
+    }
+
+    /// More than fit in one answer.
+    #[test]
+    fn ids_of_everything() {
+        let wiki = FakeWiki::start();
+        let space = wiki.space("AB", "Team");
+        let pages = (0..230).map(|at| wiki.page(space, &format!("Ladder {at}"), doc(&["Up"])));
+        let mut pages: Vec<u64> = pages.collect();
+        let account = Account {
+            account_id: ACCOUNT_ID.into(),
+            display_name: "Kim".into(),
+        };
+        let ask = WikiAsk::new(wiki.client(), &account);
+        let of = Search::Filters(Filters {
+            words: "ladder".into(),
+            ..Filters::default()
+        });
+        let (mut found, is_whole) = ids(&ask, &of).unwrap();
+        found.sort();
+        pages.sort();
+        assert!(is_whole);
+        assert_eq!(found, pages);
+        wiki.sign_out();
+        assert_eq!(ids(&ask, &of).err(), Some(Asked::SignIn));
     }
 
     #[test]

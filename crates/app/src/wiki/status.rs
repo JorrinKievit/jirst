@@ -2,10 +2,10 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{AppContext, Context, SharedString, Window};
+use gpui_kit::{App, AppContext, Context, SharedString, Window};
 use jirst_core::{
     edits::is_new,
-    wiki::{PageStatus, calls::states::Choices},
+    wiki::{PageStatus, Store, calls::states::Choices},
 };
 
 use super::{
@@ -39,7 +39,7 @@ fn choice(status: &PageStatus, now: Option<&PageStatus>, hint: Option<SharedStri
     }
 }
 
-fn found(typed: &str, now: Option<&PageStatus>, asked: &Asked) -> Found {
+fn found(typed: &str, now: Option<&PageStatus>, can_clear: bool, asked: &Asked) -> Found {
     let asked = asked.borrow();
     let mut note = match asked.as_ref() {
         None => Some("Asking Confluence…".into()),
@@ -61,7 +61,7 @@ fn found(typed: &str, now: Option<&PageStatus>, asked: &Asked) -> Found {
     all.retain(|it| it.name.to_lowercase().contains(&words));
     let mut rows: Vec<Choice> = all.iter().map(|it| choice(it, now, None)).collect();
     if typed.is_empty() {
-        rows.extend(now.map(|_| Choice {
+        rows.extend(can_clear.then(|| Choice {
             id: NONE.into(),
             name: "No status".into(),
             hint: None,
@@ -87,13 +87,62 @@ pub fn open(shell: &mut Shell, id: u64, window: &mut Window, cx: &mut Context<Sh
         return;
     };
     let now = target.content.extras.and_then(|it| it.status);
-    let asked = Asked::default();
+    // Confluence doesn't know a new page yet, and the overview has the same ones.
+    let at = match is_new(id) {
+        true => target.space.and_then(|it| it.home),
+        false => Some(id),
+    };
     let weak = cx.weak_entity();
-    let (known, current) = (asked.clone(), now.clone());
+    let choose = move |status: Option<PageStatus>, cx: &mut App| {
+        let said = match &status {
+            Some(status) => format!("The status is “{}” now", status.name),
+            None => "Removed the status".into(),
+        };
+        let _ = weak.update(cx, |shell, cx| {
+            let act =
+                move |store: &mut Store, now| plainly(store.set_status(id, status.as_ref(), now));
+            shell.change_content(id, Some(said), act, cx);
+        });
+    };
+    self::choose(
+        shell,
+        "Page status".into(),
+        Now::One(now),
+        at,
+        choose,
+        window,
+        cx,
+    );
+}
+
+/// What it is about.
+pub enum Now {
+    /// The status that this one has.
+    One(Option<PageStatus>),
+    /// Each can have another one.
+    Several,
+}
+
+/// Has someone choose a status, or none. Confluence says at `at` which there are.
+pub fn choose(
+    shell: &mut Shell,
+    title: String,
+    now: Now,
+    at: Option<u64>,
+    choose: impl Fn(Option<PageStatus>, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) {
+    let asked = Asked::default();
+    let known = asked.clone();
+    let (current, can_clear) = match now {
+        Now::One(now) => (now.clone(), now.is_some()),
+        Now::Several => (None, true),
+    };
     let source = Source {
         hint: "Search, or type a new one",
         label: "Page status".into(),
-        known: Rc::new(move |typed, _| found(typed, current.as_ref(), &known)),
+        known: Rc::new(move |typed, _| found(typed, current.as_ref(), can_clear, &known)),
         ask: None,
         stays: false,
         choose: Rc::new(move |it, _, cx| {
@@ -104,27 +153,11 @@ pub fn open(shell: &mut Shell, id: u64, window: &mut Window, cx: &mut Context<Sh
                 }),
                 _ => None,
             };
-            let said = match &status {
-                Some(status) => format!("The status is “{}” now", status.name),
-                None => "Removed the status".into(),
-            };
-            let _ = weak.update(cx, |shell, cx| {
-                shell.change_content(
-                    id,
-                    Some(said),
-                    move |store, now| plainly(store.set_status(id, status.as_ref(), now)),
-                    cx,
-                );
-            });
+            choose(status, cx);
         }),
     };
-    // Confluence doesn't know a new page yet, and the overview has the same ones.
-    let at = match is_new(id) {
-        true => target.space.and_then(|it| it.home),
-        false => Some(id),
-    };
     let around = shell.ask_around();
-    let list = pick::open("Page status", source, window, cx);
+    let list = pick::open(title, source, window, cx);
     let asking = cx.background_spawn(async move {
         let no = "No connection, so these aren't all of them";
         let (Some(around), Some(at)) = (around, at) else {

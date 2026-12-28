@@ -20,6 +20,7 @@ use jirst_core::wiki::{
         states::Choices,
     },
     edits::{Audience, Weighing, Why, WikiEdit, WikiState},
+    find::Search,
 };
 
 use super::{
@@ -57,6 +58,9 @@ pub(super) struct Made {
     pub themes: Vec<Theme>,
     /// Without it there is no connection.
     pub tasks: Mutex<Option<Vec<Task>>>,
+    /// Without it there is no connection.
+    pub found: Mutex<Option<Vec<u64>>>,
+    pub left: Vec<String>,
 }
 
 fn status(name: &str) -> PageStatus {
@@ -154,6 +158,22 @@ impl AskAround for Made {
 
     fn theme(&self, _: &str) -> Result<Option<String>, Asked> {
         Ok(None)
+    }
+
+    fn found(&self, search: &Search) -> Result<(Vec<u64>, bool), Asked> {
+        self.asked.lock().unwrap().push(search.cql());
+        let found = self.found.lock().unwrap().clone();
+        Ok((found.ok_or(Asked::Offline)?, true))
+    }
+
+    fn left(&self, all: &[String]) -> Result<Vec<String>, Asked> {
+        let left = all.iter().filter(|it| self.left.contains(it));
+        Ok(left.cloned().collect())
+    }
+
+    fn views(&self, content: u64) -> Result<u64, Asked> {
+        self.asked.lock().unwrap().push(format!("views {content}"));
+        Ok(content)
     }
 }
 

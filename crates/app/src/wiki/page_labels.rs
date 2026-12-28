@@ -28,7 +28,7 @@ pub struct Words {
     empty: &'static str,
 }
 
-const OF_PAGE: Words = Words {
+pub const OF_PAGE: Words = Words {
     unknown: "Jirst doesn't know the labels of this page yet",
     new: "New label",
     empty: "Type a label to add it",

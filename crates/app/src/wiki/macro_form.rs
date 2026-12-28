@@ -497,6 +497,7 @@ impl MacroForm {
                 finder: self.place.offers.finder.clone(),
                 jira: self.place.offers.jira.clone(),
                 archived: self.place.offers.archived.clone(),
+                among: None,
             };
             let offers = ForQuery { copy };
             with_names(&mut filters, &offers, cx);

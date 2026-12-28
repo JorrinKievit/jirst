@@ -7,6 +7,7 @@
 - A round: send edits, the first copy if needed, the open board and dashboard, changes, lists every hour, removals every 10 minutes. It asks for changes every 15 seconds with focus and every 60 without.
 - `Client` tries once per call. 401 is `SignIn`, 429 and 503 with a wait are `SlowDown`, every other 5xx is `Offline`. So a lasting 500 looks like no connection.
 - A pending edit is saved first and laid over Jira's version when it is read. Its states: waiting, sending, sent, refused, conflict, unsure. Edits of one `Subject` go in order.
+- Several changes of Confluence content at once: `Store::start_batch(what, count, now)`, and then make the edits with that same `now`. They go out at two per second, and `Store::batches` says how far they are.
 - Comments, logged time and new work items carry the property `jirst.edit`, to find them back after a lost answer. Files and notes can't: compare with the ids from before the first try.
 - A new work item has a temporary id and a `new:` key. Any table with a work item id belongs in the test `real_id_takes_over`.
 

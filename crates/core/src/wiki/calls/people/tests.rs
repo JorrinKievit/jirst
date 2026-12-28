@@ -139,3 +139,21 @@ fn group_you_may_not_see() {
         Err(Asked::NotAllowed)
     );
 }
+
+#[test]
+fn who_left() {
+    let wiki = FakeWiki::start();
+    let all = [ACCOUNT_ID, OTHER_ID, "70121:gone"].map(String::from);
+    assert_eq!(left(&wiki.client(), &all).unwrap(), ["70121:gone"]);
+    // A closed account is still in the answer. Without a status nobody knows.
+    let of = |id: &str, status: Value| json!({"accountId": id, "accountStatus": status});
+    let answer = json!({"results": [of(ACCOUNT_ID, json!("closed")), of(OTHER_ID, Value::Null)]});
+    wiki.answer_with("POST /wiki/api/v2/users-bulk", 200, answer);
+    assert_eq!(left(&wiki.client(), &all[..2]).unwrap(), [ACCOUNT_ID]);
+    let answer = json!({"results": [
+        of(ACCOUNT_ID, json!("unknown")),
+        of(OTHER_ID, json!("inactive")),
+    ]});
+    wiki.answer_with("POST /wiki/api/v2/users-bulk", 200, answer);
+    assert_eq!(left(&wiki.client(), &all[..2]).unwrap(), [OTHER_ID]);
+}

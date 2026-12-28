@@ -80,6 +80,8 @@ pub struct MoveForm {
     places: Option<Entity<ListState<Places>>>,
     /// What is in that place already, in order.
     beside: Vec<(u64, SharedString)>,
+    /// How many go along, because they are below one of these.
+    along: usize,
     among: Among,
     viewers: Entity<Viewers>,
     change: FocusHandle,
@@ -234,6 +236,7 @@ impl Shell {
                 to: start.to.filter(|_| is_copy),
                 places: None,
                 beside: Vec::new(),
+                along: 0,
                 among: Among::Last,
                 viewers,
                 change: cx.focus_handle(),
@@ -392,6 +395,9 @@ impl MoveForm {
         let chose: Chose = Rc::new(move |to, window: &mut Window, cx: &mut App| {
             let _ = form.update(cx, |form, cx| form.chose(to, window, cx));
         });
+        if is_move {
+            self.along = except.len().saturating_sub(self.ids.len());
+        }
         let mut places = Places::new(Kind::Page, space, except, self.finder.read(cx), chose);
         (places.tree, places.can_hide) = (tree, is_move);
         places.look();
@@ -715,10 +721,17 @@ impl Render for MoveForm {
         let keep = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.go(true, window, cx);
         };
+        let along = match self.along {
+            0 => None,
+            1 => Some("The item below goes along.".to_string()),
+            count => Some(format!("The {count} items below go along.")),
+        };
+        let along = along.map(|it| div().text_sm().child(it));
         let shown = to.is_some().then(|| viewers.clone());
         v_flex()
             .gap_4()
             .children(copy)
+            .children(along)
             .child(part(
                 "Where",
                 v_flex().gap_2().children(place).children(places),

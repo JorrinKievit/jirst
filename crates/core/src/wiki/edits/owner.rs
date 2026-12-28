@@ -29,19 +29,30 @@ impl Store {
         person: &str,
         now: DateTime<Utc>,
     ) -> Result<Result<(), NotNow>, StoreError> {
-        let page = self.content(content)?;
-        let Some(page) = page.filter(|it| it.kind == Kind::Page && it.status == Life::Current)
-        else {
-            return Ok(Err(NotNow::NoOwner));
-        };
-        if self
-            .space(page.space)?
-            .is_some_and(|it| it.home == Some(content))
-        {
-            return Ok(Err(NotNow::NoOwner));
+        self.set_owner_of(&[content], person, now)
+    }
+
+    /// The same for several. Nothing changes when one of them has no owner that can change.
+    pub fn set_owner_of(
+        &mut self,
+        contents: &[u64],
+        person: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Result<(), NotNow>, StoreError> {
+        let mut all = Vec::new();
+        for id in contents {
+            let page = self.content(*id)?;
+            let Some(page) = page.filter(|it| it.kind == Kind::Page && it.status == Life::Current)
+            else {
+                return Ok(Err(NotNow::NoOwner));
+            };
+            let space = self.space(page.space)?;
+            if space.is_some_and(|it| it.home == Some(*id)) {
+                return Ok(Err(NotNow::NoOwner));
+            }
+            all.push(Set::new(*id, OWNER, json!(page.owner), person.into()));
         }
-        let set = Set::new(content, OWNER, json!(page.owner), person.into());
-        Ok(self.set(&[set], now)?.map(drop))
+        Ok(self.set(&all, now)?.map(drop))
     }
 }
 

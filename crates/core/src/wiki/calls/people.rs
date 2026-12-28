@@ -44,6 +44,20 @@ pub fn accounts(client: &Client, ids: &[String]) -> Result<Vec<Account>, ApiErro
     Ok(found.chain(missing).collect())
 }
 
+/// Which of these people don't work here any more: their account is closed or gone. Ask at most 250.
+pub fn left(client: &Client, ids: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut answer = client.post(&format!("{V2}/users-bulk"), &json!({"accountIds": ids}))?;
+    let all = list(&mut answer, "results")?;
+    let is_here = |id: &String| {
+        let mut found = all.iter().filter(|it| it["accountId"] == **id);
+        // Without a status, or with "unknown", nobody knows. Then someone didn't leave.
+        let is_out =
+            |it: &Value| matches!(it["accountStatus"].as_str(), Some("closed" | "inactive"));
+        found.any(|it| !is_out(it))
+    };
+    Ok(ids.iter().filter(|it| !is_here(it)).cloned().collect())
+}
+
 /// The name of a group by its id.
 pub fn group(client: &Client, id: &str) -> Result<String, ApiError> {
     let it = client.get(&address(&format!("{V1}/group/by-id"), &[("id", id)]), &[])?;

@@ -52,6 +52,7 @@ use crate::{
         self,
         blog::BlogView,
         home::HomePage,
+        manage::ManageView,
         page::{PageView, Where},
         page_files::FilesPage,
         profile::ProfileView,
@@ -1034,6 +1035,9 @@ impl Shell {
                     }
                     if let Ok(page) = view.clone().downcast::<FilesPage>() {
                         page.update(cx, |page, cx| page.show(cx));
+                    }
+                    if let Ok(list) = view.clone().downcast::<ManageView>() {
+                        list.update(cx, |list, cx| list.show(cx));
                     }
                     if let Ok(list) = view.clone().downcast::<Notifications>() {
                         list.update(cx, |list, cx| list.read(cx));

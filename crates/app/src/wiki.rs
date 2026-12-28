@@ -40,6 +40,8 @@ pub(crate) mod macro_browser;
 pub mod macro_form;
 mod macros;
 pub mod make_item;
+pub mod manage;
+mod manage_bar;
 mod media;
 mod missing_page;
 mod move_dialog;
@@ -104,6 +106,8 @@ mod live_tests;
 mod macro_form_tests;
 #[cfg(test)]
 mod make_item_tests;
+#[cfg(test)]
+mod manage_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]

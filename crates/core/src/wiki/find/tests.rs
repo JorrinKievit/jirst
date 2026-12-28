@@ -10,12 +10,12 @@ use crate::{
 
 const ME: &str = "70121:kim";
 
-struct Site {
+pub(in crate::wiki) struct Site {
     _dir: TempDir,
-    store: Store,
+    pub store: Store,
 }
 
-fn at(minutes: i64) -> DateTime<Utc> {
+pub(in crate::wiki) fn at(minutes: i64) -> DateTime<Utc> {
     let start = DateTime::parse_from_rfc3339("2026-12-01T09:00:00Z").unwrap();
     start.to_utc() + TimeDelta::minutes(minutes)
 }
@@ -30,7 +30,7 @@ fn now() -> Now {
     }
 }
 
-fn page(id: u64, title: &str, labels: &[&str]) -> Content {
+pub(in crate::wiki) fn page(id: u64, title: &str, labels: &[&str]) -> Content {
     Content {
         id,
         kind: Kind::Page,
@@ -75,7 +75,7 @@ fn space(id: u64, key: &str, name: &str) -> Space {
 
 impl Site {
     /// Two spaces, one of them archived, and a text for each page except 6.
-    fn new() -> Site {
+    pub fn new() -> Site {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("example-wiki.db");
         let mut store = Store::open(&path, &DbKey::random().unwrap()).unwrap();
@@ -164,7 +164,7 @@ impl Site {
         Site { _dir: dir, store }
     }
 
-    fn known(&self) -> Known {
+    pub fn known(&self) -> Known {
         Known::read(&self.store).unwrap()
     }
 

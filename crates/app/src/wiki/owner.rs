@@ -100,6 +100,9 @@ pub fn people(
     }
 }
 
+pub const NO_WAY_BACK: &str = "Only the owner and administrators of the space can change the owner. \
+     After this you may not be able to take it back.";
+
 /// Why the owner can't change now.
 pub fn no_new_owner(it: &Target) -> Option<&'static str> {
     match it.content.kind {
@@ -148,8 +151,7 @@ pub fn open(shell: &mut Shell, id: u64, window: &mut Window, cx: &mut Context<Sh
         };
         ask(
             format!("Make {} the owner of “{title}”?", it.name),
-            "Only the owner and administrators of the space can change the owner. After this you \
-             may not be able to take it back.",
+            NO_WAY_BACK,
             "Change owner",
             act,
             window,

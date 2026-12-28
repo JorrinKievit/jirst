@@ -23,7 +23,18 @@ impl Store {
         on: bool,
         now: DateTime<Utc>,
     ) -> Result<Result<Undo, NotNow>, StoreError> {
-        self.set(&[Set::switch(content, STAR, on)], now)
+        self.star_all(&[content], on, now)
+    }
+
+    /// The same for several, with one undo.
+    pub fn star_all(
+        &mut self,
+        contents: &[u64],
+        on: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Result<Undo, NotNow>, StoreError> {
+        let all = contents.iter().map(|id| Set::switch(*id, STAR, on));
+        self.set(&all.collect::<Vec<_>>(), now)
     }
 
     pub fn star_space(

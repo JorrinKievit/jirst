@@ -1575,6 +1575,7 @@ impl EditPage {
                 finder: finder.clone(),
                 jira: page.jira.clone(),
                 archived: Rc::default(),
+                among: None,
             },
             finder,
             questions: shell.editing.questions.clone(),

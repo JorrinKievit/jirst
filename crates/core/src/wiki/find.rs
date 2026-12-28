@@ -5,7 +5,7 @@
 //! the words of texts are looked up in the file.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::{
     cmp::Reverse,

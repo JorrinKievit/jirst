@@ -58,6 +58,13 @@ pub fn blog(space: u64) -> Screen {
     })
 }
 
+/// Everything in it, to change several at once.
+pub fn manage(space: u64) -> Screen {
+    Screen::Wiki(WikiScreen::Manage {
+        space: space.to_string(),
+    })
+}
+
 pub fn trash(space: u64) -> Screen {
     Screen::Wiki(WikiScreen::Trash {
         space: space.to_string(),
@@ -166,6 +173,11 @@ pub fn menu(menu: PopupMenu, about: &About, shell: &WeakEntity<Shell>) -> PopupM
         |shell, id, window, cx| {
             shell.go(super::templates::screen(Some(id)), window, cx);
         },
+    ));
+    let menu = menu.item(item(
+        "Manage content",
+        IconName::ListChecks,
+        |shell, id, window, cx| shell.go(manage(id), window, cx),
     ));
     let menu = menu.item(item("Trash", IconName::Trash, |shell, id, window, cx| {
         shell.go(trash(id), window, cx);
@@ -534,6 +546,14 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
                 icon: IconName::BookOpen,
                 keys: Some(usual_keys::OVERVIEW),
                 run: |shell, window, cx| shell.open_part(overview, window, cx),
+            });
+        }
+        if !is_here(manage(id)) {
+            all.push(Command {
+                name: "Manage the content of this space".into(),
+                icon: IconName::ListChecks,
+                keys: None,
+                run: |shell, window, cx| shell.open_part(manage, window, cx),
             });
         }
         if !is_here(blog(id)) {

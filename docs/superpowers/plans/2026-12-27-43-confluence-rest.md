@@ -221,7 +221,7 @@ Tests: `key_exists`, `made_after_a_while` (a lost answer is `space_answers_late`
 
 ### Task 6: Many pages at once (C45)
 
-**Files:** Create `crates/app/src/wiki/{manage,manage_bar}.rs`.
+**Files:** Create `crates/app/src/wiki/{manage,manage_bar}.rs`, `crates/core/src/wiki/manage.rs`, `crates/core/src/wiki/store/batch.rs`.
 
 **Behaviour**
 - A list of all content of a space or a search, with columns you choose: title, kind, status, owner, changed, labels, place, views when asked. Filters on contributor go to Confluence, and those on label and status say so while the first round is still going. Filters on created, not changed for some time, **with C25** nothing that links to it, owner who left, status, label, kind.
@@ -231,9 +231,37 @@ Tests: `key_exists`, `made_after_a_while` (a lost answer is `space_answers_late`
 - 2 writes per second at most, so that 300 pages don't use up the limits of the site.
 - CSV of the list.
 
-**Help** (`manage-your-content-tree`, `manage-content-in-a-space`). Left out: turning into live docs, automation.
+**Decided while building**
+- "Manage content" is in the menu of a space and in the palette. "Manage these" on the page "Search" opens the same list with everything that search finds. Files, comments and spaces that it finds aren't in it, and it says so.
+- The lines come from the local copy, in the order of the tree with blog posts behind it, so the list opens at once. A filter or search that the copy can't answer goes to Confluence too, at most 10,000 ids.
+- Something is only chosen while it shows. A filter that hides it, or a page that goes, takes it out of the choice, so nothing happens to what nobody sees. The box and Space choose what is below too. Ctrl or Alt choose only that one, and the menu of a row has both in words.
+- A batch is all edits with the same moment in `made`, with a row in the table `batch` for its name and number. `next_edit` holds the next edit of a batch until half a second after the last write of one. Edits outside a batch go in between, and nothing about it is lost by a restart.
+- The tree makes batches too, when someone moves, archives or deletes several there. So does "Undo".
+- "Stop" takes back what still waits. What Confluence refused stays in the list of pending edits, which shows those first when there are more than 100. A change that someone made to one of them before the batch, and that still waited, is there again as it was: the edit of the batch has it under `was`. That is also so when the batch only cancels that change. Then nothing goes out for that page, but the edit is there for "Stop". Taking back one edit of a batch in the list of pending edits does the same.
+- "Undo" of what still waits is done at once. "Stop" of an "Undo" doesn't bring that back.
+- Where Jirst doesn't know the labels or status of a page yet, "Undo" takes the change back as long as it waits. After that it says how many can still have it.
+- Deleting several leaves out what has another change that needs an answer, and says so. The others go.
+- What a search found can be in several spaces. Each space gets its own request for archiving.
+- At most 500 at once, which takes some four minutes. Confluence archives at most 500 in one request as well.
+- What can't be done with some of the chosen ones is said with the reason, and the rest goes on.
+- Star and watch go at once, with the number in their name. Owner and watch have no undo: only the new owner or an administrator can change an owner back, and the copy doesn't know who watched what.
+- Views are asked one by one, for the rows on the screen. So there is no order by views, and a CSV file says how many have none.
+- "Owner left" asks Confluence whether the accounts of the owners are still active, once someone turns it on.
+- The columns and the order are kept on this computer. Columns that don't fit next to a title of 220 pixels are left out from the right.
+- Labels, status, owner, star, watch and export are behind "More" in the bar, because a window of 720 pixels has no room for more buttons.
 
-Tests: `refusal_in_the_middle`, `restart_in_the_middle`, `selected_page_disappears`, `parent_and_child_selected` (moved once), `undo_labels` (only where it was added), `twenty_thousand_rows`, `keyboard`.
+**Help** (`manage-your-content-tree`, `manage-content-in-a-space`), read sentence by sentence. Everything that isn't below is there.
+
+| Left out | Why |
+|---|---|
+| Turning pages into live docs, and automation | No API |
+| Opening and closing parents in the list | Everything is open, with what is below a page further to the right |
+| "Last active", which counts views and comments too | Asking that takes several requests per page. "Not changed for" goes by the last change |
+| Parents that can't be moved or archived together with others | Not needed: Jirst says what goes along or moves up, and looks who can see it afterwards |
+
+Blog posts are in the list as well, which Confluence doesn't do. Drafts aren't.
+
+Tests in the core: `refusal_in_the_middle`, `restart_in_the_middle`, `two_per_second`, `stopping_the_rest`, `stopping_gives_back_what_waited`, `stopping_a_move_gives_back_the_one_before`, `stopping_gives_back_what_a_batch_cancelled`, `stopping_a_move_that_cancelled_another`, `stopping_keeps_the_question_of_the_move_before`, `stopping_a_move_holds_words_for_fewer_people`, `dropping_one_gives_back_what_waited`, `undo_of_what_waits_leaves_nothing`, `undo_where_nothing_is_known`, `undo_labels` (only where it was added), `parent_and_child_selected` (moved once), `ids_of_everything`, `who_left`, and those of the list itself in `manage/tests.rs`. In the app: `selected_page_disappears`, `twenty_thousand_rows`, `keyboard`, `label_for_many`, `moves_two`, `status_owner_and_watch`, `exports_two`, `archives_two`, `archives_in_two_spaces`, `deletes_without_the_stopped_one`, `undo_of_a_delete_that_stopped`, `stops_halfway`, `stop_gives_back_what_waited`, `own_filters`, `of_a_search`, `list_as_csv`.
 
 ### Task 7: Export and import on screen (C46)
 

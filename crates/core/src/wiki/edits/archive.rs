@@ -1,6 +1,9 @@
 //! Archiving pages, at most 300 in one request. Nothing in the API brings one back.
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -183,6 +186,7 @@ impl Step for Archive {
             }
         }
         to.put(&all)?;
+        now.done += (now.sent.len() - left.len()) as u64;
         now.sent.clear();
         now.task = Running::default();
         set_progress(&to.store.db, edit.id, &now)?;
@@ -250,18 +254,29 @@ impl WikiSyncer {
 }
 
 impl Store {
+    /// How many of its pages are in the archive by now.
+    pub(in crate::wiki) fn archived(&self, edit: &WikiEdit) -> Result<usize, StoreError> {
+        if edit.step != ARCHIVE {
+            return Ok(0);
+        }
+        let now: Option<Progress> = progress(&self.db, edit.id)?;
+        Ok(now.map_or(0, |it| it.done as usize))
+    }
+
     /// Archives these pages. What is below them and isn't one of them moves up. There is no way back
     /// in the API, so ask first and say that restoring is in the browser. When some can't go, the edit
-    /// stays with those, see [`WikiEdit::stayed`].
+    /// stays with those, see [`WikiEdit::stayed`]. Nobody knows whether one request can have pages of
+    /// several spaces, so each space has its own edit.
     pub fn archive(
         &mut self,
         ids: &[u64],
         agreed: &Agreed,
         now: DateTime<Utc>,
-    ) -> Result<Result<Option<i64>, NotNow>, StoreError> {
+    ) -> Result<Result<Vec<i64>, NotNow>, StoreError> {
         let mut all = sorted(self, ids)?;
         // From the bottom to the top, as for the trash: they can go in more than one request.
         all.reverse();
+        let mut by_space = BTreeMap::<Option<u64>, Vec<u64>>::new();
         for id in &all {
             if is_new(*id) {
                 return Ok(Err(NotNow::OnlyHere));
@@ -269,15 +284,17 @@ impl Store {
             if self.known_kind(*id)? != Some(Kind::Page) {
                 return Ok(Err(NotNow::OnlyPages));
             }
+            let space = self.space_shown(*id)?;
+            by_space.entry(space).or_default().push(*id);
         }
-        let Some(first) = all.first() else {
-            return Ok(Ok(None));
-        };
         let change = self.change()?;
         // Two of them are two changes, whatever is in them.
         let about = now.timestamp_micros().to_string();
-        let data = json!({"ids": all, "agreed": agreed});
-        let made = add(&change, *first, (ARCHIVE, &about), data, now)?;
+        let mut made = Vec::new();
+        for ids in by_space.values() {
+            let data = json!({"ids": ids, "agreed": agreed});
+            made.extend(add(&change, ids[0], (ARCHIVE, &about), data, now)?);
+        }
         change.commit()?;
         Ok(Ok(made))
     }

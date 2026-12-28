@@ -36,6 +36,7 @@ use super::{
     copy::WikiCopy,
     create::{Below, What},
     links::{How, Link, with_shell},
+    manage::ManageView,
     page::Where,
     people::PeopleView,
     profile::{Tab, named},
@@ -857,6 +858,10 @@ impl Shell {
         for trash in self.screens.all::<TrashView>() {
             trash.update(cx, |it, cx| it.hear(event, cx));
         }
+        // Someone can go elsewhere while a long change goes on.
+        for list in self.screens.all::<ManageView>() {
+            list.update(cx, |it, cx| it.hear(event, cx));
+        }
         for settings in self.screens.all::<SettingsView>() {
             settings.update(cx, |it, cx| it.hear(event, cx));
         }
@@ -888,6 +893,9 @@ impl Shell {
         }
         if let Ok(trash) = view.clone().downcast::<TrashView>() {
             return Some(trash.read(cx).focus());
+        }
+        if let Ok(list) = view.clone().downcast::<ManageView>() {
+            return list.read(cx).focus();
         }
         if let Ok(settings) = view.clone().downcast::<SettingsView>() {
             return Some(settings.read(cx).focus());

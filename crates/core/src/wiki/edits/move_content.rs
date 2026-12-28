@@ -144,12 +144,18 @@ impl Step for Move {
     }
 }
 
-/// Whether fewer people see it where this move brings it, or others, as far as the copy knows.
-pub(super) fn hides(change: &Transaction, edit: &WikiEdit) -> Result<bool, StoreError> {
+/// Whether fewer people see it where this move brings it than in `from`, or others, as far as the
+/// copy knows.
+pub(super) fn hides(
+    change: &Transaction,
+    edit: &WikiEdit,
+    from: &Value,
+) -> Result<bool, StoreError> {
     if edit.step != MOVE {
         return Ok(false);
     }
-    let Ok(Data { to, from, .. }) = read_data(edit) else {
+    let from = Target::deserialize(from);
+    let (Ok(Data { to, .. }), Ok(from)) = (read_data(edit), from) else {
         return Ok(true);
     };
     // `None` in it is one that the copy doesn't have.

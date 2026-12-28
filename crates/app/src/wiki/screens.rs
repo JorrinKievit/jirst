@@ -20,6 +20,7 @@ use crate::{
         blog::BlogView,
         home::{HomePage, Which},
         labels::Labels,
+        manage::{ManageView, Of},
         page::{Goal, PageView, Where},
         page_files::FilesPage,
         people::PeopleView,
@@ -103,6 +104,10 @@ pub enum WikiScreen {
     Manage {
         space: String,
     },
+    /// The same of what a search found. It is a search as JSON.
+    ManageFound {
+        search: String,
+    },
     /// A page, or something else in the content tree.
     Content {
         id: String,
@@ -137,7 +142,7 @@ impl WikiScreen {
             WikiScreen::PageFiles { .. } | WikiScreen::SpaceFiles { .. } => "Files",
             WikiScreen::Templates { .. } => "Templates",
             WikiScreen::TemplateDraft { .. } => "Template",
-            WikiScreen::Manage { .. } => "Manage content",
+            WikiScreen::Manage { .. } | WikiScreen::ManageFound { .. } => "Manage content",
             WikiScreen::Content { .. } => "Page",
         }
     }
@@ -231,6 +236,16 @@ pub fn make(
         WikiScreen::TemplateDraft { draft } => {
             if let Ok(draft) = draft.parse() {
                 return TemplateEdit::new(draft, shell, window, cx).into();
+            }
+        }
+        WikiScreen::Manage { space } => {
+            if let Ok(space) = space.parse() {
+                return ManageView::new(Of::Space(space), shell, window, cx).into();
+            }
+        }
+        WikiScreen::ManageFound { search } => {
+            if let Ok(search) = serde_json::from_str(search) {
+                return ManageView::new(Of::Search(search), shell, window, cx).into();
             }
         }
         _ => {}

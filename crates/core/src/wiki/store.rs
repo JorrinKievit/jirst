@@ -1,6 +1,7 @@
 //! The local copy of Confluence: a second encrypted file next to the one of Jira, with the same
 //! key. Each file in here has its own tables, and `layout.rs` joins them.
 
+mod batch;
 mod blog;
 mod comments;
 mod content;
@@ -32,6 +33,7 @@ use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub use self::{
+    batch::Batch,
     blog::Post,
     content::{Lock, Node, Tree},
     drafts::{Unpublished, Unsent},
@@ -40,6 +42,7 @@ pub use self::{
     templates::KeptTemplates,
 };
 pub(crate) use self::{
+    batch::kind_of_batch,
     comments::{comment, replies},
     content::{put_content, put_text, read_content, read_doc, read_text},
     drafts::{layers, put_layers},
@@ -64,6 +67,8 @@ pub struct Store {
     pub(crate) db: Connection,
     /// The half-written comment that the next comment or change is.
     pub(crate) sends: Option<String>,
+    /// The next change of a batch waits until then.
+    batch_from: Option<DateTime<Utc>>,
 }
 
 impl Store {
@@ -74,7 +79,11 @@ impl Store {
         db.execute_batch(CACHE)?;
         layout::update(&mut db, layout::FEATURES)?;
         db.execute_batch(words::VOCABULARY)?;
-        Ok(Store { db, sends: None })
+        Ok(Store {
+            db,
+            sends: None,
+            batch_from: None,
+        })
     }
 
     /// For a screen: it can't change anything, and never makes a file that isn't there.
@@ -87,7 +96,11 @@ impl Store {
         layout::update(&mut db, layout::FEATURES)?;
         db.execute_batch(words::VOCABULARY)?;
         db.execute_batch("PRAGMA query_only = ON")?;
-        Ok(Store { db, sends: None })
+        Ok(Store {
+            db,
+            sends: None,
+            batch_from: None,
+        })
     }
 
     pub(crate) fn change(&mut self) -> rusqlite::Result<Transaction<'_>> {
@@ -149,7 +162,7 @@ pub(super) fn time(at: DateTime<Utc>) -> i64 {
     at.timestamp_micros()
 }
 
-fn from_time(at: i64) -> Result<DateTime<Utc>, StoreError> {
+pub(crate) fn from_time(at: i64) -> Result<DateTime<Utc>, StoreError> {
     DateTime::from_timestamp_micros(at).ok_or(StoreError::Damaged)
 }
 

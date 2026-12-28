@@ -24,12 +24,23 @@ impl Store {
         status: Option<&PageStatus>,
         now: DateTime<Utc>,
     ) -> Result<Result<Undo, NotNow>, StoreError> {
-        let from = self.content(content)?.and_then(|it| it.extras);
-        let from = from.and_then(|it| it.status);
-        self.set(
-            &[Set::new(content, STATUS, json!(from), json!(status))],
-            now,
-        )
+        self.set_status_of(&[content], status, now)
+    }
+
+    /// The same for several, with one undo.
+    pub fn set_status_of(
+        &mut self,
+        contents: &[u64],
+        status: Option<&PageStatus>,
+        now: DateTime<Utc>,
+    ) -> Result<Result<Undo, NotNow>, StoreError> {
+        let mut all = Vec::new();
+        for id in contents {
+            let from = self.content(*id)?.and_then(|it| it.extras);
+            let from = from.and_then(|it| it.status);
+            all.push(Set::new(*id, STATUS, json!(from), json!(status)));
+        }
+        self.set(&all, now)
     }
 }
 

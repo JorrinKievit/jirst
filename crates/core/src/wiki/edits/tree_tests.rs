@@ -249,6 +249,112 @@ fn into_itself() {
     assert_eq!(s.writes(), [""; 0]);
 }
 
+/// A page and one below it: it moves once, and what is below it goes along. The rest of the batch
+/// goes too.
+#[test]
+fn parent_and_child_selected() {
+    let mut s = paid();
+    let [a, b, c] = ["A", "B", "C"].map(|it| s.page(s.space, it));
+    let a1 = s.page(a, "A1");
+    s.ready();
+    let now = s.now();
+    s.store().start_batch("move", 3, now).unwrap();
+    let to = s.below(c);
+    let made = s.store().move_to(&[a, a1, b], &to, &OPEN, now).unwrap();
+    assert_eq!(made.unwrap().len(), 2);
+    s.finish();
+    assert_eq!(s.writes().len(), 2, "{:?}", s.writes());
+    s.assert_same(s.space, &["Team Home", ".C", "..A", "...A1", "..B"]);
+    assert_eq!(s.store().batches().unwrap(), []);
+}
+
+/// Someone moved one of them before, and that didn't go yet.
+#[test]
+fn stopping_a_move_gives_back_the_one_before() {
+    let mut s = paid();
+    let [a, b, c, d] = ["A", "B", "C", "D"].map(|it| s.page(s.space, it));
+    s.ready();
+    s.move_to(&[a], &s.below(b), &OPEN);
+    s.it.syncer.ahead += chrono::TimeDelta::minutes(1);
+    let now = s.now();
+    s.store().start_batch("move", 2, now).unwrap();
+    let to = s.below(c);
+    let made = s.store().move_to(&[a, d], &to, &OPEN, now).unwrap();
+    assert_eq!(made.unwrap().len(), 2);
+    assert_eq!(s.tree(s.space), ["Team Home", ".B", ".C", "..A", "..D"]);
+    let made = s.store().batches().unwrap()[0].made;
+    assert_eq!(s.store().stop_batch(made).unwrap(), 2);
+    s.finish();
+    s.assert_same(s.space, &["Team Home", ".B", "..A", ".C", ".D"]);
+}
+
+/// The batch brings it back to where Confluence has it, so there is nothing to send for it.
+#[test]
+fn stopping_a_move_that_cancelled_another() {
+    let mut s = paid();
+    let [a, b, _, d] = ["A", "B", "C", "D"].map(|it| s.page(s.space, it));
+    s.ready();
+    let place = s.store().places_of(&[a]).unwrap().remove(0).1;
+    s.move_to(&[a], &s.below(b), &OPEN);
+    s.it.syncer.ahead += chrono::TimeDelta::minutes(1);
+    let now = s.now();
+    s.store().start_batch("move", 2, now).unwrap();
+    let done = s.store().move_to(&[a, d], &place, &OPEN, now).unwrap();
+    assert_eq!(done.unwrap().len(), 2);
+    assert_eq!(s.tree(s.space), ["Team Home", ".A", ".D", ".B", ".C"]);
+    let made = s.store().batches().unwrap()[0].made;
+    assert_eq!(s.store().stop_batch(made).unwrap(), 2);
+    s.finish();
+    s.assert_same(s.space, &["Team Home", ".B", "..A", ".C", ".D"]);
+}
+
+/// Nobody can see whether the first move arrived. It doesn't go again without "Try again".
+#[test]
+fn stopping_keeps_the_question_of_the_move_before() {
+    let mut s = paid();
+    let [a, b, c, d] = ["A", "B", "C", "D"].map(|it| s.page(s.space, it));
+    s.ready();
+    s.move_to(&[a], &s.below(b), &OPEN);
+    let unsure = WikiState::Unsure;
+    s.store().stand_in_answer(a, &unsure, None).unwrap();
+    s.it.syncer.ahead += chrono::TimeDelta::minutes(1);
+    let now = s.now();
+    s.store().start_batch("move", 2, now).unwrap();
+    let to = s.below(c);
+    let done = s.store().move_to(&[a, d], &to, &OPEN, now).unwrap();
+    assert_eq!(done.unwrap().len(), 2);
+    let made = s.store().batches().unwrap()[0].made;
+    s.store().stop_batch(made).unwrap();
+    assert_eq!(s.states(), [unsure]);
+}
+
+/// Someone writes on it for those who see it below the restricted page. "Stop" brings it to an open
+/// one, so those words don't go out.
+#[test]
+fn stopping_a_move_holds_words_for_fewer_people() {
+    let mut s = paid();
+    let [closed, open, d] = ["Closed", "Open", "D"].map(|it| s.page(s.space, it));
+    let [a, inside] = ["A", "Inside"].map(|it| s.page(closed, it));
+    let line = format!("PUT /wiki/api/v2/pages/{closed}/restriction-state");
+    s.elsewhere(&line, json!({"state": "VIEW_RESTRICTED"}));
+    s.ready();
+    s.move_to(&[a], &s.below(open), &OPEN);
+    s.it.syncer.ahead += chrono::TimeDelta::minutes(1);
+    let now = s.now();
+    s.store().start_batch("move", 2, now).unwrap();
+    let to = s.below(inside);
+    let done = s.store().move_to(&[a, d], &to, &OPEN, now).unwrap();
+    assert_eq!(done.unwrap().len(), 2);
+    let made = s.store().batches().unwrap()[0].made;
+    let mut p = super::tests::Page::of(s.it, a);
+    p.put(&["For fewer people"]);
+    p.store().stop_batch(made).unwrap();
+    let all = p.store().edits().unwrap();
+    let steps: Vec<_> = all.iter().map(|it| (it.content, &*it.step)).collect();
+    assert_eq!(steps, [(a, "move")]);
+    assert_eq!(p.draft_words().unwrap(), ["For fewer people"]);
+}
+
 #[test]
 fn both_move() {
     let mut s = paid();
@@ -922,12 +1028,23 @@ fn three_hundred_and_one() {
     let below = s.page(all[0], "Below");
     s.ready();
     let now = s.now();
+    s.store().start_batch("archive", 301, now).unwrap();
     s.store().archive(&all, &OPEN, now).unwrap().unwrap();
     assert_eq!(s.tree(s.space), ["Team Home", ".Below"]);
+    assert_eq!(s.store().batches().unwrap()[0].left, 301);
     s.send();
     let busy = s.store().long_tasks().unwrap();
     assert_eq!((busy[0].what, busy[0].of), (Doing::Archiving, Some(301)));
     s.it.restart();
+    // The line of the batch counts what the first request did.
+    let mut left = Vec::new();
+    for _ in 0..60 {
+        s.send();
+        s.it.syncer.ahead += chrono::TimeDelta::seconds(5);
+        left.extend(s.store().batches().unwrap().first().map(|it| it.left));
+    }
+    left.dedup();
+    assert_eq!(left, [301, 1]);
     s.finish();
     assert_eq!(s.it.asked("/content/archive").len(), 2);
     s.assert_same(s.space, &["Team Home", ".Below"]);

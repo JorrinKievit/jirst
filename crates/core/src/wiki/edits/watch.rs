@@ -42,6 +42,18 @@ impl Store {
         self.set(&[Set::switch(content, step, on).about(about)], now)
     }
 
+    /// The same for several contents. Without an undo, because the copy doesn't know which of them
+    /// this person watched before.
+    pub fn watch_all(
+        &mut self,
+        contents: &[u64],
+        on: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Result<(), NotNow>, StoreError> {
+        let all = contents.iter().map(|id| Set::switch(*id, WATCH, on));
+        Ok(self.set(&all.collect::<Vec<_>>(), now)?.map(drop))
+    }
+
     /// Whether this person watches it, when a change of that waits. Otherwise the site tells.
     pub fn watching(&self, watched: &Watched) -> Result<Option<bool>, StoreError> {
         let (content, step, about) = place(watched);
