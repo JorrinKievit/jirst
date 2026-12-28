@@ -412,7 +412,11 @@ impl WhatsNew {
         let updater = of(cx)?;
         let state = updater.read(cx).state.clone();
         let update = state.update()?.clone();
-        let words = updater.read(cx).words();
+        let words = match state {
+            // Its version is right above it.
+            State::Ready(_) => "It goes in when you start Jirst again.".into(),
+            _ => updater.read(cx).words(),
+        };
         let button = match &state {
             State::Ready(_) => Button::new("restart-now")
                 .primary()
