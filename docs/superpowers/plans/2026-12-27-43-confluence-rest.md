@@ -255,13 +255,29 @@ Tests: `stop_halfway`, `disk_full`, `file_is_open_in_word`, `no_browser`, `three
 **Files:** Create `crates/app/src/wiki/present.rs`, `crates/core/src/wiki/present.rs`.
 
 **Behaviour**
-- Full screen from the menu, the palette and Ctrl+Alt+P. A part per heading, table, layout and rule, as in Confluence. Next: right, down, Enter, Space, a click. Previous: left, up. A list of parts, Home and End.
+- Full screen from the menu, the palette and Ctrl+Alt+R, the key of Confluence. (Ctrl+Alt+P goes to the previous comment.) A part per heading, table, layout and rule, as in Confluence. Next: right, down, Enter, Space, a click. Previous: left, up. A list of parts, Home and End.
 - Larger letters, wide tables that fit, macros and pictures. A light on the pointer, dark or light, a clock.
 - The computer doesn't turn off its screen, as for the wallboard. No notifications on the desktop meanwhile.
 - A QR code with the address of the page, made here with the crate `qrcode` without default features.
 - Escape goes back to the place in the page that was shown.
 
-**Help** (`present-your-page-with-presenter-mode`).
+**Decided while building**
+- It starts with the whole page, without anything faint. "Next" goes to the first part. A part that is only a heading takes the table or columns right below it, and a rule and empty lines are never a part. Columns are one part, also with headings in them.
+- "Next" in a part that is higher than the screen scrolls first. Page Down and Page Up do the same, because a remote control sends those.
+- It has its own reader, so the page keeps its place, and Escape goes to the block that was at the top. Who only looked at the start comes back where they were.
+- It always shows the newest text, without asking as the page does. When the page changes, the part with the same name stays, or else the one in the same place. A page that is gone closes it.
+- A link to a heading of the page goes to its part. Every other link opens in the browser, because Jirst would open it behind the presentation. Boxes of action items can't be ticked. A press in a macro is for that macro, also when it has nothing to press there.
+- A live doc shows as Confluence has it, also while its editor is open. With unpublished changes in an open editor, the menu doesn't have "Present".
+- Larger letters make the columns of a table wider, but never so wide that it has to scroll for that. A table that has more columns than fit still goes sideways.
+- The code has the short address with the id, so its squares are large. A page that Confluence doesn't have yet has no code.
+- `two_screens` tests that leaving full screen, taking the window elsewhere and going back changes nothing. The window opens on the screen that it is on.
+
+**Help** (`present-your-page-with-presenter-mode`), read through a summary. Everything that isn't below is there.
+
+| Left out | Why |
+|---|---|
+| The template for presenter mode | Templates of Atlassian are not in the API. Someone who has it can start from it in the browser |
+| The buttons at the top right | They are in a row at the bottom, where they never lie on the text |
 
 Tests: `parts` (a page without headings is one part), `part_that_is_too_long` (scrolls first, then goes on), `page_changes_meanwhile` (stays at its part), `two_screens`, `keyboard`, `spoken`.
 

@@ -258,6 +258,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.wiki.going = None;
+        if self.presenting.is_some() {
+            // What opens here would be behind the presentation.
+            return match self.goes(&link.url) {
+                Some(Goes::Content(id, goal)) if self.go_in_presented(id, goal.as_ref(), cx) => {}
+                _ => self.browse(link, window, cx),
+            };
+        }
         match self.goes(&link.url) {
             Some(Goes::Content(id, goal)) => {
                 self.open_content(id, goal, how, link.from, window, cx);
@@ -388,6 +395,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.presenting.is_some() && matches!(beside, Beside::Menu(_)) {
+            // Nobody would see it. A macro that was drawn on the page first still asks for it.
+            return;
+        }
         match beside {
             Beside::Side => self.follow_link(&link, How::Side, window, cx),
             Beside::Behind => self.follow_link(&link, How::Behind, window, cx),

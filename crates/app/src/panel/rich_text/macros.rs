@@ -74,6 +74,20 @@ pub fn variable_of(one: &Macro) -> Option<Variable> {
 }
 
 impl Draw<'_> {
+    /// Tells the page about a press in here, before anything in here gets it.
+    fn pressed_apart(&self, index: usize, view: AnyElement) -> AnyElement {
+        let Some(reader) = self.page.as_ref().map(|it| it.reader.clone()) else {
+            return view;
+        };
+        div()
+            .id(("in-macro-view", index))
+            .w_full()
+            .min_w_0()
+            .capture_any_mouse_down(move |_, _, cx| reader.read(cx).press_in_macro())
+            .child(view)
+            .into_any_element()
+    }
+
     pub(super) fn a_macro(&mut self, one: &Macro, depth: usize) -> AnyElement {
         let around = self.around.clone();
         if let Some(macros) = around.macros.as_ref().filter(|_| self.has_macros) {
@@ -92,7 +106,7 @@ impl Draw<'_> {
             match shown {
                 Some(Shown::Whole(view)) => {
                     one.bodies.iter().for_each(|body| self.skip(body));
-                    return view;
+                    return self.pressed_apart(index, view);
                 }
                 Some(Shown::Around(above, below)) => {
                     let bodies = one.bodies.iter().enumerate().map(|(at, body)| {
@@ -100,6 +114,8 @@ impl Draw<'_> {
                         div().id(("in-macro", at)).child(body)
                     });
                     let bodies: Vec<_> = bodies.collect();
+                    let above = above.map(|it| self.pressed_apart(index * 2, it));
+                    let below = below.map(|it| self.pressed_apart(index * 2 + 1, it));
                     return v_flex()
                         .id(("around-macro", index))
                         .gap_2()

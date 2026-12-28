@@ -6,8 +6,8 @@ use crate::{
     palette::Command,
     shell::Shell,
     wiki::{
-        actions, create, database, details, drafts, edit, inline, page, page_files, profile,
-        search, side, space, space_shortcuts, tasks, templates, tree_view, versions,
+        actions, create, database, details, drafts, edit, inline, page, page_files, present,
+        profile, search, side, space, space_shortcuts, tasks, templates, tree_view, versions,
     },
 };
 
@@ -20,6 +20,7 @@ pub const COMMANDS: &[fn(&Shell, &App) -> Vec<Command>] = &[
     drafts::commands,
     page::commands,
     page_files::commands,
+    present::commands,
     details::commands,
     inline::commands,
     super::make_item::commands,

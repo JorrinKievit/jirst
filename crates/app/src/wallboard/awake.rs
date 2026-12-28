@@ -15,7 +15,7 @@ pub struct Awake {
     _asked: Option<async_channel::Sender<()>>,
 }
 
-const WHY: &str = "A wallboard is on the screen";
+const WHY: &str = "People look at this screen";
 
 impl Awake {
     pub fn start(cx: &App) -> Awake {

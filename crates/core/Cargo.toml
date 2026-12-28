@@ -19,6 +19,7 @@ icu_normalizer = "2.2"
 imagesize = "0.15"
 keyring = "4.2"
 markdown = "1.0"
+qrcode = { version = "0.15", default-features = false }
 quick-xml = "0.41"
 regex = "1"
 serde = { version = "1", features = ["derive", "rc"] }

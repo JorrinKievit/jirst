@@ -447,6 +447,11 @@ pub enum TextKind {
     Code,
 }
 
+/// How much larger than usual the text is, for someone who presents it.
+fn scale(window: &Window) -> f32 {
+    window.rem_size() / px(16.)
+}
+
 /// Gives text its size, weight and line height.
 pub fn text_style<E: Styled>(text: E, kind: TextKind, cx: &App) -> E {
     let muted = cx.roles().text_muted;
@@ -1063,7 +1068,8 @@ impl<'a> Draw<'a> {
         let places = self.places.take();
         for (index, block) in blocks.iter().enumerate() {
             let drawn = self.block(block, depth);
-            let drawn = div().w_full().pt(gap(above, block)).child(drawn);
+            let room = gap(above, block) * scale(self.window);
+            let drawn = div().w_full().pt(room).child(drawn);
             all = all.child(match places.clone() {
                 Some(places) => drawn
                     .on_prepaint(move |bounds, _, _| {
@@ -1244,7 +1250,7 @@ impl<'a> Draw<'a> {
 
     fn list(&mut self, first: Option<u64>, items: &[Vec<Block>], depth: usize) -> Div {
         let muted = self.cx.roles().text_muted;
-        let width = indent(first, items.len());
+        let width = indent(first, items.len()) * scale(self.window);
         let items = items.iter().enumerate().map(|(index, item)| {
             let marker = h_flex()
                 .w(width)
@@ -1814,13 +1820,14 @@ impl<'a> Draw<'a> {
         });
         let width = media.width.filter(|it| it.is_finite() && *it >= 1.);
         let has_size = width.is_some() && media.height.is_some();
+        let scale = scale(self.window);
         let picture = self.picture(&media);
         div()
             .relative()
             .min_w_0()
             .when(has_size, |room| room.w_full())
             .when_some(width.filter(|_| has_size), |room, width| {
-                room.max_w(px(width.max(24.)))
+                room.max_w(px(width.max(24.) * scale))
             })
             // Its own layer, or it would lie on top of the focus ring of the picture.
             .when_some(border, |room, (size, colour)| {
@@ -1868,7 +1875,7 @@ impl<'a> Draw<'a> {
             // A very long picture gets empty edges, or you would scroll for minutes.
             Some((width, height)) => room
                 .w_full()
-                .max_w(px(width))
+                .max_w(px(width * scale(self.window)))
                 .aspect_ratio((width / height).max(0.2))
                 .min_w(px(LOWEST))
                 .min_h(px(LOWEST)),

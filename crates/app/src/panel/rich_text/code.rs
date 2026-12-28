@@ -16,7 +16,7 @@ use gpui_kit::{
 use jirst_core::adf::Block;
 
 use super::{
-    Draw, TextKind, cut, text_style,
+    Draw, TextKind, cut, scale, text_style,
     words::{NUMBER_GAP, Words},
 };
 use crate::{message::Notification, theme::ActiveRoles};
@@ -43,7 +43,7 @@ impl Draw<'_> {
         if *numbered {
             line = line.numbered();
             let digits = text.lines().count().max(1).to_string().len();
-            before += NUMBER_GAP + px(digits as f32 * 8.5);
+            before += NUMBER_GAP + px(digits as f32 * 8.5 * scale(self.window));
         }
         let line = div().py_2().pl(before).pr_3().child(line);
         let label: SharedString = match name_of(language.as_deref(), text) {

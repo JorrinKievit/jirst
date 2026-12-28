@@ -48,6 +48,7 @@ pub mod page_files;
 mod page_labels;
 pub mod people;
 mod pick;
+pub mod present;
 pub mod profile;
 mod related;
 mod restrict;
@@ -111,6 +112,8 @@ mod page_files_tests;
 mod page_tests;
 #[cfg(test)]
 mod people_tests;
+#[cfg(test)]
+mod present_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

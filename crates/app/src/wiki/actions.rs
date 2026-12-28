@@ -1030,6 +1030,7 @@ pub fn more(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
     let this = cx.weak_entity();
     let url = page.url().filter(|_| page.is_tight());
     let has_heading = page.heading.is_some() && page.editor.is_none();
+    let can_present = page.can_present(cx);
     let is_offline = page.is_offline(cx);
     let button = Button::new("page-actions")
         .ghost()
@@ -1047,6 +1048,26 @@ pub fn more(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
             let menu = match &url {
                 Some(url) => link_items(menu, url, &shell),
                 None => menu,
+            };
+            let menu = match can_present {
+                true => {
+                    let (this, shell) = (this.clone(), shell.clone());
+                    let item = PopupMenuItem::new("Present").icon(IconName::Presentation);
+                    let item = item.on_click(move |_, window, cx| {
+                        let this = this.clone();
+                        let present =
+                            move |shell: &mut Shell,
+                                  window: &mut Window,
+                                  cx: &mut Context<Shell>| {
+                                if let Some(page) = this.upgrade() {
+                                    shell.start_presenting(page, window, cx);
+                                }
+                            };
+                        with_shell(&shell, present, window, cx);
+                    });
+                    menu.item(item).separator()
+                }
+                false => menu,
             };
             let menu = items(menu, &target, is_offline, &shell);
             if !has_heading {

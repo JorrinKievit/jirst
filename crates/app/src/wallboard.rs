@@ -1,6 +1,6 @@
 //! A dashboard on a screen that people look at from a distance, or several in turn.
 
-mod awake;
+pub(crate) mod awake;
 pub mod layout;
 mod slides;
 #[cfg(test)]

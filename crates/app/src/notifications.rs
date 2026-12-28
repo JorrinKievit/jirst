@@ -223,9 +223,7 @@ impl Shell {
 
     /// Whether this work item is in front of the person.
     fn is_looking_at(&self, item: u64, cx: &App) -> bool {
-        self.notices.is_active
-            && self.wallboard.is_none()
-            && self.panel.read(cx).item() == Some(item)
+        self.notices.is_active && !self.is_covered() && self.panel.read(cx).item() == Some(item)
     }
 
     /// Someone came back to the window, or left it.
@@ -264,8 +262,7 @@ impl Shell {
         if !seen.is_empty() {
             self.with_store(|store| drop(store.mark_read(&seen, None)));
         }
-        // A wallboard is for everyone in the room.
-        let is_quiet = is_paused || self.wallboard.is_some();
+        let is_quiet = is_paused || self.is_covered();
         all.retain(|it| {
             let item = self.item(it.item);
             let space = item
@@ -313,7 +310,7 @@ impl Shell {
 
     /// The pages in front of the person.
     fn pages_in_view(&self, cx: &App) -> Vec<u64> {
-        if !self.notices.is_active || self.wallboard.is_some() {
+        if !self.notices.is_active || self.is_covered() {
             return Vec::new();
         }
         let shown = self.shown_pages().into_iter().flatten();
@@ -354,7 +351,7 @@ impl Shell {
         };
         let mut seen = self.pages_in_view(cx);
         seen.retain(|page| all.iter().any(|it| it.0.item == *page));
-        let is_quiet = is_paused || self.wallboard.is_some();
+        let is_quiet = is_paused || self.is_covered();
         all.retain(|(it, space, _)| {
             !is_quiet && !seen.contains(&it.item) && wishes.on_desktop(it, Some(*space))
         });
@@ -509,6 +506,7 @@ impl Shell {
         window.activate_window();
         // It would open behind it.
         self.end_wallboard(window, cx);
+        self.end_presenting(window, cx);
         match shown {
             Some(Shown {
                 subjects,

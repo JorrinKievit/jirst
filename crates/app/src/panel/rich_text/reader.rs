@@ -31,10 +31,14 @@ use super::{
     copying::{Copying, expands_in, lines_in},
     gap, layouts,
     letters::{self, Selected},
-    text_style,
+    scale, text_style,
     words::letter_at,
 };
-use crate::{editor::clipboard, shortcuts, theme::ActiveRoles};
+use crate::{
+    editor::clipboard,
+    shortcuts,
+    theme::{ActiveRoles, fade},
+};
 
 /// What is drawn above and below the window, so that nothing appears late.
 const BEYOND_VIEW: Pixels = px(400.);
@@ -42,6 +46,9 @@ const BEYOND_VIEW: Pixels = px(400.);
 const USUAL_HEIGHT: Pixels = px(44.);
 /// An arrow scrolls this far.
 const STEP: Pixels = px(40.);
+
+/// How much is left of what someone isn't presenting now.
+const FAINT: f32 = 0.25;
 
 /// Something above or below the text that scrolls along.
 pub type EdgeFn = dyn Fn(&mut Window, &mut App) -> AnyElement;
@@ -187,6 +194,12 @@ pub struct Reader {
     /// Where each heading was drawn: its block, and the how manieth of that block it is.
     tops: RefCell<HashMap<(u64, usize), Pixels>>,
     in_view: Cell<Option<usize>>,
+    /// The blocks that someone presents now. The others are faint.
+    lit: Option<Range<usize>>,
+    /// The screen around it goes from part to part with the keys that scroll here.
+    keys_elsewhere: bool,
+    /// Someone pressed something in a macro, see [`Reader::was_in_macro`].
+    in_macro: Cell<bool>,
     /// Where the words of each comment were drawn first, in the window.
     comments: RefCell<HashMap<String, Pixels>>,
     /// The first row in view of what is selected.
@@ -271,6 +284,9 @@ impl Reader {
             covered: Cell::default(),
             tops: RefCell::default(),
             in_view: Cell::default(),
+            lit: None,
+            keys_elsewhere: false,
+            in_macro: Cell::default(),
             comments: RefCell::default(),
             selected_at: Cell::default(),
             handle,
@@ -355,6 +371,32 @@ impl Reader {
             let now = new.iter().filter(|it| it.1 == title).nth(nth);
             open.extend(now.map(|it| (id, it.0)));
         }
+    }
+
+    /// For a screen where the keys do something else than scroll.
+    pub fn leave_keys(&mut self) {
+        self.keys_elsewhere = true;
+    }
+
+    /// Whether the last press was in a macro. Its buttons let a click through to what is around the
+    /// text. Asking clears it.
+    pub fn was_in_macro(&self) -> bool {
+        self.in_macro.take()
+    }
+
+    pub(super) fn press_in_macro(&self) {
+        self.in_macro.set(true);
+    }
+
+    #[cfg(test)]
+    pub fn lit(&self) -> Option<Range<usize>> {
+        self.lit.clone()
+    }
+
+    /// Makes all blocks but these faint. `None` for none.
+    pub fn light(&mut self, blocks: Option<Range<usize>>, cx: &mut Context<Reader>) {
+        self.lit = blocks;
+        cx.notify();
     }
 
     pub fn blocks(&self) -> &Rc<[Block]> {
@@ -809,7 +851,7 @@ impl Reader {
         // Some of the last lines stay in view.
         let screen = self.list.viewport_bounds().size.height * 0.9;
         let by = match keys.key.as_str() {
-            _ if !only_shift => return false,
+            _ if !only_shift || self.keys_elsewhere => return false,
             "down" => STEP,
             "up" => -STEP,
             "pagedown" => screen,
@@ -1006,7 +1048,7 @@ impl Page {
             it.height.set(view.size.height);
             (it.list.clone(), it.blocks.len() + 2)
         };
-        let widths = layouts::Widths::new(view.size.width, self.width);
+        let widths = layouts::Widths::new(view.size.width, self.width).scaled(scale(window));
         let mut page = list(state.clone(), move |row, window, cx| {
             self.row(row, rows, widths, window, cx)
         })
@@ -1059,10 +1101,15 @@ impl Page {
             let inside = div().w(width).flex_none().child(inside);
             div().w_full().flex().justify_center().child(inside)
         };
+        // Who can't see it hears the whole page anyway.
+        let lit = self.reader.read(cx).lit.clone();
+        let is_faint = lit.is_some_and(|it| !row.checked_sub(1).is_some_and(|at| it.contains(&at)));
         if let Some(edge) = edge {
             let edge = edge.as_ref().map(|edge| edge(window, cx));
             let edge = edge.unwrap_or_else(|| div().into_any_element());
-            return centred(widths.text, edge).into_any_element();
+            return centred(widths.text, edge)
+                .when(is_faint, |it| fade(it, FAINT))
+                .into_any_element();
         }
         let index = row - 1;
         let reader = self.reader.read(cx);
@@ -1072,7 +1119,7 @@ impl Page {
         };
         let (blocks, id) = (reader.blocks.clone(), reader.ids[index]);
         let above = index.checked_sub(1).map(|at| &blocks[at]);
-        let room = gap(above, block);
+        let room = gap(above, block) * scale(window);
         let width = widths.of(block);
         let mut draw = Draw::new(self.id.clone(), self.around.clone(), window, cx);
         draw.tick = self.tick.clone();
@@ -1090,6 +1137,7 @@ impl Page {
         };
         centred(width, drawn)
             .pt(room)
+            .when(is_faint, |it| fade(it, FAINT))
             .id(("block", id))
             .child(canvas(|_, _, _| (), painted).absolute().size_0())
             .into_any_element()

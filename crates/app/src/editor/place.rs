@@ -107,6 +107,13 @@ impl RichText {
         self.free
     }
 
+    /// The first line in view is that of this block.
+    pub fn bring_to_top(&mut self, block: usize, cx: &mut Context<Self>) {
+        let top = self.list.viewport_bounds().top() + self.free;
+        self.reveal = false;
+        self.put(block, top, cx);
+    }
+
     pub fn go_to_top(&mut self, cx: &mut Context<Self>) {
         self.bring = None;
         self.reveal = false;

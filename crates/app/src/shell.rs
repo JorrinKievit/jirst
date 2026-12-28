@@ -85,7 +85,7 @@ use crate::{
     timeline::Timeline,
     ui::{Hint, LONG_NAME, SpaceIcon, chosen, if_long, person, section, star},
     wallboard::Wallboard,
-    wiki::{self, side::Side},
+    wiki::{self, present::Presenter, side::Side},
 };
 
 // Settings the app keeps in the local copy, as JSON lists of board ids.
@@ -437,6 +437,8 @@ pub struct Shell {
     copied_at: Option<DateTime<Utc>>,
     /// It takes the place of everything else in the window.
     pub(crate) wallboard: Option<Entity<Wallboard>>,
+    /// The same for a page.
+    pub(crate) presenting: Option<Entity<Presenter>>,
     /// What the status bar shows now, to redraw only when it changes.
     status_text: String,
     /// Draws the sidebar, and keeps that until the shell changes.
@@ -478,6 +480,11 @@ pub struct Shell {
 impl EventEmitter<ShellEvent> for Shell {}
 
 impl Shell {
+    /// A wallboard or a page that someone presents fills the window. It is for everyone in the room.
+    pub(crate) fn is_covered(&self) -> bool {
+        self.wallboard.is_some() || self.presenting.is_some()
+    }
+
     pub fn new(
         session: Session,
         store: Store,
@@ -504,7 +511,7 @@ impl Shell {
         let active = cx.observe_window_activation(window, |this, window, cx| {
             this.window_active(window.is_window_active(), cx);
             if let Some(sync) = &this.sync {
-                let is_seen = window.is_window_active() || this.wallboard.is_some();
+                let is_seen = window.is_window_active() || this.is_covered();
                 sync.send(Command::Focused(is_seen));
             }
         });
@@ -520,6 +527,12 @@ impl Shell {
         let lost = cx.on_focus_lost(window, |this, window, cx| {
             if let Some(wallboard) = &this.wallboard {
                 return wallboard.read(cx).focus.clone().focus(window, cx);
+            }
+            // What is above it in the window, such as a picture, gives it back by itself.
+            if let Some(presenter) = &this.presenting
+                && !window.has_active_dialog(cx)
+            {
+                return presenter.read(cx).focus(cx).focus(window, cx);
             }
             // GPUI Kit keeps it in there, or gives it back once the one above it is gone.
             if window.has_active_dialog(cx) {
@@ -734,6 +747,7 @@ impl Shell {
             synced_at: None,
             copied_at,
             wallboard: None,
+            presenting: None,
             going_on: None,
             versions: RefCell::default(),
             _tasks: [listening, ticking],
@@ -3000,6 +3014,12 @@ impl Render for Shell {
             return div()
                 .size_full()
                 .child(wallboard.clone())
+                .into_any_element();
+        }
+        if let Some(presenter) = &self.presenting {
+            return div()
+                .size_full()
+                .child(presenter.clone())
                 .into_any_element();
         }
         let sidebar = resizable_panel()

@@ -6,8 +6,8 @@ use crate::{
     shell::Shell,
     shortcuts::Group,
     wiki::{
-        comparison, create, database, edit, inline, links, page_files, side, tree_drag, usual_keys,
-        watching,
+        comparison, create, database, edit, inline, links, page_files, present, side, tree_drag,
+        usual_keys, watching,
     },
 };
 
@@ -26,6 +26,7 @@ pub const KEYS: &[Keys] = &[
     links::KEYS,
     edit::KEYS,
     page_files::KEYS,
+    present::KEYS,
     inline::KEYS,
     super::make_item::KEYS,
     comparison::KEYS,

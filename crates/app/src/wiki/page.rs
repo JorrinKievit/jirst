@@ -1027,6 +1027,39 @@ impl PageView {
         !self.reader.read(cx).blocks().is_empty()
     }
 
+    /// Whether someone changes the text here and has to publish that.
+    pub fn is_edited(&self) -> bool {
+        let is_live = self.about.as_ref().is_some_and(|it| it.content.live);
+        self.editor.is_some() && !is_live
+    }
+
+    /// Whether there is a text for presenter mode, as it is now.
+    pub fn can_present(&self, cx: &App) -> bool {
+        let is_text = self.history.is_none() && self.database.is_none() && !self.is_edited();
+        is_text && self.about.is_some() && self.has_words(cx)
+    }
+
+    /// What the text needs in presenter mode: no comments, and nothing for whoever reads alone.
+    pub(super) fn around_presented(&self, cx: &Context<Self>) -> Rc<Around> {
+        let around = around(
+            &self.shell,
+            self.place,
+            &self.site,
+            &self.copy,
+            self.jira.clone(),
+            &self.titles,
+            &self.files,
+            &self.media,
+            cx,
+        );
+        Rc::new(Around {
+            macros: Some(self.macros.clone()),
+            beside: None,
+            on_heading: None,
+            ..around
+        })
+    }
+
     pub fn has_loaded(&self) -> bool {
         self.text.is_some()
     }
@@ -1042,6 +1075,14 @@ impl PageView {
     /// The time of the version on the screen.
     pub fn version_at(&self) -> Option<DateTime<Utc>> {
         Some(self.text.as_ref()?.version?.at)
+    }
+
+    /// Shows what someone else published to people who can't choose that, because it is presented.
+    pub(super) fn take_newer(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.newer.take() {
+            self.show_text(text, cx);
+            cx.notify();
+        }
     }
 
     /// Shows what someone else published. The block at the top of the window stays there.

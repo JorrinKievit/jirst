@@ -28,6 +28,9 @@ pub(crate) const BETWEEN: Pixels = px(24.);
 pub(crate) struct Widths {
     pub text: Pixels,
     pub room: Pixels,
+    page: Width,
+    /// How much larger everything is than usual.
+    scale: f32,
 }
 
 impl Widths {
@@ -41,6 +44,18 @@ impl Widths {
         Widths {
             text: text.min(room),
             room,
+            page,
+            scale: 1.,
+        }
+    }
+
+    /// For a text that is drawn larger, in the same view.
+    pub fn scaled(self, scale: f32) -> Widths {
+        let usual = Widths::new(Pixels::MAX, self.page).text;
+        Widths {
+            text: (usual * scale).min(self.room),
+            scale,
+            ..self
         }
     }
 
@@ -54,7 +69,7 @@ impl Widths {
             }
             Block::Table { look, .. } | Block::Layout { look, .. } => {
                 let size = look.size.filter(|size| *size >= 1.);
-                size.map_or_else(|| self.of_look(look), px)
+                size.map_or_else(|| self.of_look(look), |it| px(it * self.scale))
             }
             Block::Code { look, .. } | Block::Expand { look, .. } | Block::Card { look, .. } => {
                 self.of_look(look)
@@ -69,8 +84,8 @@ impl Widths {
     pub fn of_look(self, look: &Look) -> Pixels {
         let wanted = match look.width {
             Width::Text => self.text,
-            Width::Wide => WIDE,
-            Width::Full => FULL,
+            Width::Wide => WIDE * self.scale,
+            Width::Full => FULL * self.scale,
         };
         wanted.min(self.room).max(self.text)
     }

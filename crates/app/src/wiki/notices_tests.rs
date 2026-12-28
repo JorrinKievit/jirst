@@ -448,6 +448,20 @@ fn on_the_desktop(cx: &mut TestAppContext) {
     assert_eq!(desktop(&mut app), []);
     assert_eq!(unread(&mut app), (0, 1));
 
+    // While someone presents it, the message is for later, and not for the room.
+    with(&mut app, |shell, window, cx| {
+        let page = shell.open_page().unwrap();
+        shell.start_presenting(page, window, cx);
+        assert!(shell.presenting.is_some());
+    });
+    let hidden = notice("task:3:a", 3, News::Task, "Not for the room", 0);
+    come_in(&mut app, &[hidden], false);
+    assert_eq!(desktop(&mut app), []);
+    assert_eq!(unread(&mut app), (0, 2));
+    with(&mut app, |shell, window, cx| {
+        shell.end_presenting(window, cx)
+    });
+
     // And away from it, coming back is reading it.
     leave_window(&mut app);
     let last = notice("task:4:b", 4, News::Task, "And the dates", 0);
@@ -455,7 +469,7 @@ fn on_the_desktop(cx: &mut TestAppContext) {
     assert_eq!(desktop(&mut app).len(), 1);
     with(&mut app, |_, window, _| window.activate_window());
     settle(&mut app);
-    assert_eq!(unread(&mut app), (0, 1));
+    assert_eq!(unread(&mut app), (0, 2));
     assert_eq!(desktop(&mut app), []);
 }
 

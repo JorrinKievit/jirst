@@ -877,6 +877,8 @@ impl Shell {
     }
 
     fn show(&mut self, mut to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        // It would be behind that, such as after a press on a person in the page.
+        self.end_presenting(window, cx);
         let crossing = (self.screens.side() != to.side).then(|| self.leave_side(&to, window, cx));
         let is_other = self.current_board() != to.board.as_deref();
         // It is about a card of that board, or it would hide the new screen.

@@ -2013,6 +2013,17 @@ pub(super) fn content(doc: &Value) -> &[Value] {
     doc["content"].as_array().map_or(&[], Vec::as_slice)
 }
 
+/// Which part of a document a block of the reading view is from.
+fn part_at(doc: &Value, mut block: usize) -> usize {
+    let part = counts(content(doc)).position(|count| {
+        let is_in = block < count;
+        block = block.saturating_sub(count);
+        is_in
+    });
+    // Below the text.
+    part.unwrap_or(content(doc).len().saturating_sub(1))
+}
+
 /// Where a part of one version is in another one: the nearest that is the same, or else the same
 /// number.
 fn same_part(from: &Value, at: usize, to: &Value) -> usize {
@@ -2227,15 +2238,27 @@ impl PageView {
     fn place_in(&self, doc: &Value, cx: &App) -> Option<(usize, Pixels)> {
         let shown = &self.text.as_ref()?.doc;
         let (row, top) = first_in_view(self.reader.read(cx).list(), 1)?;
-        let mut block = row - 1;
-        let part = counts(content(shown)).position(|count| {
-            let is_in = block < count;
-            block = block.saturating_sub(count);
-            is_in
+        Some((same_part(shown, part_at(shown, row - 1), doc), top))
+    }
+
+    /// Brings a row of the text to the top, where 0 is what is above it. Also in an open editor.
+    pub(super) fn go_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        let place = gpui_kit::ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        };
+        self.go_to_place(place, cx);
+        let (Some(editor), Some(shown)) = (&self.editor, &self.text) else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let part = row
+            .checked_sub(1)
+            .map(|block| same_part(&shown.doc, part_at(&shown.doc, block), &editor.known.doc));
+        editor.text.clone().update(cx, |text, cx| match part {
+            Some(part) => text.bring_to_top(part, cx),
+            None => text.go_to_top(cx),
         });
-        // Below the text.
-        let part = part.unwrap_or(content(shown).len().saturating_sub(1));
-        Some((same_part(shown, part, doc), top))
     }
 
     /// The editor is done, and stored what it had. Reading goes on in the same place.

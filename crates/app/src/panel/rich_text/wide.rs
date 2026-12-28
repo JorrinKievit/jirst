@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use jirst_core::adf::{self, Align, Block};
 
-use super::{Draw, cell, places, reader::Reader};
+use super::{Draw, cell, places, reader::Reader, scale};
 use crate::theme::{ActiveRoles, chosen_background};
 
 /// The narrowest column, unless someone made it narrower.
@@ -74,15 +74,19 @@ impl Draw<'_> {
         else {
             return div().into_any_element();
         };
+        let scale = scale(self.window);
         let room = match look.size.filter(|size| *size >= 1.) {
-            Some(size) => room.min(px(size)),
+            Some(size) => room.min(px(size * scale)),
             None => room,
         };
         let before = if *numbered { NUMBERS } else { 0. };
-        let given: Vec<_> = columns
+        let given = columns
             .iter()
-            .map(|at| given.get(*at).copied().unwrap_or(0.))
-            .collect();
+            .map(|at| given.get(*at).copied().unwrap_or(0.));
+        // Larger letters need wider columns, but not so wide that the table has to scroll.
+        let taken: f32 = given.clone().filter(|it| it.is_finite() && *it > 0.).sum();
+        let scale = scale.min((f32::from(room) - before - 1.) / taken).max(1.);
+        let given: Vec<_> = given.map(|width| width * scale).collect();
         // The line at the left is one pixel.
         let widths = widths(
             &given,
