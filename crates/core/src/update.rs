@@ -154,7 +154,11 @@ impl Place {
             let app = program.ancestors().nth(3)?;
             return (app.extension()? == "app").then(|| Place(app.into()));
         }
-        env::var_os("APPIMAGE").map(|it| Place(it.into()))
+        // Jirst taken out of its AppImage can be started by another one, such as that of an editor.
+        let inside = fs::canonicalize(env::var_os("APPDIR")?).ok()?;
+        let program = env::current_exe().ok()?;
+        let place = env::var_os("APPIMAGE")?;
+        program.starts_with(inside).then(|| Place(place.into()))
     }
 
     /// Whether another program can go in the place of this one.
@@ -213,6 +217,8 @@ impl Updates {
     fn get(&self, address: &str) -> Result<ureq::Body, UpdateError> {
         match self.agent.get(address).call() {
             Ok(answer) => Ok(answer.into_body()),
+            // GitHub has a problem, or got too many questions. That passes.
+            Err(ureq::Error::StatusCode(429 | 500..)) => Err(UpdateError::NoConnection),
             Err(ureq::Error::StatusCode(_)) => Err(UpdateError::Answer),
             Err(_) => Err(UpdateError::NoConnection),
         }
@@ -365,9 +371,8 @@ fn replace(file: &Path, place: &Place) -> Result<(), UpdateError> {
     place.can_change()?;
     let folder = place.0.parent().unwrap_or(Path::new("/"));
     // Next to it, because only then is a rename one step.
-    let (fresh, old) = (folder.join(".Jirst-new"), folder.join(".Jirst-old.app"));
+    let fresh = folder.join(".Jirst-new");
     let _ = fs::remove_dir_all(&fresh);
-    let _ = fs::remove_dir_all(&old);
     let unpacked = Command::new("/usr/bin/ditto")
         .args(["-x", "-k"])
         .args([file, &fresh])
@@ -375,23 +380,30 @@ fn replace(file: &Path, place: &Place) -> Result<(), UpdateError> {
         .map_err(UpdateError::Place)?;
     let app = fresh.join("Jirst.app");
     let done = if unpacked.success() && app.join("Contents/MacOS/jirst").is_file() {
-        swap(&app, &place.0, &old).map_err(UpdateError::Place)
+        // On the disk first, for when the power goes.
+        rustix::fs::sync();
+        swap(&app, &place.0).map_err(UpdateError::Place)
     } else {
         Err(UpdateError::NotOurs)
     };
+    // The old one is in there now.
     let _ = fs::remove_dir_all(&fresh);
     done?;
-    let _ = fs::remove_dir_all(&old);
     start(Command::new("/usr/bin/open").arg("-n").arg(&place.0))
 }
 
-/// The old one comes back when the new one can't have its place.
-#[cfg(any(target_os = "macos", test))]
-fn swap(fresh: &Path, place: &Path, old: &Path) -> io::Result<()> {
-    fs::rename(place, old)?;
-    fs::rename(fresh, place).inspect_err(|_| {
-        let _ = fs::rename(old, place);
-    })
+/// Has them change places in one step, so there is always a Jirst.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn swap(fresh: &Path, place: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    Ok(renameat_with(
+        CWD,
+        fresh,
+        CWD,
+        place,
+        RenameFlags::EXCHANGE,
+    )?)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -404,6 +416,8 @@ fn replace(file: &Path, place: &Place) -> Result<(), UpdateError> {
     let put = || {
         fs::copy(file, &fresh)?;
         fs::set_permissions(&fresh, fs::Permissions::from_mode(0o755))?;
+        // Otherwise a power cut can leave half a program.
+        File::open(&fresh)?.sync_all()?;
         fs::rename(&fresh, &place.0)
     };
     put().map_err(|error| {

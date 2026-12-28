@@ -53,6 +53,8 @@ def stop(program):
 def main():
     program, name = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2]
     text = feed.feed("99.0.0", "2026-12-28", "### New\n- **Boats.** They float", [name])
+    # Jirst and the installer have no use for it.
+    del os.environ["RELEASE_KEY"]
 
     class Releases(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

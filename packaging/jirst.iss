@@ -39,9 +39,31 @@ Filename: "{app}\jirst.exe"; Description: "Start Jirst"; Flags: nowait postinsta
 Filename: "{app}\jirst.exe"; Flags: nowait; Check: IsUpdate
 
 [Code]
+var
+  IsIn: Boolean;
+
 function IsUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    IsIn := True;
+end;
+
+{ An update that didn't go in says nothing here. The old Jirst comes back and says it. }
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if IsUpdate and not IsIn then
+  try
+    Exec(ExpandConstant('{app}\jirst.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  except
+    Log('There is no Jirst to start');
+  end;
 end;
 
 { Windows doesn't let anyone write to a program that runs. }

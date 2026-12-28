@@ -734,6 +734,23 @@ fn steps_by_name() {
         let error = update(&mut db, &OLD);
         assert!(matches!(error, Err(StoreError::NewerLayout)));
     }
+    // On a full disk the copy makes room for the change. Here there is no room for that either.
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = DbKey::random()
+        .unwrap()
+        .connect(&dir.path().join("a.db"))
+        .unwrap();
+    update(&mut db, &OLD).unwrap();
+    let pages: i64 = db
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    db.pragma_update(None, "max_page_count", pages).unwrap();
+    const BIG: (&str, &str) = ("b2", "CREATE TABLE c AS SELECT zeroblob(100000) AS x;");
+    let error = update(&mut db, &[OLD[0], feature(&[B, BIG])]);
+    assert!(matches!(error, Err(StoreError::Sqlite(_))), "{error:?}");
+    assert!(!dir.path().join("a.db-before-update").exists());
+    update(&mut db, &OLD).unwrap();
+
     let names = || FEATURES.iter().flat_map(|it| it.steps).map(|it| it.0);
     let different: std::collections::HashSet<_> = names().collect();
     assert_eq!(different.len(), names().count(), "two steps have one name");

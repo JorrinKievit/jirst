@@ -391,13 +391,30 @@ pub(crate) const OLD_LAYOUT: &str = "-before-update";
 /// `change` is what holds others off, and has done nothing yet. [`empty_the_log`] comes first.
 ///
 /// Without room on the disk there is no copy, and Jirst goes on: the change happens as a whole or
-/// not at all.
-pub(crate) fn keep_old(change: &Connection) {
+/// not at all. `has_room` is what [`with_old_kept`] gives.
+pub(crate) fn keep_old(change: &Connection, has_room: bool) {
     if let Some(path) = change.path().filter(|it| !it.is_empty()) {
         let old = format!("{path}{OLD_LAYOUT}");
-        if std::fs::copy(path, &old).is_err() {
+        // With something in the log, because another connection was reading, the file isn't all.
+        let log = std::fs::metadata(format!("{path}-wal"));
+        let is_whole = log.map_or(true, |it| it.len() == 0);
+        if !has_room || !is_whole || std::fs::copy(path, &old).is_err() {
             let _ = std::fs::remove_file(&old);
         }
+    }
+}
+
+/// Changes the layout, and does it again without [`keep_old`] when the disk is too full for both.
+pub(crate) fn with_old_kept<T>(
+    mut change: impl FnMut(bool) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    match change(true) {
+        Err(StoreError::Sqlite(error))
+            if error.sqlite_error_code() == Some(ErrorCode::DiskFull) =>
+        {
+            change(false)
+        }
+        done => done,
     }
 }
 
@@ -456,6 +473,10 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path, key: &DbKey) -> Result<Store, StoreError> {
+        with_old_kept(|has_room| Store::open_once(path, key, has_room))
+    }
+
+    fn open_once(path: &Path, key: &DbKey, has_room: bool) -> Result<Store, StoreError> {
         let mut db = key.connect(path)?;
         wait_for_others(&mut db)?;
         // One change of an edit takes more than the usual 16, and then each is read again and again.
@@ -475,7 +496,7 @@ impl Store {
             // Read again, because another connection can have done it in the meantime.
             let found = layout(&change)?;
             if (1..LAYOUT).contains(&found) {
-                keep_old(&change);
+                keep_old(&change, has_room);
             }
             if found < 1 {
                 change.execute_batch(LAYOUT_1)?;
@@ -2000,7 +2021,10 @@ mod tests {
         // Opening it again changes nothing, so the copy stays the old one.
         drop(Store::open(&path, &key).unwrap());
         assert_eq!(layout(&key.connect(&kept).unwrap()), 3);
+        // "Copy again" leaves it, because what someone hadn't sent is still in there.
         crate::session::delete_copy(&path).unwrap();
+        assert!(kept.exists());
+        crate::session::delete_with_old(&path).unwrap();
         assert!(!kept.exists());
     }
 

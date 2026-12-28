@@ -189,16 +189,23 @@ fn a_file_that_changed_on_the_disk() {
     assert_eq!(left(&fake), 0);
 }
 
+#[cfg(unix)]
 #[test]
-fn the_old_one_comes_back() {
+fn the_old_one_stays_until_the_new_one_is_there() {
     let dir = tempfile::tempdir().unwrap();
-    let [fresh, place, old] = ["fresh", "place", "old"].map(|it| dir.path().join(it));
-    fs::write(&place, "old").unwrap();
-    assert!(swap(&fresh, &place, &old).is_err());
-    assert_eq!(fs::read(&place).unwrap(), b"old");
-    fs::write(&fresh, "new").unwrap();
-    swap(&fresh, &place, &old).unwrap();
-    assert_eq!(fs::read(&place).unwrap(), b"new");
+    let [fresh, place] = ["fresh", "place"].map(|it| dir.path().join(it));
+    let program = |app: &Path| fs::read_to_string(app.join("program")).unwrap();
+    fs::create_dir(&place).unwrap();
+    fs::write(place.join("program"), "old").unwrap();
+    assert!(swap(&fresh, &place).is_err());
+    assert_eq!(program(&place), "old");
+    fs::create_dir(&fresh).unwrap();
+    fs::write(fresh.join("program"), "new").unwrap();
+    swap(&fresh, &place).unwrap();
+    assert_eq!(
+        (program(&place), program(&fresh)),
+        ("new".into(), "old".into())
+    );
 }
 
 #[cfg(target_os = "linux")]

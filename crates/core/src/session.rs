@@ -109,9 +109,9 @@ impl Session {
     /// Deletes everything of this account that is encrypted with its key: both local copies and
     /// the attachments.
     pub fn delete_copies(&self) -> io::Result<()> {
-        delete_copy(&self.files_path())?;
-        delete_copy(&self.wiki_path())?;
-        delete_copy(&self.db_path)
+        delete_with_old(&self.files_path())?;
+        delete_with_old(&self.wiki_path())?;
+        delete_with_old(&self.db_path)
     }
 }
 
@@ -267,9 +267,19 @@ pub fn sign_out(dir: &Path, secrets: &dyn Secrets, session: Session) -> Result<(
     Ok(())
 }
 
-/// Deletes one encrypted file, so it can be made again.
+/// Deletes one encrypted file, so it can be made again. What it was before an update stays, because
+/// edits that Jira doesn't have can be in there.
 pub fn delete_copy(db_path: &Path) -> io::Result<()> {
-    for suffix in ["", "-wal", "-shm", crate::store::OLD_LAYOUT] {
+    delete_ending(db_path, &["", "-wal", "-shm"])
+}
+
+pub(crate) fn delete_with_old(db_path: &Path) -> io::Result<()> {
+    delete_copy(db_path)?;
+    delete_ending(db_path, &[crate::store::OLD_LAYOUT])
+}
+
+fn delete_ending(db_path: &Path, suffixes: &[&str]) -> io::Result<()> {
+    for suffix in suffixes {
         let mut path = db_path.as_os_str().to_owned();
         path.push(suffix);
         delete_file(Path::new(&path))?;

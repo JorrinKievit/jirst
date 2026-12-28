@@ -298,8 +298,8 @@ impl Jirst {
         let Some(updater) = updates::of(cx) else {
             return;
         };
-        if !shell.update(cx, |shell, cx| shell.can_save(cx)) {
-            let error = "Jirst can't save to its local copy now, so it didn't start again.";
+        if let Err(reason) = shell.update(cx, |shell, cx| shell.can_save(cx)) {
+            let error = format!("Jirst didn't start again. {reason}");
             return window.push_notification(Notification::error(error).stays(), cx);
         }
         self.close(shell, cx);

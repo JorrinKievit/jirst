@@ -3,8 +3,11 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{self, Write},
     mem,
     ops::Range,
+    path::Path,
     rc::Rc,
     sync::{Arc, PoisonError, RwLock},
     time::Duration,
@@ -1149,10 +1152,23 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether the local copy takes something now.
-    pub(crate) fn can_save(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Whether [`Shell::close`] can save everything now, or why not. What is open stays open.
+    pub(crate) fn can_save(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.panel.update(cx, |panel, cx| panel.check_open(cx))?;
+        let all_work = self.screens.hidden_all_work();
+        let all_work = all_work.map(|it| it.read(cx).table().clone());
+        let lists = self.screens.lists().into_iter();
+        let lists: Vec<_> = lists.map(|it| it.read(cx).table().clone()).collect();
+        for table in all_work.into_iter().chain(lists) {
+            table.update(cx, |table, cx| table.check_open(cx))?;
+        }
+        let folder = self.session.db_path.parent().unwrap_or(Path::new("."));
+        has_room(folder).map_err(|_| "There isn't enough room on the disk to save.")?;
         self.set("app.can_save", "true", cx);
-        !matches!(self.status, Status::CopyFailed { .. })
+        match &self.status {
+            Status::CopyFailed { reason } => Err(reason.clone()),
+            _ => Ok(()),
+        }
     }
 
     /// Whether the open screen can fill the window.
@@ -3342,6 +3358,18 @@ impl Render for Shell {
             .children(self.floating(window, cx))
             .into_any_element()
     }
+}
+
+/// Whether far more fits on the disk than someone can have typed. What [`Shell::close`] writes goes
+/// to several places, and none of them can still say that it failed.
+fn has_room(folder: &Path) -> io::Result<()> {
+    let probe = folder.join("room");
+    let done = File::create(&probe).and_then(|mut file| {
+        let part = vec![1; 1024 * 1024];
+        (0..32).try_for_each(|_| file.write_all(&part))
+    });
+    let _ = fs::remove_file(&probe);
+    done
 }
 
 #[cfg(test)]

@@ -42,7 +42,7 @@ Whoever changes something that people notice adds a line under "Next" in the sam
 | Windows | an installer for one user, without administrator rights | the same installer, without questions |
 | Linux, x86-64 | one AppImage | the new file takes the place of the old one |
 
-The key that signs is a secret of the workflow, and only jobs that sign or try an update get it. No workflow with secrets runs for pull requests. The owner keeps a copy of the key: without it, installed copies can never be updated again.
+The key that signs is a secret of the GitHub environment `release`, which only `main` and version tags can use, and only jobs that sign or try an update get it. No workflow with secrets runs for pull requests. The owner keeps a copy of the key: without it, installed copies can never be updated again.
 
 ## An update
 

@@ -44,7 +44,7 @@ fn editions(text: &str) -> Vec<Edition> {
     let parts = text.split("\n## ").skip(1);
     let editions = parts.map(|part| {
         let (head, notes) = part.split_once('\n').unwrap_or((part, ""));
-        let (version, date) = head.split_once(' ').unwrap_or((head, ""));
+        let (version, date) = head.trim_end().split_once(' ').unwrap_or((head, ""));
         Edition {
             version: version.parse().ok(),
             date: date.trim_matches(['(', ')']).parse().ok(),
@@ -109,6 +109,8 @@ mod tests {
     fn reads_versions() {
         let text = "# What's new\n\nFor writers.\n\n## Next\n\n## 0.10.0 (2026-12-28)\n\nTwo\nlines.\n\n### New\n\
                     - **Boats.** They float\n- Oars\n\n### Fixed\n\n## 0.9.0 (2026-12-01)\n### Better\n- Sails\n";
+        // As Git writes it on Windows.
+        assert_eq!(editions(&text.replace('\n', "\r\n")), editions(text));
         let all = editions(text);
         assert_eq!(all.len(), 2, "without the empty one: {all:?}");
         assert_eq!(all[0].version, Some(Version::new(0, 10, 0)));

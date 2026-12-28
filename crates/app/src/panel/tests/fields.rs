@@ -363,6 +363,10 @@ fn half_typed(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "edit-customfield_20"));
     assert!(!is_on_screen(&mut app, "edit-customfield_22"));
     assert!(has(&mut app, "Boats. Enter a number"));
+    // A restart for an update doesn't happen then.
+    let can_save = app.shell().update(app.cx, |shell, cx| shell.can_save(cx));
+    assert!(can_save.is_err());
+    assert!(is_on_screen(&mut app, "edit-customfield_20"));
     // Another work item, or closing, says that it isn't saved.
     panel(&mut app).update(app.cx, |panel, cx| panel.close(cx));
     app.settle();

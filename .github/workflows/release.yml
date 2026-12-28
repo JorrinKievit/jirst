@@ -9,7 +9,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  # One release at a time, so that an older one can't end as the newest.
+  group: release-${{ startsWith(github.ref, 'refs/tags/') && 'tag' || github.ref }}
 env:
   CARGO_TERM_COLOR: always
 jobs:
@@ -96,6 +97,8 @@ jobs:
         os: [macos-latest, windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    # Only main and version tags get the key.
+    environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,11 +107,15 @@ jobs:
         with:
           name: ${{ matrix.os }}
           path: dist
+      # What comes from elsewhere runs before the key is there.
+      - if: runner.os == 'macOS'
+        run: brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+      - if: runner.os == 'Linux'
+        run: packaging/linux-needs.sh run
       - if: runner.os == 'macOS'
         env:
           RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
         run: |
-          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           mkdir -p "$HOME/Applications"
           hdiutil attach -quiet -nobrowse -mountpoint /tmp/image dist/Jirst-mac-arm64.dmg
@@ -130,15 +137,15 @@ jobs:
           # A build computer has no FUSE.
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          packaging/linux-needs.sh run
           mkdir -p "$HOME/apps" && cp dist/Jirst-linux-x64.AppImage "$HOME/apps/" && chmod +x "$HOME/apps/Jirst-linux-x64.AppImage"
           xvfb-run --auto-servernum python3 packaging/try_update.py "$HOME/apps/Jirst-linux-x64.AppImage" Jirst-linux-x64.AppImage
 
   publish:
     needs: [check, test, build, update]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: release
     permissions:
       contents: write
     env:
@@ -158,5 +165,10 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Of a run that stopped halfway.
+          if [[ $(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null) == true ]]; then
+            gh release delete "v$VERSION" --yes
+          fi
           gh release create "v$VERSION" --draft --verify-tag --title "Jirst $VERSION" --notes-file dist/notes.md dist/Jirst-* dist/latest.json
-          gh release edit "v$VERSION" --draft=false --latest
+          newest=$({ echo "v$VERSION"; gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName'; } | sort -V | tail -1)
+          gh release edit "v$VERSION" --draft=false --latest=$([[ $newest == "v$VERSION" ]] && echo true || echo false)
