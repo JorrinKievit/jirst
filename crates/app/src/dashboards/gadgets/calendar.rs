@@ -24,6 +24,7 @@ use crate::{
     dashboards::{both, gadget::GadgetFrame},
     theme::ActiveRoles,
     ui::Hint,
+    window_tabs::opens::*,
 };
 
 /// Always this many, so nothing moves from month to month.
@@ -230,7 +231,7 @@ fn cell(
         if let [one] = &versions[..] {
             let one = one.clone();
             let button = button.tooltip(names);
-            let button = button.on_click(move |_, window, cx| open(&one, window, cx));
+            let button = button.on_open(move |_, window, cx| open(&one, window, cx));
             return Follow::new(id, button, around).into_any_element();
         }
         let menu =

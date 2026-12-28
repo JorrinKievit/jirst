@@ -46,6 +46,7 @@ use crate::{
     panel::rich_text::AtBottom,
     theme::ActiveRoles,
     ui::{Lozenge, Priority, StatusCategory, WorkType, name, person},
+    window_tabs::opens::*,
 };
 
 /// The column with the work type, key and summary. Every table has it.
@@ -543,7 +544,7 @@ impl TableDelegate for Rows {
                 .cursor_pointer()
                 .hover(|line| line.underline())
                 .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                .on_click(press)
+                .on_open(press)
                 .child(cell.draw(&it.key, is_narrow, cx))
                 .into_any_element();
         }

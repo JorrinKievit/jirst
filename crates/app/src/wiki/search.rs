@@ -43,6 +43,7 @@ use crate::{
     space::views::{Called, Chosen, Views},
     theme::ActiveRoles,
     ui::{chosen, name, notes_below, problem, search_icon, web_link},
+    window_tabs::Away,
 };
 
 /// The setting with what someone looked for last. The Confluence copy can't have it, because
@@ -643,7 +644,27 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.go(Screen::Wiki(WikiScreen::Search), window, cx);
+        let screen = Screen::Wiki(WikiScreen::Search);
+        let is_here = self
+            .screens
+            .here
+            .as_ref()
+            .is_some_and(|it| it.screen == screen);
+        if let Some(how) = self.asks_for_tab().filter(|_| !is_here) {
+            let to = Away::at(self.spot_of(screen).0).with_wiki_search(filters);
+            return self.open_tab(to, how, window, cx);
+        }
+        self.go(screen, window, cx);
+        self.show_wiki_search(filters, window, cx);
+    }
+
+    /// Has the page "Search" that is open look for this.
+    pub(crate) fn show_wiki_search(
+        &mut self,
+        filters: Option<Filters>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let view = self.screens.view().and_then(|it| it.downcast().ok());
         let Some(page): Option<Entity<SearchPage>> = view else {
             return;

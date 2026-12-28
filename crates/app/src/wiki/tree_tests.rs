@@ -692,7 +692,8 @@ fn beside(cx: &mut TestAppContext) {
     focus(&mut app);
     press(&mut app, "secondary-enter");
     app.settle();
-    assert_eq!(side(&mut app), (Some(2), 1));
+    let tabs = |app: &mut TestApp| with(app, |shell, _, _| shell.screens.window.count());
+    assert_eq!((side(&mut app), tabs(&mut app)), ((Some(2), 0), 2));
     // The overview is a page as well.
     press(&mut app, "home");
     press(&mut app, "alt-enter");
@@ -710,12 +711,14 @@ fn beside(cx: &mut TestAppContext) {
     let waiting = side(&mut app).1;
     let secondary = app.cx.read(Modifiers::secondary_key);
     click(&mut app, "tree-row-2", secondary);
-    assert_eq!(side(&mut app), (Some(1), waiting + 1));
+    assert_eq!((side(&mut app), tabs(&mut app)), ((Some(1), waiting), 2));
+    click(&mut app, "tree-row-1", secondary);
+    assert_eq!(tabs(&mut app), 3);
     app.window(|window, cx| window.right_click("tree-row-overview", cx));
     app.settle();
     crate::board::tests::click_in_menu(&mut app, "Open behind side panel");
     app.settle();
-    assert_eq!(side(&mut app), (Some(1), waiting + 2));
+    assert_eq!(side(&mut app), (Some(1), waiting + 1));
     assert_eq!(here(&mut app), screen("6"));
 }
 

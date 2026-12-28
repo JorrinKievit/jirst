@@ -34,6 +34,20 @@ impl Kind {
 }
 
 impl Row {
+    /// Whether it opens something that can be in a tab.
+    pub(super) fn opens(&self) -> bool {
+        matches!(
+            self,
+            Row::Item(_)
+                | Row::Board(_)
+                | Row::Go(_)
+                | Row::Filter(_)
+                | Row::Link(_)
+                | Row::Found(..)
+                | Row::Search(_)
+        )
+    }
+
     /// Whether it can open at the side.
     pub(super) fn opens_beside(&self) -> bool {
         matches!(self, Row::Found(..) | Row::Link(_))

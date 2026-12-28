@@ -1503,7 +1503,18 @@ impl PlanScreen {
         cx: &mut Context<Self>,
     ) {
         match event {
-            WorkTableEvent::Opened(id) => self.open_card(*id, false, window, cx),
+            WorkTableEvent::Opened(id) => {
+                let in_tab = self.shell.update(cx, |shell, cx| {
+                    let in_tab = shell.wants_tab();
+                    if in_tab {
+                        shell.open_item(*id, window, cx);
+                    }
+                    in_tab
+                });
+                if !in_tab.unwrap_or_default() {
+                    self.open_card(*id, false, window, cx);
+                }
+            }
             WorkTableEvent::Moved(id) => {
                 if self.card.is_some() {
                     self.open_card(*id, false, window, cx);
@@ -2181,7 +2192,8 @@ const MOVE_TO: &str = "Move to";
 pub(crate) const CHANGE_SPRINT: &str = "Change sprint";
 const OPEN_OUTSIDE: &str = "Open outside the plan";
 /// Those of every work item that a plan can keep.
-const IN_A_PLAN: [&str; 9] = [
+const IN_A_PLAN: [&str; 10] = [
+    crate::panel::menu::TO_TAB,
     crate::panel::menu::STATUS,
     crate::panel::menu::EDIT_FIELDS,
     crate::panel::menu::ASSIGN,
@@ -2565,6 +2577,12 @@ impl Shell {
         let is_open = |plan: &Plan| plan.state == PlanState::Active;
         let mut all = stored(&self.copy).into_iter();
         all.any(|(it, plan)| it == id && plan.is_ok_and(|it| is_open(&it)))
+    }
+
+    pub(crate) fn name_of_plan(&self, id: &str) -> Option<SharedString> {
+        let mut all = stored(&self.copy).into_iter();
+        let (_, plan) = all.find(|(it, _)| it == id)?;
+        Some(plan.ok()?.name.into())
     }
 
     /// The plans to go to, for the palette. Not the open one, and not those that are put away.

@@ -6,7 +6,17 @@ Whoever changes something that people notice adds a line under "Next". `scripts/
 ## Next
 
 ### New
+- **Tabs.** Ctrl+click (Cmd on a Mac) or middle click on a work item, board or page opens it in a tab behind the one you are in. With Shift you go there at once. Each tab keeps its place, its open panel and the comment you were writing, and your tabs are back after a restart
+- Keys for tabs as in a browser: Ctrl+T, Ctrl+W, Ctrl+Shift+T, Ctrl+Tab and Ctrl+1 to 9
+- Right-click a tab to pin or duplicate it, copy its link, or close the others, those before or after it, or all of them
+- Ctrl+Shift+A finds an open or closed tab, and Ctrl+Shift+Page Up and Page Down move the one you are in
+- Ctrl+Enter opens what the keyboard is on in a tab, such as a card, a row or a link
+- Choose where the tabs are in "Personal settings": in the title bar, next to Search, in a row of their own or in the sidebar
 - **Agents.** See them work on boards and work items, assign and mention them, and hear when they need you
+
+### Better
+- **Alt+click adds a card to the selection.** Ctrl+click did that before, and now opens the card in a tab. Shift+click still selects everything up to a card
+- In Confluence, Ctrl+click and Ctrl+Enter open a tab. "Open behind side panel" is in the menu of a link and of a page in the tree
 
 ### Fixed
 - A work item that you made just before completing a sprint or releasing a version now goes along with the rest

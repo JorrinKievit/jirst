@@ -34,6 +34,7 @@ use crate::{
     panel::day_text,
     theme::{ActiveRoles, left_behind},
     ui::{EpicLozenge, Lozenge, Priority, StatusCategory, WorkType, name, person},
+    window_tabs::opens::*,
 };
 
 /// From these widths a row has room for more than its summary, status and assignee.
@@ -564,7 +565,7 @@ impl BoardArea {
                 let ring = div().absolute().inset_0().border_2();
                 row.child(ring.border_color(roles.accent_text))
             })
-            .on_click(cx.listener(move |this, click, _, cx| this.click_row(id, click, cx)))
+            .on_open(cx.listener(move |this, click, _, cx| this.click_row(id, click, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |_, _, _, cx| cx.emit(BoardEvent::Menu(id))),

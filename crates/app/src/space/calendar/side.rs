@@ -36,6 +36,7 @@ use crate::{
     shortcuts::CARDS,
     theme::{ActiveRoles, ring},
     ui::{search_icon, section},
+    window_tabs::opens::*,
 };
 
 /// Jira shows the versions of at most this many other spaces.
@@ -378,7 +379,7 @@ impl Calendar {
                 edge.inset = true;
                 row.aria_active_descendant().shadow(vec![edge])
             })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_open(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_item(id, window, cx);
             }))
             .on_mouse_down(

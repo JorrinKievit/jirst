@@ -32,6 +32,7 @@ use crate::{
     shortcuts::LIST,
     theme::ActiveRoles,
     ui::{Hint, name, person, search_icon, section, stay_in_view},
+    window_tabs::opens::*,
 };
 
 const ROW: Pixels = px(40.);
@@ -274,7 +275,7 @@ impl Dashboards {
                     .truncate()
                     .child(name("name", it.name.clone())),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_open(cx.listener(move |this, _, window, cx| {
                 let (shell, to) = (this.shell.clone(), Screen::Dashboard(to_open.clone()));
                 // It draws this list, which is busy now.
                 window.defer(cx, move |window, cx| {

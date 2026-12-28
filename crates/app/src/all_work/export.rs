@@ -34,6 +34,7 @@ use jirst_core::{
     model::{Reference, WorkItem},
     query::{AnsweredBy, SYSTEM_FILTERS, ask_jira, write_csv},
     session::Session,
+    site::SiteUrl,
     store::Store,
 };
 use url::form_urlencoded::byte_serialize;
@@ -293,6 +294,12 @@ fn nameless(id: u64) -> WorkItem {
     }
 }
 
+/// The search in Jira.
+pub fn address(site: &SiteUrl, jql: &str) -> String {
+    let jql: String = byte_serialize(jql.as_bytes()).collect();
+    format!("{site}/issues/?jql={jql}")
+}
+
 impl AllWork {
     pub fn ticked(&self, cx: &App) -> Vec<u64> {
         self.table.read(cx).selected(cx)
@@ -352,9 +359,7 @@ impl AllWork {
 
     /// The search in Jira, for the other formats.
     fn search_url(&self) -> String {
-        let site = &self.session.credentials.site;
-        let jql: String = byte_serialize(self.search.jql.as_bytes()).collect();
-        format!("{site}/issues/?jql={jql}")
+        address(&self.session.credentials.site, &self.search.jql)
     }
 
     /// All fields start with the ones on screen, so what people look at comes first.

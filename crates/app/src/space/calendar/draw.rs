@@ -32,6 +32,7 @@ use crate::{
     shortcuts::CARDS,
     theme::{ActiveRoles, left_behind, lifted_shadow, ring},
     ui::{StatusCategory, chosen, search_icon},
+    window_tabs::opens::*,
 };
 
 /// The height of a line in a week, with the room below it.
@@ -836,7 +837,7 @@ impl Calendar {
                     .build(window, cx)
                 })
             })
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+            .on_open(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.open_entry(&to_open, click.position(), window, cx);
             }))

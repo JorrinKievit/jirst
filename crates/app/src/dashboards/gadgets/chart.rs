@@ -31,6 +31,7 @@ use crate::{
         frame::{Chart, Column, Look, Row, Section, roomy, sized},
     },
     theme::ActiveRoles,
+    window_tabs::opens::*,
 };
 
 /// So a gadget with a legend and the name of an axis still fits without scrolling.
@@ -342,7 +343,7 @@ fn row(
         .when(leads, |it| {
             it.cursor_pointer()
                 .hover(|it| it.bg(roles.hover))
-                .on_click(move |_, window, cx| to(window, cx))
+                .on_open(move |_, window, cx| to(window, cx))
         })
         .children(cells.collect::<Vec<_>>())
         .into_any_element()

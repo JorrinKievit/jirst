@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 use chrono::{Datelike, NaiveDate};
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    Role, SharedString,
+    MouseUpEvent, Role, SharedString,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -40,6 +40,7 @@ use crate::{
     board::card::{shown_key, summary},
     theme::{ActiveRoles, Roles, faded, lifted_shadow, raised_shadow, runs_out, stripes, tint_of},
     ui::{self, Paint, StatusCategory, bar_colour, card_colour},
+    window_tabs::InTab,
 };
 
 type Press = Box<dyn Fn(&MouseDownEvent, &mut gpui_kit::Window, &mut App)>;
@@ -375,6 +376,19 @@ impl Timeline {
             .role(Role::Row)
             .aria_label(words)
             .when(is_chosen, |line| line.aria_active_descendant());
+        let line = line.on_mouse_up(
+            MouseButton::Middle,
+            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                let (shell, how) = (this.shell.clone(), InTab::by_middle(event));
+                window.defer(cx, move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.in_tab(how, window, cx, |shell, window, cx| {
+                            shell.open_item(item, window, cx);
+                        });
+                    });
+                });
+            }),
+        );
         let line = line.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _, window, cx| {

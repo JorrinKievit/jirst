@@ -26,7 +26,7 @@ use jirst_core::{
 
 use super::{
     actions::run_on_page,
-    links::{How, Link, LinkMenu, OpenAtSide, OpenBehind, look_of},
+    links::{How, Link, LinkMenu, OpenAtSide, OpenInTab, look_of},
     page::{PageView, Trouble, Where, has_text},
     profile::{Tab, named},
     rows::{EDGE, row},
@@ -40,6 +40,7 @@ use crate::{
     shell::{Shell, ShellEvent, thousands},
     theme::{ActiveRoles, chosen_line},
     ui::{self, LONG_NAME, person},
+    window_tabs::InTab,
 };
 
 /// More of what is below a folder isn't listed here. The content tree has all of it.
@@ -164,7 +165,7 @@ pub(super) fn to_link(
             );
         }
     };
-    let (side, behind) = (beside(Beside::Side), beside(Beside::Behind));
+    let (side, tab) = (beside(Beside::Side), beside(Beside::Tab(InTab::Behind)));
     let (menu_link, pointer_link, link) = (link.clone(), link.clone(), link.clone());
     let menu = move |link: Link,
                      at,
@@ -193,7 +194,7 @@ pub(super) fn to_link(
     div()
         .id(id)
         .on_action(cx.listener(move |page, _: &OpenAtSide, window, cx| side(page, window, cx)))
-        .on_action(cx.listener(move |page, _: &OpenBehind, window, cx| behind(page, window, cx)))
+        .on_action(cx.listener(move |page, _: &OpenInTab, window, cx| tab(page, window, cx)))
         .on_action(cx.listener(move |page, _: &LinkMenu, window, cx| {
             menu(menu_link.clone(), below.get(), page, window, cx);
         }))

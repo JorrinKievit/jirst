@@ -29,6 +29,7 @@ use crate::{
     shell::{LocalCopy, Shell},
     theme::ActiveRoles,
     ui::section,
+    window_tabs::opens::*,
 };
 
 /// The setting with the reports that were opened, the last one first.
@@ -170,7 +171,7 @@ impl List {
                             ),
                     ),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_open(cx.listener(move |this, _, window, cx| {
                 if report == Report::Deployments {
                     return this.browse(cx);
                 }

@@ -53,6 +53,7 @@ pub struct Entry {
 
 type Several = fn(&mut Shell, Vec<u64>, &mut Window, &mut Context<Shell>);
 
+pub(crate) const TO_TAB: &str = "Open in a tab";
 // The palette asks what these need on a page of its own.
 pub const STATUS: &str = "Change status";
 pub const ASSIGN: &str = "Assign to";
@@ -418,6 +419,15 @@ pub fn entries() -> Vec<Entry> {
             several: None,
         },
         Entry {
+            name: TO_TAB,
+            group: Group::Share,
+            icon: IconName::AppWindow,
+            key: None,
+            shown: |_, _| true,
+            run: Shell::item_to_tab,
+            several: Some(Shell::open_item_tabs),
+        },
+        Entry {
             name: "Clone",
             group: Group::Whole,
             icon: IconName::CopyPlus,
@@ -586,12 +596,20 @@ impl Shell {
         let has_watchers = self.site_has(Store::has_watchers);
         all.retain(|entry| {
             (entry.shown)(&item, &may)
-                && (closed.is_none() || entry.group == Group::Share || entry.name == RESTORE)
+                && (closed.is_none()
+                    || entry.group == Group::Share
+                    || entry.name == RESTORE)
                 // Jira doesn't have it yet, so it has no key and no page.
                 && !(matches!(entry.group, Group::Share | Group::Whole)
                     && is_new(id)
                     && entry.name != crate::plan::REMOVE)
                 && match entry.name {
+                    // It has one already, or it is only in a plan.
+                    TO_TAB => {
+                        let here = self.screens.here.as_ref();
+                        let is_there = here.is_some_and(|it| it.item == Some(self.id_now(id)));
+                        !is_there && (!in_plan || self.item_in_jira(id).is_some())
+                    }
                     PARENT => in_plan || self.can_have_parent(&item),
                     LINK_PAGE => has_pages,
                     TO_ME => !is_mine,

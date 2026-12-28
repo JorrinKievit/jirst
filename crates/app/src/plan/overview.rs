@@ -50,6 +50,7 @@ use crate::{
     space::summary::{ROWS, Stops, WIDE, WithDates, in_words, quiet, tile},
     theme::{ActiveRoles, raised_shadow},
     ui::{Hint, chosen, if_long, name, title},
+    window_tabs::opens::*,
 };
 
 pub const READY: bool = true;
@@ -294,7 +295,7 @@ impl Overview {
                     .shadow(raised_shadow(cx))
                     .map(|card| match is_empty {
                         true => card.role(Role::Note),
-                        false => self.row(card, what, (0, 1), cx).on_click(cx.listener(
+                        false => self.row(card, what, (0, 1), cx).on_open(cx.listener(
                             move |this, _, window, cx| this.open(items.clone(), window, cx),
                         )),
                     })
@@ -484,7 +485,7 @@ impl Overview {
                         .child(words),
                 );
             self.row(row, "tops", (at, shown), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_open(cx.listener(move |this, _, window, cx| {
                     this.open(items.clone(), window, cx);
                 }))
                 .test_support()
@@ -555,7 +556,7 @@ impl Overview {
                 )
                 .child(div().flex_shrink_0().text_xs().child(words));
             self.row(row, "blockers", (at, shown), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_open(cx.listener(move |this, _, window, cx| {
                     this.open(items.clone(), window, cx);
                 }))
                 .test_support()
@@ -644,7 +645,7 @@ impl Overview {
                 true => row.role(Role::Note).test_support().into_any_element(),
                 false => self
                     .row(row, "capacity", (at, shown), cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_open(cx.listener(move |this, _, window, cx| {
                         this.open(items.clone(), window, cx);
                     }))
                     .test_support()
@@ -694,7 +695,7 @@ impl Overview {
                         .child(words),
                 );
             self.row(row, "teams", (at, shown), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_open(cx.listener(move |this, _, window, cx| {
                     this.open(items.clone(), window, cx);
                 }))
                 .test_support()

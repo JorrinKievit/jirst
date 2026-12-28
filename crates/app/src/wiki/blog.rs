@@ -56,6 +56,7 @@ use crate::{
     space::docs,
     theme::{ActiveRoles, ring},
     ui::{Hint, LONG_NAME, READING, person, section},
+    window_tabs::opens::*,
 };
 
 const MONTH: Pixels = px(44.);
@@ -677,7 +678,7 @@ impl BlogView {
             .aria_position_in_set(at)
             .when(has_ring, |it| it.aria_active_descendant())
             .test_support()
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+            .on_open(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
                 // The second click of a double-click belongs to the first.
                 if click.click_count() == 1 {

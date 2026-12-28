@@ -113,7 +113,7 @@ pub(crate) fn with_dates<'a>(
     });
     app.sync_says(SyncEvent::Synced { at: Utc::now() });
     app.cx
-        .simulate_window_resize(app.handle, size(px(2000.), px(900.)));
+        .simulate_window_resize(app.handle, size(px(2000.), px(934.)));
     app.settle();
     app
 }
@@ -1315,4 +1315,25 @@ fn only_closed_sprints(cx: &mut TestAppContext) {
         .cx
         .read(|cx| list.read(cx).view.time.as_ref().unwrap().by);
     assert_eq!(by, By::Sprints);
+}
+
+#[gpui_kit::test]
+fn a_bar_in_a_tab(cx: &mut TestAppContext) {
+    use crate::window_tabs::tests::tabs;
+    use gpui_kit::{MouseButton, test::TestEventExt};
+    let mut app = begin(cx, plan());
+    let chart = chart(&mut app);
+    app.window(|window, cx| {
+        let at = window.find(("bar", 1usize)).bounds().center();
+        window.pointer_down(at, MouseButton::Middle, cx);
+        window.pointer_up(at, MouseButton::Middle, cx);
+    });
+    frames(&mut app);
+    assert_eq!(tabs(&mut app), ["*Timeline: Alpha board", "AB-2"]);
+    app.window(|window, cx| chart.update(cx, |chart, cx| chart.take_focus(window, cx)));
+    press(&mut app, "down");
+    press(&mut app, "secondary-enter");
+    frames(&mut app);
+    let all = ["*Timeline: Alpha board", "AB-2", "AB-1"];
+    assert_eq!(tabs(&mut app), all);
 }

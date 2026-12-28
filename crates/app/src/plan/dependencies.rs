@@ -57,6 +57,7 @@ use crate::{
         lines::{DASHES, Look, MEANINGS, Place, line_colour, paint, route, sample},
     },
     ui::{Lozenge, name, search_icon},
+    window_tabs::opens::*,
 };
 
 /// Whether the tab shows.
@@ -711,7 +712,7 @@ impl DependenciesPage {
             .py_2()
             // There is nothing to open.
             .when(!is_known, |it| it.role(Role::Note).cursor_default())
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_open(cx.listener(move |this, _, window, cx| {
                 this.choose(item, window, cx);
                 if !is_known {
                     return;
@@ -857,7 +858,7 @@ impl DependenciesPage {
                                         .xsmall()
                                         .label(key.clone())
                                         .accessibility_label(format!("Open {key} {title}"))
-                                        .on_click(move |_, window, cx| {
+                                        .on_open(move |_, window, cx| {
                                             let open =
                                     move |shell: &mut Shell,
                                           window: &mut Window,

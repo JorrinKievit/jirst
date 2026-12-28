@@ -44,6 +44,7 @@ use crate::{
     shortcuts::LIST,
     theme::{ActiveRoles, left_behind, lifted_shadow, ring, seen, unseen},
     ui::{name, problem, wrong},
+    window_tabs::opens::*,
 };
 
 /// With the id of a space behind it, the setting with its shortcuts.
@@ -709,7 +710,7 @@ impl TreeView {
             .px_2()
             .py(px(1.))
             .when(is_in_hand, left_behind)
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+            .on_open(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.shortcuts.focus.focus(window, cx);
                 // The second click of a double-click belongs to the first.
                 if click.click_count() == 1 {

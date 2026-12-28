@@ -1523,7 +1523,7 @@ fn filter_deep_in_a_lane(cx: &mut TestAppContext) {
     app.settle();
     change_view(&mut app, |view| view.filters.text = "keep".into());
     let (top, bottom) = span(&mut app);
-    assert!(top < px(250.) && bottom > px(740.), "{top} {bottom}");
+    assert!(top < px(284.) && bottom > px(774.), "{top} {bottom}");
 }
 
 /// Cards 1 to 60 are Ann's, 101 to 160 Bo's and 201 to 300 Cy's. The label "keep" is on those
@@ -1594,7 +1594,7 @@ fn lane_above_was_never_drawn(cx: &mut TestAppContext) {
     change_view(&mut app, |view| view.filters.labels = keep());
     app.settle();
     let (top, bottom) = span(&mut app);
-    assert!(top < px(250.) && bottom > px(740.), "{top} {bottom}");
+    assert!(top < px(284.) && bottom > px(774.), "{top} {bottom}");
 }
 
 #[gpui_kit::test]
@@ -1631,7 +1631,7 @@ fn lane_in_view_goes_away(cx: &mut TestAppContext) {
     change_view(&mut app, |view| view.filters.labels = keep());
     app.settle();
     let (top, bottom) = span(&mut app);
-    assert!(top < px(250.) && bottom > px(740.), "{top} {bottom}");
+    assert!(top < px(284.) && bottom > px(774.), "{top} {bottom}");
 }
 
 #[gpui_kit::test]

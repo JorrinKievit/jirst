@@ -64,6 +64,7 @@ use crate::{
         tasks::TasksPage,
         templates::Templates,
     },
+    window_tabs::{Away, WindowTabs},
 };
 
 /// The setting with the [`Spot`] that was open last.
@@ -191,6 +192,22 @@ pub struct Spot {
     /// Notifications can be on both.
     #[serde(default)]
     pub side: Side,
+    /// The work item that has the whole width, with this screen behind it. That is what a tab of
+    /// the window with one work item shows.
+    #[serde(default)]
+    pub item: Option<u64>,
+}
+
+impl Spot {
+    /// On the side of Jira, with nothing in front of it.
+    pub fn in_jira(screen: Screen, board: Option<String>) -> Spot {
+        Spot {
+            screen,
+            board,
+            side: Side::Jira,
+            item: None,
+        }
+    }
 }
 
 /// A screen that belongs to a board or a space.
@@ -282,6 +299,8 @@ pub struct Screens {
     pub shown: Vec<(&'static str, Screen)>,
     /// Of the row of tabs, which can be wider than the board.
     scroll: ScrollHandle,
+    /// The tabs of the window. The one in front is what this shows.
+    pub window: WindowTabs,
 }
 
 impl Screens {
@@ -296,7 +315,25 @@ impl Screens {
             left: None,
             shown: Vec::new(),
             scroll: ScrollHandle::new(),
+            window: WindowTabs::default(),
         }
+    }
+
+    /// The way back and forward, and the place on the other side, for another tab of the window.
+    pub(crate) fn change_ways(
+        &mut self,
+        (before, after, left): (Vec<Spot>, Vec<Spot>, Option<Left>),
+    ) -> (Vec<Spot>, Vec<Spot>, Option<Left>) {
+        (
+            std::mem::replace(&mut self.before, before),
+            std::mem::replace(&mut self.after, after),
+            std::mem::replace(&mut self.left, left),
+        )
+    }
+
+    /// Whether one work item has the whole width.
+    pub fn is_item(&self) -> bool {
+        self.here.as_ref().is_some_and(|it| it.item.is_some())
     }
 
     pub fn side(&self) -> Side {
@@ -436,32 +473,23 @@ impl Screens {
         content_of(&self.here.as_ref()?.screen)
     }
 
-    /// The page of Confluence that waits on the other side.
-    pub fn waiting_content(&self) -> Option<u64> {
-        content_of(self.left.as_ref()?.screen())
+    /// The pages of Confluence that wait on the other side and in other tabs of the window.
+    pub fn waiting_content(&self) -> impl Iterator<Item = u64> {
+        let left = self.left.iter().map(Left::screen);
+        left.chain(self.window.screens()).filter_map(content_of)
     }
 
     /// Confluence has this content now, by another id than it had here. Whether that is on the main
     /// screen.
     pub fn content_is_made(&mut self, was: u64, now: u64) -> bool {
-        let rename = |screen: &mut Screen| {
-            let is_it = content_of(screen) == Some(was);
-            if let Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id })
-            | Screen::Docs {
-                content: Some(id), ..
-            } = screen
-                && is_it
-            {
-                *id = now.to_string();
-            }
-            is_it
-        };
+        let rename = |screen: &mut Screen| rename_content(screen, was, now);
         let ways = self.before.iter_mut().chain(&mut self.after);
         ways.for_each(|it| _ = rename(&mut it.screen));
         self.views.iter_mut().for_each(|it| _ = rename(&mut it.0));
         if let Some(left) = &mut self.left {
             rename(left.screen_mut());
         }
+        self.window.content_is_made(was, now);
         self.here.as_mut().is_some_and(|it| rename(&mut it.screen))
     }
 
@@ -471,6 +499,7 @@ impl Screens {
         self.before.retain(is_other);
         self.after.retain(is_other);
         self.left.take_if(|it| content_of(it.screen()) == Some(id));
+        self.window.forget_content(id);
     }
 
     pub fn forget_view_of(&mut self, id: u64) {
@@ -552,8 +581,22 @@ impl Screens {
     }
 }
 
+/// Has a screen show the same content by another id. Whether it was about that.
+pub(crate) fn rename_content(screen: &mut Screen, was: u64, now: u64) -> bool {
+    let is_it = content_of(screen) == Some(was);
+    if let Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id })
+    | Screen::Docs {
+        content: Some(id), ..
+    } = screen
+        && is_it
+    {
+        *id = now.to_string();
+    }
+    is_it
+}
+
 /// The page or other content of Confluence that a screen is about.
-fn content_of(screen: &Screen) -> Option<u64> {
+pub(crate) fn content_of(screen: &Screen) -> Option<u64> {
     match screen {
         Screen::Wiki(WikiScreen::Content { id, .. } | WikiScreen::PageFiles { id })
         | Screen::Docs {
@@ -684,30 +727,33 @@ fn shown(
 }
 
 impl Shell {
-    /// Opens a screen. "Back" returns to the one that is open now.
+    /// Opens a screen. "Back" returns to the one that is open now. With Ctrl held it opens in a tab
+    /// of the window.
     pub fn go(&mut self, to: Screen, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(to) = self.within_docs(&to) {
-            let to = Spot {
-                board: self.board_of(&to),
-                screen: to,
-                side: Side::Jira,
-            };
-            self.go_to_spot(to, window, cx);
-            return self.show_docs_page(window, cx);
+        let (to, is_docs) = self.spot_of(to);
+        if let Some(how) = self.asks_for_tab() {
+            return self.open_tab(Away::at(to), how, window, cx);
         }
-        let board = self.board_of(&to);
+        self.go_to_spot(to, window, cx);
+        if is_docs {
+            self.show_docs_page(window, cx);
+        }
+    }
+
+    /// Where a screen that someone opens now goes, and whether that is next to the tree of a space in
+    /// Jira.
+    pub(crate) fn spot_of(&self, to: Screen) -> (Spot, bool) {
+        if let Some(to) = self.within_docs(&to) {
+            return (Spot::in_jira(to.clone(), self.board_of(&to)), true);
+        }
         let side = match &to {
             Screen::Wiki(_) => Side::Confluence,
             // The bell is on both.
             Screen::Notifications => self.screens.side(),
             _ => Side::Jira,
         };
-        let to = Spot {
-            screen: to,
-            board,
-            side,
-        };
-        self.go_to_spot(to, window, cx);
+        let to = Spot::in_jira(to.clone(), self.board_of(&to));
+        (Spot { side, ..to }, false)
     }
 
     pub(crate) fn go_to_spot(&mut self, to: Spot, window: &mut Window, cx: &mut Context<Self>) {
@@ -816,6 +862,7 @@ impl Shell {
             screen: or.unwrap_or(Screen::Wiki(WikiScreen::Home)),
             board: None,
             side,
+            item: None,
         });
         let to = self.settled(to);
         self.show(to, window, cx);
@@ -919,13 +966,18 @@ impl Shell {
         }
     }
 
-    pub(crate) fn show(&mut self, mut to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, to: Spot, window: &mut Window, cx: &mut Context<Self>) {
         // It would be behind that, such as after a press on a person in the page.
         self.end_presenting(window, cx);
         let crossing = (self.screens.side() != to.side).then(|| self.leave_side(&to, window, cx));
         let is_other = self.current_board() != to.board.as_deref();
         // It is about a card of that board, or it would hide the new screen.
-        if self.panel.read(cx).item().is_some() && (is_other || self.panel_covers(window, cx)) {
+        // Another one takes its place below, and that saves what someone typed.
+        let has_next = to.item.is_some() && to.item == self.panel.read(cx).item();
+        if self.panel.read(cx).item().is_some()
+            && !has_next
+            && (is_other || self.panel_covers(window, cx))
+        {
             let had_keyboard = self.panel.read(cx).focus.contains_focused(window, cx);
             self.panel.update(cx, |panel, cx| panel.close(cx));
             if had_keyboard {
@@ -933,6 +985,33 @@ impl Shell {
             }
         }
         self.uncover(&to.screen, window, cx);
+        let item = to.item;
+        let before = window.focused(cx);
+        let was_in_view = self.view_focus.contains_focused(window, cx);
+        self.enter(to, window, cx);
+        // What had the keyboard is gone, and Tab would start above the screen.
+        if was_in_view && window.focused(cx) == before {
+            let page = self.wiki_focus(cx);
+            let page = page.or_else(|| self.back_in_results(cx));
+            // Back on the row that they opened.
+            let page = page.or_else(|| Some(self.home_page()?.focus_handle(cx)));
+            let to = page.or_else(|| self.screens.view().map(|_| self.view_focus.clone()));
+            to.unwrap_or_else(|| self.board_area.read(cx).focus.clone())
+                .focus(window, cx);
+        }
+        if let Some(crossing) = crossing {
+            self.arrive(crossing, window, cx);
+        }
+        if let Some(item) = item {
+            self.show_alone(item, window, cx);
+        }
+        self.remember_tab(cx);
+        self.remember_window(cx);
+    }
+
+    /// Makes this the open screen. What was in front of the last one is gone by now.
+    pub(crate) fn enter(&mut self, mut to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let is_other = self.current_board() != to.board.as_deref();
         self.wiki.going = None;
         if is_other {
             self.under_insights = None;
@@ -949,34 +1028,23 @@ impl Shell {
             Screen::Reports { about, .. } => about.take(),
             _ => None,
         };
-        // Without it, only the next start is different.
-        if let Ok(spot) = serde_json::to_string(&to) {
-            self.set(LAST, &spot, cx);
-        }
+        self.remember_spot(&to, cx);
         if let (Some(about), Screen::Reports { board, report, .. }) = (about, &to.screen) {
             let view = reports::view(self, board, *report, Some(&about), window, cx);
             let views = &mut self.screens.views;
             views.retain(|(screen, _)| *screen != to.screen);
             views.push((to.screen.clone(), view));
         }
-        let before = window.focused(cx);
-        let was_in_view = self.view_focus.contains_focused(window, cx);
         self.screens.here = Some(to);
         self.show_screen(window, cx);
-        // What had the keyboard is gone, and Tab would start above the screen.
-        if was_in_view && window.focused(cx) == before {
-            let page = self.wiki_focus(cx);
-            let page = page.or_else(|| self.back_in_results(cx));
-            // Back on the row that they opened.
-            let page = page.or_else(|| Some(self.home_page()?.focus_handle(cx)));
-            let to = page.or_else(|| self.screens.view().map(|_| self.view_focus.clone()));
-            to.unwrap_or_else(|| self.board_area.read(cx).focus.clone())
-                .focus(window, cx);
+    }
+
+    /// The next start opens this.
+    pub(crate) fn remember_spot(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        // Without it, only the next start is different.
+        if let Ok(spot) = serde_json::to_string(spot) {
+            self.set(LAST, &spot, cx);
         }
-        if let Some(crossing) = crossing {
-            self.arrive(crossing, window, cx);
-        }
-        self.remember_tab(cx);
     }
 
     /// Makes the view of the open screen when it has none yet.
@@ -1048,11 +1116,15 @@ impl Shell {
             };
             if let Some(view) = view {
                 let views = &mut self.screens.views;
-                if views.len() == KEPT {
-                    // The one that waits on the other side stays, however many pages someone opens.
-                    let waits = self.screens.left.as_ref().map(Left::screen);
-                    let oldest = views.iter().position(|(it, _)| Some(it) != waits);
-                    views.remove(oldest.unwrap_or_default());
+                if views.len() >= KEPT {
+                    // The one that waits on the other side stays, however many pages someone opens,
+                    // and so does what is in another tab of the window.
+                    let waits = self.screens.left.iter().map(Left::screen);
+                    let waits: Vec<_> = waits.chain(self.screens.window.screens()).collect();
+                    let oldest = views.iter().position(|(it, _)| !waits.contains(&it));
+                    if let Some(oldest) = oldest {
+                        views.remove(oldest);
+                    }
                 }
                 views.push((screen, view));
             }
@@ -1110,19 +1182,19 @@ impl Shell {
     /// The screen that was open last, for the start. When its board is gone, that is "All work".
     pub(crate) fn last_spot(&self, setting: &str) -> Option<Spot> {
         let spot = self.stored_spot(setting);
-        let of = |id: String| Spot {
-            screen: Screen::Board(id.clone()),
-            board: Some(id),
-            side: Side::Jira,
-        };
+        let of = |id: String| Spot::in_jira(Screen::Board(id.clone()), Some(id));
         let spot: Spot = spot.or_else(|| self.last_board().map(of))?;
+        Some(self.or_all_work(spot))
+    }
+
+    /// This place, or "All work" when it is gone. A work item that has the whole width stays.
+    pub(crate) fn or_all_work(&self, spot: Spot) -> Spot {
         match self.is_there(&spot) {
-            true => Some(spot),
-            false => Some(Spot {
-                screen: Screen::AllWork,
-                board: None,
-                side: Side::Jira,
-            }),
+            true => spot,
+            false => Spot {
+                item: spot.item,
+                ..Spot::in_jira(Screen::AllWork, None)
+            },
         }
     }
 

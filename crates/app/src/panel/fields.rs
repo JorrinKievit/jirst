@@ -49,6 +49,7 @@ use crate::{
     shell::Shell,
     theme::ActiveRoles,
     ui::{Priority, name, person},
+    window_tabs::opens::*,
 };
 
 /// The fields that aren't in the list of details.
@@ -649,7 +650,7 @@ impl Panel {
             .test_support()
             .text_xs()
             .text_color(cx.roles().text_muted)
-            .on_click(cx.listener(move |this, _, _, cx| this.open_by_key(&key, cx)))
+            .on_open(cx.listener(move |this, _, window, cx| this.open_by_key(&key, window, cx)))
             .child(div().id("text").hover(|it| it.underline()).child(text))
             .a11y_disabled(false)
             .into_any_element()

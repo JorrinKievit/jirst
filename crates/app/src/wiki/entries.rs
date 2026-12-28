@@ -36,6 +36,7 @@ use crate::{
     shell::{ago, thousands},
     theme::{ActiveRoles, ring},
     ui::{name, person, section, star},
+    window_tabs::opens::*,
 };
 
 /// Someone, by their account id and name.
@@ -228,7 +229,7 @@ impl HomePage {
                     below.set(bounds.bottom_left() + point(px(24.), px(0.)));
                 })
             })
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+            .on_open(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.open(&opened, How::of(click.modifiers(), cx), window, cx);
             }))
             .on_mouse_down(

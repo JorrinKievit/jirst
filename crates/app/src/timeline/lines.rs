@@ -42,6 +42,7 @@ use crate::{
     board::card::{shown_key, summary},
     theme::{ActiveRoles, Roles, raised_shadow, seen, unseen},
     ui::Lozenge,
+    window_tabs::opens::*,
 };
 
 /// How far a line goes on before it turns. The dot that makes a link fits in it.
@@ -815,7 +816,7 @@ impl Timeline {
                 .xsmall()
                 .label(key.clone())
                 .accessibility_label(format!("Open {key}"))
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_open(cx.listener(move |this, _, window, cx| {
                     this.stop_looking();
                     this.open(item, window, cx);
                     cx.notify();

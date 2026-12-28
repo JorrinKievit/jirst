@@ -34,6 +34,7 @@ use crate::{
     board::tests::{click_label, has_label, is_on_screen, press, type_text},
     screens::Screen,
     testing::TestApp,
+    window_tabs::tests::tabs,
 };
 
 const TYPED: Duration = Duration::from_millis(100);
@@ -928,4 +929,24 @@ fn labels_of_one_space(cx: &mut TestAppContext) {
     click_label(&mut app, "food, used once");
     settle(&mut app);
     assert!(has_label(&mut app, "Take away label food"));
+}
+
+#[gpui_kit::test]
+fn words_in_a_tab(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    let rows = look_in_palette(&mut app, "ladder");
+    let keys = app.cx.update(|cx| Modifiers::secondary_key(cx));
+    click_with(&mut app, "Search Confluence for “ladder”", keys);
+    app.wait(TYPED);
+    settle(&mut app);
+    let all = tabs(&mut app);
+    assert!(
+        all.len() == 2 && all[0].starts_with('*'),
+        "{rows:?} {all:?}"
+    );
+    press(&mut app, "secondary-2");
+    app.wait(ASKED);
+    settle(&mut app);
+    let all = titles(&mut app);
+    assert!(all.contains(&"Ladder rules".to_string()), "{all:?}");
 }

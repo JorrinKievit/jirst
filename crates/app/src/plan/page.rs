@@ -29,6 +29,7 @@ use crate::{
     shell::{LocalCopy, Shell},
     theme::ActiveRoles,
     ui::{Hint, name as cut_off, section},
+    window_tabs::opens::*,
 };
 
 /// How long a plan stays in the trash. The core empties it.
@@ -195,7 +196,7 @@ impl PlansPage {
                     .accessibility_label(format!("Open {title}"))
                     .min_w_0()
                     .child(cut_off("name", title))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_open(cx.listener(move |this, _, window, cx| {
                         let id = id.clone();
                         with_shell(
                             &this.shell,

@@ -1,7 +1,7 @@
 //! Lines in the panel that open another work item.
 
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Hsla, IntoElement, Role, SharedString,
+    AnyElement, App, Context, ElementId, Hsla, IntoElement, Role, SharedString, Window,
     base::{A11yDisabledExt, TestSupportExt},
     component::{ActiveTheme, h_flex},
     prelude::*,
@@ -13,6 +13,7 @@ use crate::{
     board::card::{browse_url, shown_key, work_type},
     theme::{ActiveRoles, ring},
     ui::{WorkType, name},
+    window_tabs::opens::*,
 };
 
 /// What every line that opens a work item looks like. End it with `a11y_disabled(false)`: with
@@ -50,9 +51,9 @@ impl Panel {
         area.index().zip(area.names())
     }
 
-    pub(super) fn open_by_key(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_by_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let url = browse_url(&self.session.credentials.site, key);
-        self.open_key(key.into(), None, url, cx);
+        self.open_key(key.into(), None, url, window, cx);
     }
 
     /// A work item in the details, by its summary.
@@ -68,7 +69,7 @@ impl Panel {
         let kind = facts.and_then(|(index, names)| Some(work_type(index.by_key(&key)?, names)));
         let icon = kind.unwrap_or(WorkType::Other).icon(cx);
         let line = pressable(id, cx).aria_label(label).test_support().gap_2();
-        line.on_click(cx.listener(move |this, _, _, cx| this.open_by_key(&key, cx)))
+        line.on_open(cx.listener(move |this, _, window, cx| this.open_by_key(&key, window, cx)))
             .child(h_flex().w_6().flex_shrink_0().justify_center().child(icon))
             .child(name("value", summary))
             .a11y_disabled(false)

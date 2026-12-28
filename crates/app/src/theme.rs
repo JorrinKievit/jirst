@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, rc::Rc, sync::LazyLock};
 
 use gpui_kit::{
     App, Background, BoxShadow, Div, Global, Hsla, Pixels, Rgba, SharedString, Window,
-    component::{ActiveTheme, Theme, ThemeConfig, ThemeMode, oklch},
+    component::{ActiveTheme, TITLE_BAR_HEIGHT, Theme, ThemeConfig, ThemeMode, oklch},
     div, linear_color_stop, linear_gradient, pattern_slash,
     prelude::*,
     px,
@@ -421,6 +421,9 @@ pub fn init(cx: &mut App) {
     Theme::update(cx, |theme| {
         // The list limits that colour to a fifth of its strength, which nobody can see on a menu.
         theme.list.active_highlight = false;
+        // Messages come below the bar at the top of the window and the row with "Search", so they
+        // don't cover the buttons there.
+        theme.notification.margins.top = TITLE_BAR_HEIGHT + px(50.);
         theme.light_theme = Rc::new(config(&LIGHT, ThemeMode::Light));
         theme.dark_theme = Rc::new(config(&DARK, ThemeMode::Dark));
     });

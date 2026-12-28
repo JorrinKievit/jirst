@@ -31,9 +31,10 @@ use super::{
 use crate::{
     theme::{ActiveRoles, chosen_background, chosen_text, mono, selection},
     wiki::{
-        links::{LinkMenu, OpenAtSide, OpenBehind},
+        links::{How, LinkMenu, OpenAtSide, OpenInTab},
         profile::card,
     },
+    window_tabs::{InTab, opens::*},
 };
 
 /// How far the background of a mention, a label or code reaches past its letters. It takes no room.
@@ -724,18 +725,13 @@ impl Line {
                     .id(id)
                     .size_full()
                     .cursor_pointer()
-                    .on_click(move |event, window, cx| {
+                    .on_open(move |event, window, cx| {
                         // The end of selecting text isn't a press.
                         cx.stop_propagation();
                         if !event.is_keyboard() && TextSelection::has_selection(window, cx) {
                             return;
                         }
-                        let keys = event.modifiers();
-                        let how = match (keys.alt, keys.secondary(cx)) {
-                            (true, _) => Some(Beside::Side),
-                            (_, true) => Some(Beside::Behind),
-                            _ => None,
-                        };
+                        let how = How::of(event.modifiers(), cx).beside();
                         match how.zip(pressed.0.as_ref()) {
                             Some((how, beside)) => beside(&pressed.1, how, window, cx),
                             None => open(&pressed.1, window, cx),
@@ -809,11 +805,11 @@ pub fn with_keys_elsewhere(
             beside(&to, how, window, cx);
         }
     };
-    let (side, behind) = (open(Beside::Side), open(Beside::Behind));
+    let (side, tab) = (open(Beside::Side), open(Beside::Tab(InTab::Behind)));
     let (menu, menu_to) = (beside.clone(), to.clone());
     target
         .on_action(move |_: &OpenAtSide, window, cx| side(window, cx))
-        .on_action(move |_: &OpenBehind, window, cx| behind(window, cx))
+        .on_action(move |_: &OpenInTab, window, cx| tab(window, cx))
         .on_action(move |_: &LinkMenu, window, cx| {
             cx.stop_propagation();
             menu(&menu_to, Beside::Menu(place()), window, cx);

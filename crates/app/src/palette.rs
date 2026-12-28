@@ -15,8 +15,8 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyDownEvent, Modifiers, Pixels, Render, RenderOnce, Role, SharedString, Subscription, Task,
-    WeakEntity, Window,
+    KeyDownEvent, Modifiers, MouseButton, Pixels, Render, RenderOnce, Role, SharedString,
+    Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::{TestSupportExt, actions::Cancel},
     component::{
@@ -65,6 +65,7 @@ use crate::{
         links::{How, Link},
         side::Side,
     },
+    window_tabs::{InTab, ShownTab, TabLook},
 };
 
 const WIDTH: Pixels = px(640.);
@@ -281,6 +282,10 @@ enum Row {
     Found(Of, Option<String>),
     /// The page "Search" of Confluence, with these words.
     Search(String),
+    /// An open tab, by its id.
+    Tab(u64),
+    /// A closed one, by the id that it had.
+    Closed(u64),
 }
 
 /// A row on the screen.
@@ -354,6 +359,8 @@ enum Page {
     Sprints(Option<u64>),
     Status(Entity<ListState<Moves>>),
     Assignee(Entity<ListState<People>>),
+    /// The tabs that are open, and the closed ones that can come back.
+    Tabs(Vec<ShownTab>, Vec<ShownTab>),
 }
 
 /// A key that isn't in the local copy.
@@ -396,6 +403,8 @@ pub struct Palette {
     on: Rc<Cell<Option<IndexPath>>>,
     /// Has to be selected in the next frame.
     select: Option<Row>,
+    /// What someone chooses opens in a new tab.
+    is_for_tab: bool,
     /// Nothing has to be selected in the next frame.
     select_nothing: bool,
     asked: Option<Asked>,
@@ -469,6 +478,7 @@ impl Palette {
                 is_cut: false,
                 on: Rc::default(),
                 select: None,
+                is_for_tab: false,
                 select_nothing: false,
                 asked: None,
                 typed: None,
@@ -591,6 +601,7 @@ impl Palette {
                     }
                     let title = match kind {
                         Kind::Items if text.is_empty() => "Recently viewed",
+                        Kind::Actions if self.is_for_tab => "Screens",
                         Kind::Spaces if text.is_empty() => "Recent spaces",
                         Kind::Filters if text.is_empty() => "Recent filters",
                         Kind::Content if text.is_empty() => "Recently opened in Confluence",
@@ -640,6 +651,38 @@ impl Palette {
                 title: SharedString::default(),
                 lines: self.acts_of_sprint(*id, text, cx),
             }],
+            Page::Tabs(open, closed) => {
+                let group = |title: &str, tabs: &[ShownTab], row: fn(u64) -> Row| {
+                    let lines = tabs.iter().filter_map(|it| {
+                        let fit = fit_any(text, &[&it.title()])?;
+                        let mut line = plain(row(it.id), it.title(), None, fit);
+                        match (&it.look, &it.key) {
+                            (TabLook::Item(kind), Some(key)) => {
+                                line.title = it.name.clone();
+                                line.look = Look::Item {
+                                    kind: *kind,
+                                    key: key.clone(),
+                                    status: None,
+                                    piece: None,
+                                };
+                            }
+                            (TabLook::Item(_), None) => {}
+                            (TabLook::Icon(name), _) => {
+                                line = plain(row(it.id), it.title(), Some(*name), fit);
+                            }
+                        }
+                        Some(line)
+                    });
+                    Group {
+                        title: title.to_string().into(),
+                        lines: sorted(lines.collect(), MANY),
+                    }
+                };
+                vec![
+                    group("Open", open, Row::Tab),
+                    group("Recently closed", closed, Row::Closed),
+                ]
+            }
             Page::Status(..) | Page::Assignee(..) => Vec::new(),
         };
         self.is_cut = is_cut;
@@ -858,7 +901,9 @@ impl Palette {
         });
         let lines = sources
             .into_iter()
-            .flat_map(|it| (it.lines)(self, text, cx));
+            .flat_map(|it| (it.lines)(self, text, cx))
+            // An action has nothing to show in a tab.
+            .filter(|it| !self.is_for_tab || it.row.opens());
         sorted(lines.collect(), max)
     }
 
@@ -1159,7 +1204,7 @@ impl Palette {
             index.is_some_and(|index| index.item(*id).is_some())
         };
         match id.filter(is_here) {
-            Some(id) if asked.is_wanted => self.open(id, window, cx),
+            Some(id) if asked.is_wanted => self.open(id, How::Here, window, cx),
             _ => self.refresh(cx),
         }
     }
@@ -1283,6 +1328,45 @@ impl Palette {
         });
     }
 
+    /// It was opened for a new tab, so what someone chooses goes there.
+    pub fn opens_tab(&mut self, cx: &mut Context<Self>) {
+        self.is_for_tab = true;
+        self.build(None, cx);
+    }
+
+    /// It was opened to find one of these.
+    pub fn shows_tabs(
+        &mut self,
+        open: Vec<ShownTab>,
+        closed: Vec<ShownTab>,
+        cx: &mut Context<Self>,
+    ) {
+        self.page = Page::Tabs(open, closed);
+        self.build(None, cx);
+    }
+
+    fn in_tab(&self, how: How) -> Option<InTab> {
+        match how {
+            How::Tab(how) => Some(how),
+            _ => self.is_for_tab.then_some(InTab::Front),
+        }
+    }
+
+    /// Closes the palette and opens something, which can go in a tab.
+    fn close_and_open(
+        &self,
+        how: How,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
+    ) {
+        let in_tab = self.in_tab(how);
+        self.close_and(window, cx, |shell, window, cx| match in_tab {
+            Some(how) => shell.in_tab(how, window, cx, open),
+            None => open(shell, window, cx),
+        });
+    }
+
     /// The comment or entry that a pasted link goes to.
     fn part(&self) -> Option<Part> {
         match search::read(self.text().0, &self.site) {
@@ -1291,9 +1375,13 @@ impl Palette {
         }
     }
 
-    fn open(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&self, id: u64, how: How, window: &mut Window, cx: &mut Context<Self>) {
         let part = self.part();
+        let in_tab = self.in_tab(how);
         self.close_and(window, cx, |shell, window, cx| {
+            if let Some(how) = in_tab {
+                return shell.open_item_tab(id, part, how, window, cx);
+            }
             let Some(key) = shell.item(id).map(|item| item.key) else {
                 return;
             };
@@ -1318,7 +1406,7 @@ impl Palette {
         // Escape comes back to it, also after a click.
         self.select = Some(row.clone());
         match row {
-            Row::Item(id) => self.open(id, window, cx),
+            Row::Item(id) => self.open(id, how, window, cx),
             Row::Key(key) => match &mut self.asked {
                 Some(asked) if asked.answer.is_none() => {
                     asked.is_wanted = true;
@@ -1332,12 +1420,14 @@ impl Palette {
                 }
             },
             Row::Board(id) => {
-                self.close_and(window, cx, |shell, window, cx| {
+                self.close_and_open(how, window, cx, |shell, window, cx| {
                     shell.open_board(&id, window, cx);
                 });
             }
             Row::Go(screen) => {
-                self.close_and(window, cx, |shell, window, cx| shell.go(screen, window, cx));
+                self.close_and_open(how, window, cx, |shell, window, cx| {
+                    shell.go(screen, window, cx);
+                });
             }
             Row::Sprint(act) => {
                 self.close_and(window, cx, |shell, window, cx| {
@@ -1354,23 +1444,25 @@ impl Palette {
             Row::Browser(url) => self.browse(&url, window, cx),
             Row::Link(url) => {
                 let link = Link::new(url.into(), false);
+                let how = self.in_tab(how).map_or(how, How::Tab);
                 self.close_and(window, cx, |shell, window, cx| {
                     shell.follow_link(&link, how, window, cx);
                 });
             }
             Row::Found(of, address) => {
+                let how = self.in_tab(how).map_or(how, How::Tab);
                 self.close_and(window, cx, |shell, window, cx| {
                     shell.open_found(&of, address.as_deref(), how, window, cx);
                 });
             }
             Row::Search(words) => {
-                self.close_and(window, cx, |shell, window, cx| {
+                self.close_and_open(how, window, cx, |shell, window, cx| {
                     shell.search_confluence(Some(words), window, cx);
                 });
             }
             Row::Space(id) => self.go(Page::Space(id), window, cx),
             Row::Filter(id) => {
-                self.close_and(window, cx, |shell, window, cx| {
+                self.close_and_open(how, window, cx, |shell, window, cx| {
                     shell.open_filter(&id, window, cx);
                 });
             }
@@ -1383,10 +1475,20 @@ impl Palette {
             Row::Command(name) => {
                 let command = self.places.commands.iter().find(|it| it.name == name);
                 if let Some(run) = command.map(|it| it.run) {
-                    self.close_and(window, cx, run);
+                    self.close_and_open(how, window, cx, run);
                 }
             }
             Row::Entry(name) => self.enter(name, window, cx),
+            Row::Tab(id) => {
+                self.close_and(window, cx, |shell, window, cx| {
+                    shell.go_to_tab_with(id, window, cx);
+                });
+            }
+            Row::Closed(id) => {
+                self.close_and(window, cx, |shell, window, cx| {
+                    shell.reopen_with(id, window, cx)
+                });
+            }
         }
     }
 
@@ -1397,7 +1499,9 @@ impl Palette {
         if key.key != "enter" || how == How::Here {
             return;
         }
-        if let Some(row) = self.selected(cx).filter(Row::opens_beside) {
+        let is_tab = matches!(how, How::Tab(_));
+        let row = self.selected(cx);
+        if let Some(row) = row.filter(|it| it.opens_beside() || is_tab && it.opens()) {
             cx.stop_propagation();
             self.choose(row, how, window, cx);
         }
@@ -1406,7 +1510,7 @@ impl Palette {
     /// On the side of Jira there is no side panel for content.
     fn how(&self, keys: Modifiers, cx: &App) -> How {
         match self.places.side {
-            Side::Jira => How::Here,
+            Side::Jira => InTab::of(keys, cx).map_or(How::Here, How::Tab),
             Side::Confluence => How::of(keys, cx),
         }
     }
@@ -1495,16 +1599,28 @@ impl Palette {
             Page::Space(_) => "Search boards".into(),
             Page::Sprints(None) => "Search sprints".into(),
             Page::Sprints(Some(_)) => "Search actions".into(),
+            Page::Tabs(..) => "Search tabs".into(),
+            _ if self.is_for_tab => "Open in a new tab…".into(),
             _ => "Search or go to…".into(),
         };
         let groups = self.groups.iter().enumerate().map(|(section, group)| {
             let lines = group.lines.iter().cloned().enumerate();
             let items = lines.map(|(at, line)| {
                 let (at, on) = (IndexPath::new(at).section(section), self.on.clone());
+                let this = cx.weak_entity();
                 let label = line.label.clone();
-                CommandItem::new()
-                    .label(label)
-                    .child(move |_, cx| line.draw(on.get() == Some(at), cx))
+                CommandItem::new().label(label).child(move |_, cx| {
+                    let (row, this) = (line.row.clone(), this.clone());
+                    let place = div().w_full().when(row.opens(), |it| {
+                        it.on_mouse_up(MouseButton::Middle, move |event, window, cx| {
+                            let how = How::Tab(InTab::by_middle(event));
+                            let _ = this.update(cx, |this, cx| {
+                                this.choose(row.clone(), how, window, cx);
+                            });
+                        })
+                    });
+                    place.child(line.draw(on.get() == Some(at), cx))
+                })
             });
             let title = group.title.clone();
             let group = CommandGroup::new().items(items);
@@ -1621,6 +1737,7 @@ impl Palette {
             }
             Page::Status(..) => about_item("Change status of"),
             Page::Assignee(..) => about_item("Assign"),
+            Page::Tabs(..) => "Tabs".into(),
         })
     }
 
@@ -1643,7 +1760,7 @@ impl Palette {
             .gap_1()
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(back)
+            .children((!self.before.is_empty()).then_some(back))
             .child(div().min_w_0().child(name("palette-title", title)));
         Some(head.into_any_element())
     }

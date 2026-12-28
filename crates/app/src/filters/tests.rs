@@ -19,6 +19,7 @@ use crate::{
     board::tests::{click_label, has_label, is_on_screen, news, press, store, type_text},
     edit::tests::{Fake, named, with},
     testing::TestApp,
+    window_tabs::InTab,
 };
 
 const ME: &str = "70121:sam";
@@ -811,4 +812,31 @@ fn sidebar(cx: &mut TestAppContext) {
                 on: false
             }
     );
+}
+
+/// What someone changed in a filter is still a change of that filter when they are back.
+#[gpui_kit::test]
+fn edited_in_a_tab(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx, &[filter("7", "Of Kim", json!({}))], vec![]);
+    open_filter(&mut app, "7");
+    let view = view(&mut app);
+    app.window(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.change_query("assignee = Ann", window, cx)
+        });
+    });
+    frames(&mut app);
+    with(&mut app, |shell, window, cx| {
+        shell.open_item_tab(1, None, InTab::Front, window, cx);
+    });
+    for restarts in [false, true] {
+        if restarts {
+            app.restart();
+        }
+        press(&mut app, "secondary-1");
+        frames(&mut app);
+        assert!(is_on_screen(&mut app, "filter-edited"), "{restarts}");
+        assert_eq!(jql(&mut app), "assignee = Ann");
+        press(&mut app, "secondary-2");
+    }
 }

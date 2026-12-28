@@ -42,6 +42,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F013 | Personal settings | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-your-jira-personal-settings/) |
 | F014 | For you page | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-for-you-page/) |
 | F015 | Space summary | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-summary-view/) |
+| F306 | Tabs in the window, for Jira and Confluence | 9 | Local | done | - |
 
 ## Boards
 

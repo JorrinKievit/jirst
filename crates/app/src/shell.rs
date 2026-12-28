@@ -91,6 +91,7 @@ use crate::{
     updates,
     wallboard::Wallboard,
     wiki::{self, present::Presenter, side::Side},
+    window_tabs::{self, Strip, TabPlace, opens::*},
 };
 
 // Settings the app keeps in the local copy, as JSON lists of board ids.
@@ -447,6 +448,8 @@ pub struct Shell {
     pub(crate) presenting: Option<Entity<Presenter>>,
     /// What the status bar shows now, to redraw only when it changes.
     status_text: String,
+    /// Draws the tabs of the window.
+    pub(crate) strip: Entity<Strip>,
     /// Draws the sidebar, and keeps that until the shell changes.
     sidebar: Entity<Sidebar>,
     /// The filter that was open when the sidebar was drawn. "All work" knows that, not the shell.
@@ -650,6 +653,9 @@ impl Shell {
                     this.say(text.clone(), cx);
                 }
                 BoardEvent::Selected(item) => this.open_item(*item, window, cx),
+                BoardEvent::InTab(item, how) => {
+                    this.open_item_tab(*item, None, *how, window, cx);
+                }
                 BoardEvent::FullScreen(on) => this.full_screen(*on, window, cx),
                 BoardEvent::Delete => {
                     if let Some(id) = this.current_board().map(String::from) {
@@ -673,6 +679,7 @@ impl Shell {
             shell: shell.clone(),
             _following: cx.observe(&whole, |_, _, cx| cx.notify()),
         });
+        let strip = cx.new(|cx| Strip::new(&whole, cx));
         let wiki_sync = sync.as_ref().and_then(|it| it.wiki());
         let wiki = wiki::Wiki::new(&session, &copy, wiki_sync, cx);
         let panel = cx.new(|cx| {
@@ -688,7 +695,10 @@ impl Shell {
             )
         });
         // It can be open in another size, or closed.
-        let following = cx.observe(&panel, |_, _, cx| cx.notify());
+        let following = cx.observe(&panel, |this, _, cx| {
+            this.follow_item(cx);
+            cx.notify();
+        });
         let closing = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
             PanelEvent::Close => this.close_panel(window, cx),
         });
@@ -739,6 +749,7 @@ impl Shell {
             chosen_spaces: None,
             status: Status::Starting,
             status_text: Status::Starting.text(Utc::now(), None),
+            strip,
             sidebar,
             sidebar_filter: None,
             scroll: VirtualListScrollHandle::new(),
@@ -771,11 +782,15 @@ impl Shell {
         }
         let (spot, was_in_confluence) = shell.first_spot();
         shell.screens.here = spot.map(|it| shell.settled(it));
+        shell.restore_window();
         shell.rows = shell.make_rows();
         if was_in_confluence {
             shell.forget_confluence(cx);
         }
         shell.show_screen(window, cx);
+        if let Some(item) = shell.screens.here.as_ref().and_then(|it| it.item) {
+            shell.show_alone(item, window, cx);
+        }
         shell.read_edits(cx);
         shell.tell_stopped_files(cx);
         shell.read_wiki_edits(cx);
@@ -905,7 +920,9 @@ impl Shell {
             .and_then(|id| self.board(id))
             .is_some_and(|it| it.is_team);
         let on_timeline = self.chart(cx).is_some();
+        let in_tabs = self.screens.window.boards().map(String::from).collect();
         self.board_area.update(cx, |area, cx| {
+            area.in_tabs = in_tabs;
             area.releases = releases;
             area.set_board_space(space);
             area.is_team = is_team;
@@ -1107,6 +1124,7 @@ impl Shell {
                 .iter()
                 .filter(|_| self.has_confluence())
                 .flat_map(|commands| commands(self, cx))
+                .chain(window_tabs::commands(self))
                 .collect(),
         }
     }
@@ -1292,6 +1310,10 @@ impl Shell {
         // Someone who types in the panel is done with the panel, not only with the field.
         let is_typing = is_in("Input") && !is_in("ViewSettings");
         let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
+        if self.screens.is_item() {
+            // It has the tab for itself, and Escape doesn't close a tab.
+            return self.panel.read(cx).focus.clone().focus(window, cx);
+        }
         let table = self.work_table(cx);
         if let Some(table) = table.as_ref().filter(|_| !is_typing && !in_panel)
             && !table.read(cx).selected(cx).is_empty()
@@ -1397,7 +1419,7 @@ impl Shell {
             // The panel goes along.
             WorkTableEvent::Moved(id) => {
                 if self.panel.read(cx).item().is_some_and(|open| open != *id) {
-                    self.open_item(*id, window, cx);
+                    self.open_here(*id, window, cx);
                 }
             }
             _ => cx.notify(),
@@ -1407,7 +1429,7 @@ impl Shell {
     /// The work item that a key is about: the one in the panel when the keyboard is there.
     pub(crate) fn selected_item(&self, window: &Window, cx: &App) -> Option<u64> {
         let panel = self.panel.read(cx);
-        if panel.focus.contains_focused(window, cx) {
+        if panel.focus.contains_focused(window, cx) || self.screens.is_item() {
             return panel.item();
         }
         if self
@@ -1440,7 +1462,7 @@ impl Shell {
     /// keyboard is there.
     pub(crate) fn selected_items(&self, window: &Window, cx: &App) -> Vec<u64> {
         let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
-        let several = match in_panel {
+        let several = match in_panel || self.screens.is_item() {
             true => Vec::new(),
             false => self.several(cx),
         };
@@ -1506,6 +1528,10 @@ impl Shell {
     }
 
     fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        // Nobody sees what is behind it.
+        if self.screens.is_item() {
+            return;
+        }
         if self.step_row(step, false, window, cx) {
             return;
         }
@@ -1564,7 +1590,7 @@ impl Shell {
     }
 
     fn step_more(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        if self.step_row(step, true, window, cx) || !self.has_board(cx) {
+        if self.screens.is_item() || self.step_row(step, true, window, cx) || !self.has_board(cx) {
             return;
         }
         self.board_area
@@ -1584,8 +1610,16 @@ impl Shell {
         }
     }
 
-    /// Shows a work item in the panel. The keyboard stays on the board while that is there.
+    /// Shows a work item in the panel, or with Ctrl held in a tab of its own.
     pub fn open_item(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        match self.asks_for_tab() {
+            Some(how) => self.open_item_tab(item, None, how, window, cx),
+            None => self.open_here(item, window, cx),
+        }
+    }
+
+    /// Shows a work item in the panel. The keyboard stays on the board while that is there.
+    pub(crate) fn open_here(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.id_now(item);
         if !self.open_card(item, window, cx) {
             self.show_in_panel(item, window, cx);
@@ -1617,7 +1651,7 @@ impl Shell {
         }
         // "Back" stays when it is open already.
         if self.panel.read(cx).item() != Some(item) {
-            self.open_item(item, window, cx);
+            self.open_here(item, window, cx);
         }
         // It asks this one what kind of space it is in.
         let panel = self.panel.clone();
@@ -1644,10 +1678,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel.read(cx).item() != Some(item) {
-            self.open_item(item, window, cx);
-        }
         let part = Part::Comment(comment.into());
+        if let Some(how) = self.asks_for_tab().filter(|_| !reply) {
+            return self.open_item_tab(item, Some(part), how, window, cx);
+        }
+        if self.panel.read(cx).item() != Some(item) {
+            self.open_here(item, window, cx);
+        }
         self.panel
             .update(cx, |panel, cx| panel.go_to_part(part, cx));
         if reply {
@@ -1660,6 +1697,9 @@ impl Shell {
     }
 
     pub(crate) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screens.is_item() && self.screens.window.count() > 1 {
+            return self.close_tab(self.screens.window.front(), window, cx);
+        }
         self.panel.update(cx, |panel, cx| panel.close(cx));
         self.follow_plan(cx);
         if self.next_beside(window, cx) {
@@ -1761,7 +1801,9 @@ impl Shell {
     pub(crate) fn panel_covers(&self, window: &Window, cx: &App) -> bool {
         let panel = self.panel.read(cx);
         self.panel.read(cx).item().is_some()
-            && (panel.is_full() || self.widest_panel(window, cx).is_none())
+            && (panel.is_full()
+                || self.screens.is_item()
+                || self.widest_panel(window, cx).is_none())
     }
 
     pub(crate) fn sidebar_width(&self, cx: &App) -> Pixels {
@@ -2019,8 +2061,11 @@ impl Shell {
             _ => None,
         };
         self.load();
-        if side == Side::Confluence && !self.has_confluence() {
-            self.leave_confluence(cx);
+        if !self.has_confluence() {
+            self.screens.window.leave_confluence();
+            if side == Side::Confluence {
+                self.leave_confluence(cx);
+            }
         }
         if let Some(docs) = docs.filter(|_| !self.has_confluence()) {
             self.leave_docs(docs, cx);
@@ -2090,7 +2135,10 @@ impl Shell {
             .collect();
         let here = self.screens.here.as_ref();
         if here.is_some_and(|here| !self.is_there(here)) {
-            self.screens.here = None;
+            let here = self.screens.here.take();
+            // A work item in its own tab doesn't need the screen behind it.
+            let here = here.filter(|it| it.item.is_some());
+            self.screens.here = here.map(|it| self.or_all_work(it));
         }
         self.filters = self.copy.filters();
         self.read_stars();
@@ -2346,7 +2394,7 @@ impl Shell {
                             .child(Icon::new(entry.icon).small())
                             .child(entry.name),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_open(cx.listener(move |this, _, window, cx| {
                         let entry = &this.screens.entries()[at];
                         this.point_at(ENTRY, entry.name, window, cx);
                         this.go(this.screen_of(entry), window, cx);
@@ -2452,7 +2500,7 @@ impl Shell {
                     let star_id = format!("star-space-{id}").into();
                     star(star_id, "space", &name, is_starred, cx)
                         .tab_stop(false)
-                        .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                        .on_open(cx.listener(move |this, click: &ClickEvent, window, cx| {
                             this.point_at(SPACE, &to_star, window, cx);
                             if click.click_count() == 1 {
                                 this.keep_in_place(SPACE, &to_star, |this| {
@@ -2542,7 +2590,7 @@ impl Shell {
                 let star_id = format!("star-{section}-{id}").into();
                 let star = star(star_id, "board", &board.name, starred, cx)
                     .tab_stop(false)
-                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                    .on_open(cx.listener(move |this, click: &ClickEvent, window, cx| {
                         this.point_at(section, &to_star, window, cx);
                         if click.click_count() == 1 {
                             this.keep_in_place(section, &to_star, |this| this.star(&to_star, cx));
@@ -2621,7 +2669,7 @@ impl Shell {
                     }
                 }
             }));
-        let star = star.tab_stop(false).on_click(cx.listener(
+        let star = star.tab_stop(false).on_open(cx.listener(
             move |this, click: &ClickEvent, window, cx| {
                 this.point_at(section, &to_star, window, cx);
                 if click.click_count() == 1 {
@@ -2841,6 +2889,7 @@ impl Shell {
                     .vertical_scrollbar(&self.scroll),
             )
             .children(below.map(|below| div().flex_1().min_h_0().child(below)))
+            .children(self.strip_in(TabPlace::Sidebar))
             .children(updates::button(cx.weak_entity(), cx))
     }
 
@@ -2865,7 +2914,9 @@ impl Shell {
             })
             .track_focus(&self.toggle_focus)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
-        let title = title.map(|name| {
+        let strip = self.strip_in(TabPlace::NameRow);
+        // The tab in front has the name too.
+        let title = title.filter(|_| strip.is_none()).map(|name| {
             div()
                 .id("board-title")
                 .role(Role::Heading)
@@ -2908,10 +2959,24 @@ impl Shell {
             .gap_1p5()
             .font_weight(FontWeight::SEMIBOLD)
             .child(toggle)
-            .child(div().flex_1().min_w_0().children(title))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::NORMAL)
+                    .children(title.map(|it| it.font_weight(FontWeight::SEMIBOLD)))
+                    .children(strip),
+            )
             .child(self.bell(cx))
             .child(search)
             .children(last)
+    }
+
+    /// The tabs of the window, when this is where they are.
+    pub(crate) fn strip_in(&self, place: TabPlace) -> Option<AnyElement> {
+        let is_here = self.shown_place() == Some(place) && !self.is_covered();
+        is_here.then(|| self.strip.clone().into_any_element())
     }
 
     fn main_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3112,12 +3177,15 @@ impl Render for Shell {
             (true, _) => chosen,
             _ => window.viewport_size().width - self.sidebar_width(cx),
         };
+        let is_item = self.screens.is_item();
         let covered = match self.has_dock(cx) {
             true => dock::ROOM,
             false => px(0.),
         };
         self.panel.update(cx, |panel, _| {
-            panel.fits(panel_width, widest.is_some(), covered)
+            // In a tab of its own, it always has the whole width.
+            let has_room = widest.is_some() && !is_item;
+            panel.fits(panel_width, has_room, covered)
         });
         self.board_area.update(cx, |area, _| {
             area.covered = if is_beside { px(0.) } else { covered };
@@ -3133,7 +3201,13 @@ impl Render for Shell {
             .fixed()
             .child(right.clone());
         let main = match covers {
-            true => right.into_any_element(),
+            // The row with the name isn't there, so the tabs have one of their own.
+            true => v_flex()
+                .size_full()
+                .bg(cx.roles().page)
+                .children(self.strip_in(TabPlace::NameRow).map(strip_row))
+                .child(div().flex_1().min_h_0().child(right))
+                .into_any_element(),
             false => self.main_area(cx).into_any_element(),
         };
         let this = cx.weak_entity();
@@ -3329,9 +3403,10 @@ impl Render for Shell {
                 if this.open_on_calendar(window, cx) {
                     return;
                 }
+                let in_tab = this.wants_tab();
                 this.open_selected(window, cx);
                 // There the keyboard goes on to the next one.
-                if this.screens.notifications().is_some() {
+                if in_tab || this.screens.notifications().is_some() {
                     return;
                 }
                 // Someone who opens it with a key wants to read it.
@@ -3363,13 +3438,22 @@ impl Render for Shell {
                 cx.listener(|this, _, window, cx| this.forward(window, cx)),
             );
         let wiki = wiki::keys::KEYS.iter();
-        wiki.fold(root, |root, keys| (keys.act)(root, cx))
+        let root = wiki.fold(root, |root, keys| (keys.act)(root, cx));
+        let own_row = self.strip_in(TabPlace::OwnRow);
+        let own_row = own_row.filter(|_| !self.is_full);
+        window_tabs::act(root, cx)
+            .children(own_row.map(strip_row))
             .child(div().flex_1().min_h_0().child(panels))
             .child(self.status_bar(cx))
             .children(self.dock(cx))
             .children(self.floating(window, cx))
             .into_any_element()
     }
+}
+
+/// The tabs of the window in a row of their own.
+fn strip_row(strip: AnyElement) -> gpui_kit::Div {
+    h_flex().flex_shrink_0().h(px(37.)).px_2p5().child(strip)
 }
 
 /// Whether far more fits on the disk than someone can have typed. What [`Shell::close`] writes goes

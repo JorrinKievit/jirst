@@ -62,6 +62,7 @@ use crate::{
         side::Side,
         tree::letters,
     },
+    window_tabs::opens::*,
 };
 
 /// How many work items the list reads at once.
@@ -543,6 +544,12 @@ impl Shell {
         let Some(key) = self.item(item).map(|item| item.key) else {
             return self.say("That work item isn't here any more".into(), cx);
         };
+        if let Spot::Comment(comment) = &spot
+            && self.wants_tab()
+        {
+            self.open_comment(item, comment, false, window, cx);
+            return self.mark_notices(&[item], cx);
+        }
         self.open_edited(item, &key, window, cx);
         if let Spot::Comment(comment) = spot {
             let panel = self.panel.clone();
@@ -1566,7 +1573,7 @@ impl Notifications {
             .when(is_current, |line| {
                 line.on_prepaint(move |bounds, _, _| place.set(Some(bounds)))
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_open(cx.listener(move |this, _, window, cx| {
                 this.cursor = Some(subject);
                 this.focus.focus(window, cx);
                 this.open(at, window, cx);

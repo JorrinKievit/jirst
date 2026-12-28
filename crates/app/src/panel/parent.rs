@@ -19,6 +19,7 @@ use crate::{
     board::card::{shown_key, summary, work_type, work_type_of},
     shell::Shell,
     ui::WorkType,
+    window_tabs::opens::*,
 };
 
 /// A work item above the open one.
@@ -60,7 +61,7 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> Option<AnyElemen
                 .child(kind.icon(cx).flex_shrink_0())
                 .child(div().min_w_0().truncate().child(shown_key(&key)))
                 .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_by_key(&key, cx)))
+                .on_open(cx.listener(move |this, _, window, cx| this.open_by_key(&key, window, cx)))
                 .a11y_disabled(false);
             let slash = Icon::new(IconName::ChevronRight).size_3().flex_shrink_0();
             let change = (is_nearest && content.can_move).then(|| choose(panel, true, cx));

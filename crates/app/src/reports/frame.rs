@@ -63,6 +63,7 @@ use crate::{
     ui::{
         self, Hint, Lozenge, Note, Priority, StatusCategory, WorkType, follows_focus, notes_below,
     },
+    window_tabs::opens::*,
 };
 
 /// The setting with the choices of a report: this, the board and the report.
@@ -742,7 +743,7 @@ impl<R: ReportView> Frame<R> {
                             Button::new(("open-in-dot", at))
                                 .link()
                                 .label(key.clone())
-                                .on_click(go(opens.clone())),
+                                .on_open(go(opens.clone())),
                         ),
                     )
                     .child(
@@ -763,7 +764,7 @@ impl<R: ReportView> Frame<R> {
                 .children(time.clone());
             let all = Button::new("list-dot")
                 .label("Open in All work")
-                .on_click(go(Opens::Items(all.clone())));
+                .on_open(go(Opens::Items(all.clone())));
             dialog
                 .bg(roles.menu)
                 .title(title.clone())
@@ -1256,7 +1257,7 @@ impl<R: ReportView> Frame<R> {
                         .small()
                         .label("Open in All work")
                         .accessibility_label(format!("{title}: open in All work"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_open(cx.listener(move |this, _, window, cx| {
                             let (shell, items) = (this.shell.clone(), items.clone());
                             window.defer(cx, move |window, cx| {
                                 let _ = shell.update(cx, |shell, cx| {
@@ -1417,7 +1418,7 @@ impl<R: ReportView> Frame<R> {
             .when(can_open, |row| {
                 row.cursor_pointer()
                     .when(!is_marked, |row| row.hover(|row| row.bg(roles.hover)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_open(cx.listener(move |this, _, window, cx| {
                         this.open(&opens, window, cx);
                     }))
             })
@@ -1459,7 +1460,7 @@ impl<R: ReportView> Frame<R> {
                 .max_w_full()
                 .when(column.can_cut(&text), |button| button.tooltip(text.clone()))
                 .child(div().min_w_0().truncate().child(text))
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_open(cx.listener(move |this, _, window, cx| {
                     // The row would open it too.
                     cx.stop_propagation();
                     this.open(&opens, window, cx);

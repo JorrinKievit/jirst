@@ -286,7 +286,8 @@ impl<'a> TestApp<'a> {
 
 fn open(cx: &mut TestAppContext, services: &Services) -> (AnyWindowHandle, WeakEntity<Jirst>) {
     let mut jirst = None;
-    let window = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+    // Below the bar at the top of the window, 800 are left.
+    let window = cx.open_window(size(px(1280.), px(834.)), |window, cx| {
         let view = cx.new(|cx| Jirst::new(services.clone(), window, cx));
         jirst = Some(view.downgrade());
         Root::new(view, window, cx)

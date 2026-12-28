@@ -50,6 +50,7 @@ use crate::{
     shortcuts::{CARDS, Close},
     theme::ActiveRoles,
     ui::{Titled, name, too_long, wrong},
+    window_tabs::opens::*,
 };
 
 const NO_SUMMARY: &str = "Enter a summary";
@@ -538,7 +539,7 @@ impl Calendar {
                     version: Some(id.clone()),
                 };
                 let open = Button::new("open-release").small().label("Open version");
-                Some(open.on_click(cx.listener(move |this, _, window, cx| {
+                Some(open.on_open(cx.listener(move |this, _, window, cx| {
                     this.popup = None;
                     let (shell, to) = (this.shell.clone(), to.clone());
                     window.defer(cx, move |window, cx| {

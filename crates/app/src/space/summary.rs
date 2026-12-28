@@ -53,6 +53,7 @@ use crate::{
     shortcuts::LIST,
     theme::{ActiveRoles, raised_shadow, ring},
     ui::{Note, name, notes_below, person, problem, scroll_to},
+    window_tabs::opens::*,
 };
 
 /// Its tab is there once this is true.
@@ -723,7 +724,7 @@ impl Summary {
                         .child(share),
                 );
             self.row(row, id, (at, shown), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_open(cx.listener(move |this, _, window, cx| {
                     this.open(title.clone(), items.clone(), window, cx);
                 }))
                 .test_support()
@@ -787,7 +788,7 @@ impl Summary {
                 .child(name("epic-name", title.clone()));
             let open = self
                 .row(open, "epics", (stop, all_stops), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_open(cx.listener(move |this, _, window, cx| {
                     this.tell(window, cx, move |shell, window, cx| {
                         shell.open_item(id, window, cx);
                     });
@@ -815,7 +816,7 @@ impl Summary {
                 true => how_far.role(Role::Note),
                 false => self
                     .row(how_far, "epics", (stop + 1, all_stops), cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_open(cx.listener(move |this, _, window, cx| {
                         this.open(label.clone(), children.clone(), window, cx);
                     })),
             };
@@ -936,7 +937,7 @@ impl Summary {
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx));
             let item = *item;
             self.row(row, "changes", (at, shown.lines.len()), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_open(cx.listener(move |this, _, window, cx| {
                     this.tell(window, cx, move |shell, window, cx| {
                         shell.open_item(item, window, cx);
                     });

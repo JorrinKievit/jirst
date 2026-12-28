@@ -303,6 +303,8 @@ impl Shell {
     /// Jira has a new work item now, and gave it an id and a key.
     pub(crate) fn is_real(&mut self, was: u64, id: u64, key: String, cx: &mut Context<Self>) {
         self.editing.made.insert(was, (id, key.clone()));
+        // The next start doesn't know the id from before.
+        self.remember_window(cx);
         self.board_area
             .update(cx, |area, cx| area.is_real(was, id, &key, cx));
         self.panel
@@ -608,7 +610,7 @@ impl Shell {
         store.as_ref()?.work_item(&key).ok()?
     }
 
-    fn item_in_jira(&self, id: u64) -> Option<WorkItem> {
+    pub(crate) fn item_in_jira(&self, id: u64) -> Option<WorkItem> {
         let store = self.copy.store.borrow();
         store.as_ref()?.work_item_in_jira(self.id_now(id)).ok()?
     }
@@ -622,6 +624,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let id = self.id_now(id);
+        if self.wants_tab() && self.item_in_jira(id).is_some() {
+            return self.open_item(id, window, cx);
+        }
         if self.open_card(id, window, cx) {
             return;
         }

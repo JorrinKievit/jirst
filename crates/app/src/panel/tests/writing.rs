@@ -474,7 +474,7 @@ fn starts_where_you_click(cx: &mut TestAppContext) {
     let mut app = with_text(cx, &markdown);
     // Low enough that the panel scrolls, or there is no room to keep the text in place.
     let window = gpui_kit::VisualTestContext::from_window(app.handle, app.cx);
-    window.simulate_resize(gpui_kit::size(px(1200.), px(560.)));
+    window.simulate_resize(gpui_kit::size(px(1200.), px(594.)));
     app.settle();
     app.window(|_, _| {});
     let text = app.window(|window, _| window.find("description-text").bounds());

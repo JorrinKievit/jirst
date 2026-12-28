@@ -21,6 +21,7 @@ use crate::{
     create::tests::know,
     edit::tests::{Fake, jira, with},
     testing::TestApp,
+    window_tabs::tests::{ctrl, tabs},
 };
 
 fn component(id: &str, name: &str, more: Value) -> Reference {
@@ -389,7 +390,7 @@ fn may_not(cx: &mut TestAppContext) {
 }
 
 /// Whether a tooltip is on the screen, as a screen reader finds it.
-fn has_tooltip(app: &mut TestApp) -> bool {
+pub(crate) fn has_tooltip(app: &mut TestApp) -> bool {
     app.wait(std::time::Duration::from_secs(1));
     let mut cx = gpui_kit::VisualTestContext::from_window(app.handle, app.cx);
     cx.simulate_accessibility_activation();
@@ -421,4 +422,32 @@ fn no_tooltip_over_a_menu(cx: &mut TestAppContext) {
     over(&mut app, "tab-components");
     over(&mut app, button);
     assert!(has_tooltip(&mut app));
+}
+
+#[gpui_kit::test]
+fn in_a_tab(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    for id in ["31", "33", "31"] {
+        ctrl(&mut app, &format!("open-component-{id}"));
+    }
+    let all = tabs(&mut app);
+    assert!(all.len() == 3 && all[0].starts_with('*'), "{all:?}");
+    press(&mut app, "secondary-2");
+    frames(&mut app);
+    assert_eq!(jql(&mut app), "project = AB AND component = \"Web app\"");
+    press(&mut app, "secondary-3");
+    frames(&mut app);
+    assert_eq!(jql(&mut app), "project = AB AND component = \"2024\"");
+    // With the keyboard on a row.
+    press(&mut app, "secondary-1");
+    let focus = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+        let view = shell.screens.view().unwrap();
+        let view = view.downcast::<Components>().ok().unwrap();
+        view.read(cx).row_focus.clone().focus(window, cx);
+    };
+    with(&mut app, focus);
+    press(&mut app, "down");
+    press(&mut app, "secondary-enter");
+    let all = tabs(&mut app);
+    assert!(all.len() == 4 && all[0].starts_with('*'), "{all:?}");
 }

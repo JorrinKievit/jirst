@@ -135,7 +135,8 @@ fn while_moving(cx: &mut TestAppContext) {
             "Copy link",
             "Copy key",
             "Copy git command",
-            "Open in browser"
+            "Open in browser",
+            "Open in a tab"
         ]
     );
     // Its sub-task goes along, and can't be stopped by itself.

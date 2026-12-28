@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
 use gpui_kit::{
-    ScrollDelta, SystemNotification, SystemNotificationResponse, TestAppContext, VisualTestContext,
-    point, px,
-    test::{TestQueryExt, TestWindowExt},
+    Modifiers, MouseButton, ScrollDelta, SystemNotification, SystemNotificationResponse,
+    TestAppContext, VisualTestContext, point, px,
+    test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use jirst_core::{
     edits::Person,
@@ -21,6 +21,7 @@ use crate::{
     },
     edit::tests::with,
     testing::TestApp,
+    window_tabs::tests::tabs,
 };
 
 fn notice(id: &str, item: u64, kind: NoticeKind, words: &str, minutes: i64) -> Notice {
@@ -679,4 +680,38 @@ fn gone(cx: &mut TestAppContext) {
     news(&mut app, changed(&[1]));
     assert_eq!(rows(&mut app).len(), 1);
     assert_eq!(bell(&mut app), "Notifications, 1 unread");
+}
+
+/// The comment of another work item than the one in the panel.
+#[gpui_kit::test]
+fn in_a_tab(cx: &mut TestAppContext) {
+    let mut app = open(cx, &[mention(1, 1), assigned(2, 2), mention(3, 3)]);
+    app.click("notifications");
+    click(&mut app, ("notice", 2));
+    let keys = app.cx.update(|cx| Modifiers::secondary_key(cx));
+    app.window(|window, cx| window.click_with_modifiers(("notice", 1u64), keys, cx));
+    app.settle();
+    assert_eq!(tabs(&mut app), ["*Notifications", "AB-1"]);
+    assert_eq!(panel_item(&mut app), Some(2));
+    let at = app.window(|window, _| window.find(("notice", 3u64)).bounds().center());
+    app.window(|window, cx| {
+        window.pointer_down(at, MouseButton::Middle, cx);
+        window.pointer_up(at, MouseButton::Middle, cx);
+    });
+    app.settle();
+    assert_eq!(tabs(&mut app).len(), 3);
+    assert_eq!(unread(&mut app), (0, 0));
+    // A middle click never presses the button in a row.
+    let mark = ("mark", 3u64);
+    let at = app.window(|window, _| window.find(mark).bounds().center());
+    app.window(|window, cx| {
+        window.pointer_down(at, MouseButton::Middle, cx);
+        window.pointer_up(at, MouseButton::Middle, cx);
+    });
+    app.settle();
+    assert_eq!(unread(&mut app), (0, 0));
+    press(&mut app, "secondary-2");
+    app.settle();
+    assert_eq!(panel_item(&mut app), Some(1));
+    assert!(is_on_screen(&mut app, "goal"));
 }

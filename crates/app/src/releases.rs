@@ -45,6 +45,7 @@ use crate::{
     shortcuts::LIST,
     theme::{ActiveRoles, left_behind, lifted_shadow, seen, track, unseen},
     ui::{Hint, chosen, clamped, name, person, search_icon, stay_in_view},
+    window_tabs::opens::*,
 };
 use release::version_menu;
 pub use release::{OFFLINE, done, first, work_items};
@@ -675,7 +676,7 @@ impl Releases {
                     .truncate()
                     .child(name("name", title.clone())),
             )
-            .on_click({
+            .on_open({
                 let id = id.clone();
                 cx.listener(move |this, _, window, cx| this.open(&id, window, cx))
             });

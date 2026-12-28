@@ -35,6 +35,7 @@ use crate::{
     panel::rich_text::Picture,
     theme::{ActiveRoles, lifted_shadow, raised_shadow, ring},
     ui::{EpicLozenge, Priority, TIGHT, WorkType, card_colour, name, person},
+    window_tabs::opens::*,
 };
 
 /// What a card shows.
@@ -574,7 +575,7 @@ impl RenderOnce for SubtaskRow {
             )
             .children(subtask.mark.map(|text| mark(text, cx)))
             .when_some(self.on_click, |row, act| {
-                row.on_click(move |_, window, cx| act(&subtask.id, window, cx))
+                row.on_open(move |_, window, cx| act(&subtask.id, window, cx))
             })
             .when_some(self.grip, |row, grip| {
                 let row = row.when((grip.is_held)(subtask.id), crate::theme::left_behind);
@@ -837,7 +838,7 @@ impl RenderOnce for Card {
                     .map(|it| face::agent_row(it, px(10.), cx)),
             )
             .when_some(self.on_click, |card, act| {
-                card.on_click(move |click, window, cx| act(click, window, cx))
+                card.on_open(move |click, window, cx| act(click, window, cx))
             })
             .when_some(self.grip, |card, grip| {
                 card.on_drag(InHand, move |_, at, window, cx| {

@@ -486,11 +486,7 @@ impl Shell {
             Some(board) => Screen::Board(board.clone()),
             None => (super::LIST.screen)(None, &space),
         };
-        let to = Spot {
-            screen,
-            board,
-            side: Side::Jira,
-        };
+        let to = Spot::in_jira(screen, board);
         if !self.is_there(&to) {
             return;
         }
@@ -629,6 +625,7 @@ impl Shell {
             screen,
             board: None,
             side: Side::Confluence,
+            item: None,
         };
         self.go_to_spot(to, window, cx);
     }

@@ -358,12 +358,34 @@ impl AllWork {
         }
     }
 
+    /// The search that is open.
+    pub fn searched(&self) -> &Search {
+        &self.search
+    }
+
+    /// The query of the open filter when someone opened it.
+    pub fn filter_jql(&self) -> Option<&str> {
+        self.filter_jql.as_deref()
+    }
+
     /// Opens another search.
     pub fn search(&mut self, search: Search, window: &mut Window, cx: &mut Context<Self>) {
+        self.come_back(search, None, window, cx);
+    }
+
+    /// Opens a search again in which someone changed the query of its filter, which was this.
+    pub fn come_back(
+        &mut self,
+        search: Search,
+        filter_jql: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.own_order = order_of(&search.jql);
         self.typing = Task::ready(());
         let is_other = self.search.filter() != search.filter();
-        self.filter_jql = search.filter().map(|_| search.jql.clone());
+        let was = filter_jql.unwrap_or_else(|| search.jql.clone());
+        self.filter_jql = search.filter().map(|_| was);
         // Only what is typed from here on is someone's own.
         self.sent = Some(search.jql.clone());
         self.search = search;

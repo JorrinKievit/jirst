@@ -884,13 +884,15 @@ fn keys_and_clicks_on_a_link(cx: &mut TestAppContext) {
     let ctrl = app.cx.read(gpui_kit::Modifiers::secondary_key);
     click_with(&mut app, "Work", ctrl);
     assert_eq!((side(&mut app), panel_item(&mut app)), (Some(2), None));
-    assert!(is_on_screen(&mut app, "next-in-side"));
+    let tabs = |app: &mut TestApp| with(app, |shell, _, _| shell.screens.window.count());
+    assert_eq!(tabs(&mut app), 2);
     // From the keyboard too.
     tab_into_page(&mut app);
     press(&mut app, "secondary-enter");
-    let waiting = with(&mut app, |shell, _, _| shell.side_counts().0);
-    assert_eq!(waiting, 2);
-    // The panel of the work item says that one is left.
+    assert_eq!(tabs(&mut app), 3);
+    // Behind the side panel is another place. The panel of the work item says that one is left.
+    follow(&mut app, &format!("{SITE}/browse/AB-3"), How::Behind);
+    follow(&mut app, &page_url(2), How::Behind);
     app.click("next-in-side");
     assert_eq!(panel_item(&mut app), Some(3));
     assert!(is_on_screen(&mut app, "next-in-side"));

@@ -10,6 +10,7 @@ use super::{
 use crate::{
     create::tests::{know, story},
     testing::space,
+    window_tabs::tests::{ctrl, tabs},
 };
 
 /// A sub-task as Jira gives it.
@@ -226,6 +227,7 @@ fn archive(cx: &mut TestAppContext) {
             "Copy key",
             "Copy git command",
             "Open in browser",
+            "Open in a tab",
             "Restore"
         ]
     );
@@ -343,4 +345,22 @@ pub(super) fn other_space(app: &mut TestApp, may: May) {
             .unwrap();
     });
     news(app, SyncEvent::ReferencesChanged);
+}
+
+/// In a tab of its own, nothing goes on to the next card, and it can't come back.
+#[gpui_kit::test]
+fn delete_in_its_own_tab(cx: &mut TestAppContext) {
+    let mut app = begin(cx, vec![plain(1), plain(2), plain(3)]);
+    ctrl(&mut app, "card-AB-1");
+    press(&mut app, "secondary-2");
+    delete(&mut app, &[1]);
+    type_text(&mut app, "Delete");
+    press(&mut app, "enter");
+    wait(&mut app);
+    assert!(!is_known(&mut app, 1));
+    assert_eq!(panel_item(&mut app), None);
+    press(&mut app, "secondary-w");
+    press(&mut app, "secondary-shift-t");
+    let all = tabs(&mut app);
+    assert!(!all.iter().any(|it| it.contains("AB-")), "{all:?}");
 }

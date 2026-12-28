@@ -167,6 +167,10 @@ _Avoid_: Run, job, conversation
 Jira or Confluence, the two halves of the window. One is on the screen, and the switch at the top of the sidebar goes to the other.
 _Avoid_: Mode, product, app
 
+**Tab**:
+A place that stays open in the window: a screen, or one work item with the whole width. It keeps its own way back, panel and scroll position. The parts of a space, such as "Backlog" and "Timeline", are called tabs in Jira too. In code the tabs of the window are `window_tabs`.
+_Avoid_: Window, page
+
 **Confluence space**:
 A container of content in Confluence, with a name, a key, an overview and a content tree. On the Confluence side of the screen it says "space", in code `wiki::Space`. It is unrelated to a space in Jira, unless someone chose it as the docs of one.
 

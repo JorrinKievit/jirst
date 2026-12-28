@@ -295,7 +295,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ItemTableEvent::Open(key) => self.open_by_key(key, cx),
+            ItemTableEvent::Open(key) => self.open_by_key(key, window, cx),
             ItemTableEvent::SetUp(setup) => self.set_up(which, setup, cx),
             ItemTableEvent::Remove(link) => {
                 let (shell, item, link) = (self.shell.clone(), self.item(), link.clone());

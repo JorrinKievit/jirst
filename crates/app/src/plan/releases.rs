@@ -46,6 +46,7 @@ use crate::{
     space::summary::quiet,
     theme::ActiveRoles,
     ui::{follows_focus, name, stay_in_view, wrong},
+    window_tabs::opens::*,
 };
 
 pub const READY: bool = true;
@@ -512,7 +513,7 @@ impl ReleasesPage {
                         .truncate()
                         .child(name("version-name", shown.name.clone())),
                 )
-                .on_click(move |_, window, cx| {
+                .on_open(move |_, window, cx| {
                     let to = to.clone();
                     let go = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<_>| {
                         shell.go(to, window, cx);

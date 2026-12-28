@@ -76,6 +76,7 @@ use crate::{
     shortcuts::CARDS,
     theme::ActiveRoles,
     ui::{self, ColumnHeader, Limit, column, count_text},
+    window_tabs::InTab,
 };
 pub use backlog::{GroupEvent, amount};
 use card::{Card, CardState, InHand};
@@ -108,6 +109,8 @@ const NARROWEST: f32 = 240.;
 pub enum BoardEvent {
     /// Someone chose this work item, which can be a sub-task in a card.
     Selected(u64),
+    /// Someone wants this one in a tab. The board stays as it is.
+    InTab(u64, InTab),
     /// More or fewer cards are selected now, and the last one can be another.
     Extended,
     /// What sync has to keep fresh from now on.
@@ -446,6 +449,8 @@ pub struct BoardArea {
     is_backlog: bool,
     /// Boards that were open, the last one at the end. They are worked out again when they open.
     kept: Vec<Open>,
+    /// The boards that another tab of the window shows. Those stay.
+    pub in_tabs: Vec<String>,
     /// What sync keeps fresh for another screen about a board, such as a report.
     beside: Option<Beside>,
     /// Set for a short while after each refresh.
@@ -619,6 +624,7 @@ impl BoardArea {
             open: None,
             is_backlog: false,
             kept: Vec::new(),
+            in_tabs: Vec::new(),
             beside: None,
             resting: None,
             changed_meanwhile: false,
@@ -881,10 +887,14 @@ impl BoardArea {
             return false;
         };
         open.adding = creating.adding;
-        if self.kept.len() == KEPT {
+        if self.kept.len() >= KEPT {
+            let is_free = |open: &Open| !self.in_tabs.contains(&open.id);
+            let mut all = self.kept.iter();
             // One with a stand-up stays as long as it can.
-            let oldest = self.kept.iter().position(|open| open.standup.is_none());
-            self.kept.remove(oldest.unwrap_or_default());
+            let oldest = all.position(|open| open.standup.is_none() && is_free(open));
+            if let Some(oldest) = oldest.or_else(|| self.kept.iter().position(is_free)) {
+                self.kept.remove(oldest);
+            }
         }
         self.kept.push(open);
         true
@@ -1099,7 +1109,10 @@ impl BoardArea {
 
     /// A click on a card, or on a sub-task in one.
     fn click_card(&mut self, card: u64, with: Modifiers, cx: &mut Context<Self>) {
-        match with.shift || with.secondary(cx) {
+        if let Some(how) = InTab::of(with, cx) {
+            return cx.emit(BoardEvent::InTab(card, how));
+        }
+        match with.shift || with.alt {
             true => self.select_more(card, with.shift, cx),
             false => {
                 self.select(Some(card), cx);

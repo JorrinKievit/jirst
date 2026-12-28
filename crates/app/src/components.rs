@@ -1,7 +1,7 @@
 //! Components: the named parts of a space, with who leads them and how much work they have.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{cell::Cell, cmp::Ordering, ops::Range, rc::Rc};
 
@@ -47,6 +47,7 @@ use crate::{
     theme::ActiveRoles,
     ui::{Hint, name, person, search_icon, stay_in_view},
     waiting_dialog::said,
+    window_tabs::opens::*,
 };
 
 const ROW: Pixels = px(40.);
@@ -362,14 +363,7 @@ impl Shell {
             ),
             base: None,
         };
-        self.go(Screen::AllWork, window, cx);
-        let Some(all_work) = self.screens.all_work() else {
-            return;
-        };
-        // It asks the shell things while it opens.
-        window.defer(cx, move |window, cx| {
-            all_work.update(cx, |it, cx| it.search(search, window, cx));
-        });
+        self.search_for(search, window, cx);
     }
 
     fn components_url(&self, space: &str) -> String {
@@ -630,7 +624,7 @@ impl Components {
                     .truncate()
                     .child(name("name", title.clone())),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_open(cx.listener(move |this, _, window, cx| {
                 let (shell, component) = (this.shell.clone(), to_open.clone());
                 // It draws this page, which is busy now.
                 window.defer(cx, move |window, cx| {

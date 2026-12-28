@@ -387,6 +387,24 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Forward: Alt+Right",
         "Close what is on top: Esc",
         "Attach what you copied: Ctrl+V",
+        "New tab: Ctrl+T",
+        "Close tab: Ctrl+W",
+        "Open the tab again that you closed: Ctrl+Shift+T",
+        "Open what the keyboard is on in a tab: Ctrl+Enter",
+        "Next tab: Ctrl+Tab or Ctrl+Page Down",
+        "Previous tab: Ctrl+Shift+Tab or Ctrl+Page Up",
+        "Move the tab one place earlier: Ctrl+Shift+Page Up",
+        "Move the tab one place later: Ctrl+Shift+Page Down",
+        "Search tabs: Ctrl+Shift+A",
+        "Go to tab 1: Ctrl+1",
+        "Go to tab 2: Ctrl+2",
+        "Go to tab 3: Ctrl+3",
+        "Go to tab 4: Ctrl+4",
+        "Go to tab 5: Ctrl+5",
+        "Go to tab 6: Ctrl+6",
+        "Go to tab 7: Ctrl+7",
+        "Go to tab 8: Ctrl+8",
+        "Go to the last tab: Ctrl+9",
         "Next row: Down",
         "Previous row: Up",
         "First row: Home",
@@ -462,7 +480,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 41 + editor);
+    assert_eq!(labels(&mut app).len(), 59 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {
@@ -516,7 +534,7 @@ fn tab_order(cx: &mut TestAppContext) {
             deepest.map(|it| it.path().last().unwrap().to_string())
         });
         let at = at.expect("the focus is somewhere you can see");
-        if order.first() == Some(&at) || order.len() > 60 {
+        if order.first() == Some(&at) || order.len() > 70 {
             break;
         }
         order.push(at);
@@ -645,7 +663,7 @@ fn sub_tasks_come_into_view(cx: &mut TestAppContext) {
     }
     let mut app = start(cx, settings("10"), items);
     app.cx
-        .simulate_window_resize(app.handle, size(px(1280.), px(850.)));
+        .simulate_window_resize(app.handle, size(px(1280.), px(884.)));
     for (lanes, card) in [(Swimlanes::None, 12), (Swimlanes::Assignee, 20)] {
         change_view(&mut app, |view| view.swimlanes = lanes);
         area(&mut app).update(app.cx, |area, _| {

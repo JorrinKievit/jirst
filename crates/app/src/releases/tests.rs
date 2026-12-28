@@ -292,6 +292,13 @@ fn page_of_a_version(cx: &mut TestAppContext) {
         assert_eq!(has_label(&mut app, "Development"), is_there);
     }
 
+    // The table waits for more than one view before it opens something.
+    let ctrl = |app: &mut TestApp| crate::window_tabs::tests::ctrl(app, "item-AB-2");
+    ctrl(&mut app);
+    let panel = with(&mut app, |shell, _, cx| shell.panel.read(cx).item());
+    assert_eq!(panel, None);
+    assert_eq!(crate::window_tabs::tests::tabs(&mut app).len(), 2);
+
     // The panel opens next to it, and changes show.
     app.click("item-AB-2");
     let panel = with(&mut app, |shell, _, cx| shell.panel.read(cx).item());

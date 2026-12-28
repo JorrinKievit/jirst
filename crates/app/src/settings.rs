@@ -32,6 +32,7 @@ use crate::{
     ui::{problem, section, web_link},
     updates,
     wallboard::Choices,
+    window_tabs::TabPlace,
 };
 
 /// The setting with [`Appearance::word`].
@@ -417,6 +418,14 @@ impl Settings {
                     });
                 });
             }));
+        let place = shell_place(&self.shell, cx);
+        let tabs = RadioGroup::vertical("tab-place")
+            .children(TabPlace::ALL.map(|it| Radio::new(it.word()).label(it.name())))
+            .selected_index(TabPlace::ALL.iter().position(|it| *it == place))
+            .on_change(cx.listener(|this, at: &usize, _, cx| {
+                let place = TabPlace::ALL[*at];
+                let _ = this.shell.update(cx, |shell, cx| shell.put_tabs(place, cx));
+            }));
         group("Jirst on this computer", cx)
             .child(
                 v_flex()
@@ -426,6 +435,15 @@ impl Settings {
                     .gap_2()
                     .child("Appearance")
                     .child(appearance),
+            )
+            .child(
+                v_flex()
+                    .id("tab-place-group")
+                    .role(Role::Group)
+                    .aria_label("Tabs")
+                    .gap_2()
+                    .child("Tabs")
+                    .child(tabs),
             )
             .child(
                 v_flex()
@@ -440,6 +458,11 @@ impl Settings {
             .child(h_flex().child(notifications))
             .into_any_element()
     }
+}
+
+fn shell_place(shell: &WeakEntity<Shell>, cx: &App) -> TabPlace {
+    let shell = shell.upgrade();
+    shell.map_or_else(TabPlace::default, |it| it.read(cx).tab_place())
 }
 
 impl Settings {

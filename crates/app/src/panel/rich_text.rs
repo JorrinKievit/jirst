@@ -74,6 +74,7 @@ use crate::{
     new_files,
     theme::{ActiveRoles, chosen_background, chosen_line, mono, picture_edge, ring},
     ui::READING,
+    window_tabs::InTab,
 };
 
 /// A picture with more pixels isn't decoded: this many already take 200 MB of memory.
@@ -114,6 +115,8 @@ pub enum Beside {
     Side,
     /// Behind what is in there.
     Behind,
+    /// In a tab of the window.
+    Tab(InTab),
     /// With a menu, at this place.
     Menu(Point<Pixels>),
 }

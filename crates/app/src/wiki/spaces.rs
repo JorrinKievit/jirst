@@ -40,6 +40,7 @@ use crate::{
     shortcuts::LIST,
     theme::{ActiveRoles, ring},
     ui::{self, Hint, SpaceIcon, chosen, if_long, person, search_icon},
+    window_tabs::opens::*,
 };
 
 /// With the room below it.
@@ -620,7 +621,7 @@ impl SpacesView {
             .when(has_ring, |it| it.aria_active_descendant())
             .test_support()
             .text_sm()
-            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+            .on_open(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
                 // The second click of a double-click belongs to the first.
                 if click.click_count() == 1 {

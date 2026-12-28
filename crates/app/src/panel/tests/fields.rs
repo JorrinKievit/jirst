@@ -474,7 +474,13 @@ fn actions_go_by_permissions(cx: &mut TestAppContext) {
         "Mute",
         "Unmute",
     ];
-    let links = ["Share", "Copy link", "Copy key", "Open in browser"];
+    let links = [
+        "Share",
+        "Copy link",
+        "Copy key",
+        "Open in browser",
+        "Open in a tab",
+    ];
     assert_eq!(left, [&mine[..], &links].concat());
     // It is mine already.
     app.window(|_, cx| shell.update(cx, |shell, cx| shell.assign_to_me(1, cx)));

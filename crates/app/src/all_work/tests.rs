@@ -1370,3 +1370,19 @@ fn copy_rows(cx: &mut TestAppContext) {
     let both = format!("{second}\nAB-4 Call back {link}/AB-4");
     assert_eq!(copied(&mut app), both);
 }
+
+#[gpui_kit::test]
+fn a_row_in_a_tab(cx: &mut TestAppContext) {
+    let mut app = start(cx, five());
+    editable(&mut app);
+    click_cell(&mut app, 0, 3, Modifiers::none());
+    press(&mut app, "escape");
+    press(&mut app, "secondary-enter");
+    frames(&mut app);
+    let all = crate::window_tabs::tests::tabs(&mut app);
+    assert!(all.len() == 2 && all[0].starts_with('*'), "{all:?}");
+    // The same with the mouse.
+    let keys = app.cx.update(|cx| Modifiers::secondary_key(cx));
+    click_cell(&mut app, 1, 1, keys);
+    assert_eq!(crate::window_tabs::tests::tabs(&mut app).len(), 3);
+}

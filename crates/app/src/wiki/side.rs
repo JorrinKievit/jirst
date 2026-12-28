@@ -165,6 +165,7 @@ impl Shell {
             },
             board: None,
             side,
+            item: None,
         })
     }
 
@@ -184,7 +185,9 @@ impl Shell {
     pub(crate) fn leave_confluence(&mut self, cx: &mut Context<Self>) {
         let spot = self.place_on(Side::Jira);
         let back = self.screens.left.take().filter(|it| it.spot == spot);
-        self.screens.here = Some(spot);
+        // One work item with the whole width stays.
+        let item = self.screens.here.as_ref().and_then(|it| it.item);
+        self.screens.here = Some(Spot { item, ..spot });
         self.forget_confluence(cx);
         let (shell, window) = (cx.weak_entity(), self.window);
         cx.defer(move |cx| {

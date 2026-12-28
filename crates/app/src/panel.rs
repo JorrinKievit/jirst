@@ -164,6 +164,13 @@ impl View {
 /// "Back" goes to the ones before it.
 pub struct Kept(Vec<View>);
 
+impl Kept {
+    /// The one that was open.
+    pub fn item(&self) -> Option<u64> {
+        Some(self.0.last()?.id)
+    }
+}
+
 /// What the panel shows of a work item, read once for every version of it.
 struct Content {
     item: WorkItem,
@@ -1186,7 +1193,7 @@ impl Panel {
             }
             rich_text::Open::Link(url) | rich_text::Open::FalseLink(url) => {
                 match search::read(url, &self.session.credentials.site) {
-                    Typed::Key(key, part) => self.open_key(key, part, url.clone(), cx),
+                    Typed::Key(key, part) => self.open_key(key, part, url.clone(), window, cx),
                     _ => {
                         let is_false = matches!(to, rich_text::Open::FalseLink(_));
                         let link = Link::new(url.clone(), is_false);
@@ -1212,15 +1219,24 @@ impl Panel {
         key: String,
         part: Option<Part>,
         url: SharedString,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let shell = self.shell.upgrade();
+        let how = shell.and_then(|it| it.update(cx, |it, _| it.asks_for_tab()));
         let here = |panel: &Self| {
             let copy = panel.copy.store.borrow();
             let item = copy.as_ref()?.work_item(&key).ok()?;
             item.map(|item| item.id)
         };
         if let Some(id) = here(self) {
-            return self.go_to_both(id, part, cx);
+            let Some(how) = how else {
+                return self.go_to_both(id, part, cx);
+            };
+            let open = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                shell.open_item_tab(id, part, how, window, cx);
+            };
+            return with_shell(&self.shell, open, window, cx);
         }
         // It can be the key it had before it moved to another space.
         let asking = self.ask(move |questions| questions.find_key(&key), cx);
@@ -1514,7 +1530,11 @@ impl Render for Panel {
         });
         let scroll = self.open.as_ref().map(|open| open.scroll.clone());
         // Not a shadow, because the window cuts that off.
-        let has_ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        // In a tab of its own there is nothing beside it that could have the keyboard.
+        let shell = self.shell.upgrade();
+        let is_alone = shell.is_some_and(|it| it.read(cx).screens.is_item());
+        let has_ring =
+            self.focus.is_focused(window) && window.last_input_was_keyboard() && !is_alone;
         let ring = has_ring.then(|| {
             let ring = div().absolute().inset_0().border_2();
             ring.border_color(roles.accent_text)

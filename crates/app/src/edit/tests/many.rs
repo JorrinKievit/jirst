@@ -82,9 +82,8 @@ fn click_with(app: &mut TestApp, id: u64, modifiers: Modifiers) {
     app.settle();
 }
 
-fn ctrl(app: &mut TestApp, id: u64) {
-    let modifiers = app.cx.read(Modifiers::secondary_key);
-    click_with(app, id, modifiers);
+fn alt(app: &mut TestApp, id: u64) {
+    click_with(app, id, Modifiers::alt());
 }
 
 fn shift(app: &mut TestApp, id: u64) {
@@ -101,7 +100,7 @@ pub(super) fn select(app: &mut TestApp, ids: &[u64]) {
     let area = area(app);
     area.update(app.cx, |area, cx| area.select(None, cx));
     for id in ids {
-        ctrl(app, *id);
+        alt(app, *id);
     }
     assert_eq!(selected(app), ids);
 }
@@ -146,18 +145,18 @@ fn select_several(cx: &mut TestAppContext) {
     let mut app = six(cx);
     app.click("card-AB-1");
     assert_eq!(panel_item(&mut app), Some(1));
-    ctrl(&mut app, 3);
+    alt(&mut app, 3);
     assert_eq!(selected(&mut app), [1, 3]);
     // The panel stays on the last one.
     assert_eq!(panel_item(&mut app), Some(3));
     assert!(has_label(&mut app, "2 selected"));
-    ctrl(&mut app, 3);
+    alt(&mut app, 3);
     assert_eq!(selected(&mut app), [1]);
     assert!(!is_on_screen(&mut app, "several"));
     shift(&mut app, 4);
     assert_eq!(selected(&mut app), [1, 2, 3, 4]);
     // One of another column comes with it, and nothing in between.
-    ctrl(&mut app, 6);
+    alt(&mut app, 6);
     assert_eq!(selected(&mut app), [1, 2, 3, 4, 6]);
     // Back to the one in the panel, then the panel, then none.
     press(&mut app, "escape");
@@ -453,6 +452,7 @@ fn everything_from_the_menu(cx: &mut TestAppContext) {
         "Comment",
         "Add flag",
         "Watch",
+        "Open in a tab",
         "Move",
         "Archive",
         "Delete",
@@ -749,10 +749,9 @@ fn sub_tasks_too(cx: &mut TestAppContext) {
     let items = vec![at(1, TO_DO), at(2, TO_DO), subtask(3, 1, TO_DO)];
     let mut app = open_with(cx, items);
     click_label(&mut app, "Show sub-tasks: 0 of 1 done");
-    ctrl(&mut app, 2);
+    alt(&mut app, 2);
     app.window(|window, cx| {
-        let modifiers = Modifiers::secondary_key(cx);
-        window.click_with_modifiers("subtask-AB-3", modifiers, cx);
+        window.click_with_modifiers("subtask-AB-3", Modifiers::alt(), cx);
     });
     app.settle();
     assert_eq!(selected(&mut app), [2, 3]);

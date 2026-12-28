@@ -29,7 +29,6 @@ use crate::{
         dialog::{Form, Kind, Row, Values, text},
         done,
     },
-    screens::Screen,
     share::{Shared, shares_in},
     shell::Shell,
     theme::ActiveRoles,
@@ -143,18 +142,11 @@ impl Shell {
         let Some(filter) = self.filter(id) else {
             return;
         };
-        self.go(Screen::AllWork, window, cx);
-        let Some(all_work) = self.screens.all_work() else {
-            return;
-        };
         let search = Search {
             jql: filter.json["jql"].as_str().unwrap_or_default().into(),
             base: Some(Base::Filter(filter.id)),
         };
-        // It asks the shell things while it opens.
-        window.defer(cx, move |window, cx| {
-            all_work.update(cx, |it, cx| it.search(search, window, cx));
-        });
+        self.search_for(search, window, cx);
     }
 
     /// Shows the star at once. It goes back when Jira refuses.

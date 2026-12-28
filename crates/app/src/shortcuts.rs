@@ -31,6 +31,7 @@ use crate::{
     theme::ActiveRoles,
     ui::section,
     wiki::{self, side::Side},
+    window_tabs,
 };
 
 /// Opens the tab of the open space with this name.
@@ -148,7 +149,7 @@ pub const CONTENT_TREE: &str = "ContentTree";
 pub const SELECTED: &str = "SelectedRows";
 
 /// Where GPUI Kit puts the keyboard of a table.
-const TABLE: &str = "DataTable";
+pub const TABLE: &str = "DataTable";
 /// Next to it, around a table with rows that open and close.
 pub const TREE: &str = "WorkTree";
 
@@ -217,6 +218,7 @@ pub struct Shortcut {
 /// place a later one wins, so the backlog and a plan come after the board.
 const GROUPS: &[Group] = &[
     everywhere::KEYS,
+    window_tabs::KEYS,
     sidebar::KEYS,
     tabs::KEYS,
     board::KEYS,

@@ -41,6 +41,7 @@ use crate::{
     theme::{ActiveRoles, seen, unseen},
     timeline::progress,
     ui::name,
+    window_tabs::opens::*,
 };
 
 pub use jirst_core::rows::WORK;
@@ -463,9 +464,10 @@ impl Rows {
             .text_color(roles.text_muted)
             .hover(|it| it.underline().text_color(roles.accent_text))
             .child(shown_key(&facts.key))
-            .on_click(move |click, _, cx| {
+            .on_open(move |click, _, cx| {
                 // With Shift it is about the row.
-                if !click.modifiers().shift {
+                let keys = click.modifiers();
+                if !keys.shift || keys.secondary(cx) {
                     cx.stop_propagation();
                     let _ = table.update(cx, |_, cx| cx.emit(WorkTableEvent::Opened(id)));
                 }

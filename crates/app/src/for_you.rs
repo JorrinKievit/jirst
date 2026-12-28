@@ -67,6 +67,7 @@ use crate::{
     ui::{
         self, Lozenge, Note, SpaceIcon, StatusCategory, clamped, name, notes_below, person, section,
     },
+    window_tabs::opens::*,
 };
 
 /// The setting with the name of the tab that was open last.
@@ -805,7 +806,7 @@ impl ForYou {
                     .shadow(vec![ring(line, 2.)])
             })
             .when(is_open, |it| it.bg(selected))
-            .on_click(cx.listener(move |this, _, window, cx| this.open(&opened, window, cx)))
+            .on_open(cx.listener(move |this, _, window, cx| this.open(&opened, window, cx)))
             .test_support()
     }
 

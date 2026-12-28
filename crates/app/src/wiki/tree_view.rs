@@ -67,6 +67,7 @@ use crate::{
     theme::{ActiveRoles, left_behind, ring, seen, unseen},
     ui::{self, Hint, LONG_NAME, search_icon},
     wiki::side::Side,
+    window_tabs::{InTab, opens::*},
 };
 
 pub(super) const ROW: Pixels = px(28.);
@@ -98,6 +99,14 @@ pub const ROW_ACTIONS: &[RowAction] = &[
         icon: IconName::FileText,
         is_there: |_, _| true,
         run: |tree, id, window, cx| tree.open_row(Key::Content(id), How::Here, window, cx),
+    },
+    RowAction {
+        name: "Open in a tab",
+        icon: IconName::AppWindow,
+        is_there: |_, _| true,
+        run: |tree, id, window, cx| {
+            tree.open_row(Key::Content(id), How::Tab(InTab::Behind), window, cx);
+        },
     },
     RowAction {
         name: "Open in side panel",
@@ -1243,9 +1252,9 @@ impl TreeView {
         self.cursor = Some(key);
         self.hide_card();
         cx.notify();
-        let how = match self.docs {
-            Some(_) => How::Here,
-            None => how,
+        let how = match (self.docs, how) {
+            (Some(_), How::Side | How::Behind) => How::Here,
+            _ => how,
         };
         if let Some(id) = self.content_of(key).filter(|_| how != How::Here) {
             return self.in_shell(window, cx, move |shell, window, cx| {
@@ -1268,7 +1277,10 @@ impl TreeView {
             }
         };
         self.in_shell(window, cx, move |shell, window, cx| {
-            shell.go(Screen::Wiki(screen), window, cx);
+            let go = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                shell.go(Screen::Wiki(screen), window, cx);
+            };
+            shell.go_how(how, window, cx, go);
         });
     }
 
@@ -1722,7 +1734,7 @@ impl TreeView {
             .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
                 this.point_at(key, *is_over, cx);
             }))
-            .on_click(
+            .on_open(
                 cx.listener(move |this, click: &gpui_kit::ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
                     let keys = click.modifiers();

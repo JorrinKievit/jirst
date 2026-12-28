@@ -33,12 +33,12 @@ use crate::{
     all_work::Search,
     create_board::Start,
     releases::OFFLINE,
-    screens::Screen,
     share::{all_called, host},
     shell::{LocalCopy, Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,
     ui::{Hint, name, search_icon, stay_in_view},
+    window_tabs::opens::*,
 };
 
 const ROW: Pixels = px(40.);
@@ -294,13 +294,7 @@ impl FiltersPage {
             .label("Create filter")
             .on_click(cx.listener(|this, _, window, cx| {
                 let start = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                    shell.go(Screen::AllWork, window, cx);
-                    let Some(all_work) = shell.screens.all_work() else {
-                        return;
-                    };
-                    window.defer(cx, move |window, cx| {
-                        all_work.update(cx, |it, cx| it.search(Search::everything(), window, cx));
-                    });
+                    shell.search_for(Search::everything(), window, cx);
                 };
                 this.with_shell(start, window, cx);
             }))
@@ -385,7 +379,7 @@ impl FiltersPage {
                     .truncate()
                     .child(name("name", title.clone())),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_open(cx.listener(move |this, _, window, cx| {
                 let id = to_open.clone();
                 this.with_shell(
                     move |shell, window, cx| shell.open_filter(&id, window, cx),

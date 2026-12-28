@@ -33,7 +33,7 @@ use jirst_core::wiki::{
 use super::{
     finder::{Finder, FinderEvent},
     labels::Labels,
-    links::{How, Link, LinkMenu, OpenAtSide, OpenBehind, look_of, with_shell},
+    links::{How, Link, LinkMenu, OpenAtSide, OpenInTab, look_of, with_shell},
     page::{Goal, Where},
     screens::WikiScreen,
     search::SearchPage,
@@ -46,6 +46,7 @@ use crate::{
     shortcuts::LIST,
     theme::ActiveRoles,
     ui::{LONG_NAME, Note, name, section, stay_in_view},
+    window_tabs::{InTab, opens::*},
 };
 
 /// How many come at a time.
@@ -899,7 +900,7 @@ impl Results {
                     .child(div().flex_shrink_0().w_5().pt_0p5().child(front))
                     .child(text),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            .on_open(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.cursor = at;
                 this.open(&opened, How::of(event.modifiers(), cx), window, cx);
             }));
@@ -1061,8 +1062,8 @@ impl Render for Results {
                     .on_action(cx.listener(|this, _: &OpenAtSide, window, cx| {
                         this.open_here(How::Side, window, cx);
                     }))
-                    .on_action(cx.listener(|this, _: &OpenBehind, window, cx| {
-                        this.open_here(How::Behind, window, cx);
+                    .on_action(cx.listener(|this, _: &OpenInTab, window, cx| {
+                        this.open_here(How::Tab(InTab::Behind), window, cx);
                     }))
                     .on_action(cx.listener(|this, _: &LinkMenu, window, cx| {
                         if let Some(row) = this.row_here() {
@@ -1134,9 +1135,9 @@ impl Shell {
                 let space = known.and_then(|it| it.space_with_key(key));
                 match (space.map(|it| it.id.to_string()), address) {
                     // It has no place at the side.
-                    (Some(space), _) => {
-                        self.go(Screen::Wiki(WikiScreen::Space { space }), window, cx);
-                    }
+                    (Some(space), _) => self.go_how(how, window, cx, |shell, window, cx| {
+                        shell.go(Screen::Wiki(WikiScreen::Space { space }), window, cx);
+                    }),
                     (None, Some(address)) => {
                         let link = Link::new(address.to_string().into(), false);
                         self.follow_link(&link, how, window, cx);

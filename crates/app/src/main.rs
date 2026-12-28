@@ -52,6 +52,7 @@ mod updates;
 mod waiting_dialog;
 mod wallboard;
 mod wiki;
+mod window_tabs;
 
 use std::{
     env,
@@ -64,9 +65,9 @@ use crate::message::Notification;
 use async_channel::Sender;
 use gpui_kit::{
     Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions,
     component::{
-        Theme, WindowExt,
+        Theme, TitleBar, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         h_flex, v_flex,
     },
@@ -88,6 +89,7 @@ use jirst_core::{
 use shell::{Shell, ShellEvent};
 use sign_in::{ChooseSpaces, SignIn, SignedIn, SpaceChoice, title};
 use theme::ActiveRoles;
+use window_tabs::TabPlace;
 
 pub type Connect = Arc<dyn Fn(Credentials) -> Result<Session, SessionError> + Send + Sync>;
 pub type StartSync =
@@ -742,12 +744,20 @@ fn list_names(keys: &[String]) -> String {
 
 impl Render for Jirst {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let roles = cx.roles();
         let top = window.viewport_size().height * 0.16;
-        let window = div().size_full().bg(roles.page).text_color(roles.text);
+        let shell = match &self.state {
+            State::Main(shell) => Some(shell.read(cx)),
+            _ => None,
+        };
+        // Nothing is above what fills the screen for a room full of people.
+        let is_covered = window.is_fullscreen() && shell.is_some_and(Shell::is_covered);
+        let strip = shell.and_then(|it| it.strip_in(TabPlace::TitleBar));
+        let roles = cx.roles();
+        let bar = (!is_covered).then(|| window_tabs::title_bar(strip, cx));
+        let window = div().flex_1().min_h_0().w_full();
         // From the top, so nothing jumps when a message appears below a field.
         let centered = v_flex().size_full().items_center().pt(top).pb_4();
-        match &self.state {
+        let content = match &self.state {
             State::Main(shell) => window.child(shell.clone()),
             State::Opening {
                 behind: Some(shell),
@@ -764,7 +774,13 @@ impl Render for Jirst {
             State::Unreadable { session, reason } => {
                 window.child(centered.child(self.unreadable(session, reason, cx)))
             }
-        }
+        };
+        v_flex()
+            .size_full()
+            .bg(roles.page)
+            .text_color(roles.text)
+            .children(bar)
+            .child(content)
     }
 }
 
@@ -774,21 +790,25 @@ struct Message(SharedString);
 impl Render for Message {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let roles = cx.roles();
-        v_flex()
-            .size_full()
+        let content = v_flex()
+            .flex_1()
             .p_4()
             .gap_4()
             .items_center()
             .justify_center()
-            .bg(roles.page)
-            .text_color(roles.text)
             .child(self.0.clone())
             .child(
                 Button::new("close")
                     .primary()
                     .label("Close")
                     .on_click(|_, _, cx| cx.quit()),
-            )
+            );
+        v_flex()
+            .size_full()
+            .bg(roles.page)
+            .text_color(roles.text)
+            .child(window_tabs::title_bar(None, cx))
+            .child(content)
     }
 }
 
@@ -854,7 +874,7 @@ fn main() {
             }
             let window_size = match &locked {
                 Ok(_) => size(px(1280.), px(800.)),
-                Err(_) => size(px(420.), px(160.)),
+                Err(_) => size(px(420.), px(194.)),
             };
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -865,9 +885,12 @@ fn main() {
                 window_min_size: locked.is_ok().then_some(size(px(720.), px(480.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Jirst".into()),
-                    ..TitlebarOptions::default()
+                    ..TitleBar::title_bar_options()
                 }),
-                ..WindowOptions::default()
+                // Elsewhere the system does this. Some desktops of Linux draw a bar of their own
+                // above ours, unless the window says that it has one.
+                window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+                ..TitleBar::window_options()
             };
             match locked {
                 Ok((dir, lock)) => {

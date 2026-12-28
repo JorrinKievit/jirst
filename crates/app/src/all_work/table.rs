@@ -66,6 +66,7 @@ use crate::{
     shortcuts::{CloseRow, ColumnMenu, CopyRows, EditCell, OpenTreeRow, TREE, TickAll, TickRow},
     theme::{ActiveRoles, Fill, format_fill, inner_ring},
     ui::{card_colour, format_colour},
+    window_tabs::{EnterInTab, InTab, opens::*},
 };
 
 /// Fields that nobody can change, so they don't react to the pointer.
@@ -663,7 +664,11 @@ impl TableDelegate for Rows {
             .when(is_chosen, |it| {
                 it.on_prepaint(move |bounds, _, _| chosen_at.set(bounds))
             })
-            .on_click(move |click, window, cx| {
+            .on_open(move |click, window, cx| {
+                if InTab::of(click.modifiers(), cx).is_some() {
+                    let _ = table.update(cx, |_, cx| cx.emit(WorkTableEvent::Opened(id)));
+                    return cx.stop_propagation();
+                }
                 if click.modifiers().shift {
                     let _ = table.update(cx, |table, cx| table.tick(id, true, cx));
                     return cx.stop_propagation();
@@ -1856,6 +1861,12 @@ impl Render for WorkTable {
             .on_action(cx.listener(|this, _: &EditCell, window, cx| {
                 if let Some((row, column)) = this.state.read(cx).selected_cell() {
                     this.edit(row, column, window, cx);
+                }
+            }))
+            // Enter changes the cell, so this has to be about the row.
+            .on_action(cx.listener(|this, _: &EnterInTab, _, cx| {
+                if let Some(id) = this.current(cx) {
+                    cx.emit(WorkTableEvent::Opened(id));
                 }
             }))
             .on_action(cx.listener(|this, _: &TickRow, _, cx| {

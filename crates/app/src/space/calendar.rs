@@ -784,9 +784,10 @@ impl Calendar {
         // It can be the one that asks for this.
         window.defer(cx, move |window, cx| {
             let _ = shell.update(cx, |shell, cx| {
+                let in_tab = shell.wants_tab();
                 shell.open_item(item, window, cx);
                 // Someone who opens it with a key wants to read it.
-                if window.last_input_was_keyboard() {
+                if !in_tab && window.last_input_was_keyboard() {
                     shell.panel.read(cx).focus.clone().focus(window, cx);
                 }
             });

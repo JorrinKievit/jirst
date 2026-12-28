@@ -35,9 +35,10 @@ use crate::{
     shell::Shell,
     shortcuts::{Group, Place, Shortcut},
     theme::ActiveRoles,
+    window_tabs::{Away, InTab},
 };
 
-actions!(jirst, [OpenAtSide, OpenBehind, LinkMenu]);
+actions!(jirst, [OpenAtSide, OpenInTab, LinkMenu]);
 
 pub const KEYS: Keys = Keys {
     group: Group {
@@ -51,11 +52,11 @@ pub const KEYS: Keys = Keys {
                 action: || Box::new(OpenAtSide),
             },
             Shortcut {
-                name: "Open the link behind the side panel",
+                name: "Open the link in a tab",
                 side: Some(Side::Confluence),
                 place: Place::Main,
                 keys: &["secondary-enter"],
-                action: || Box::new(OpenBehind),
+                action: || Box::new(OpenInTab),
             },
             Shortcut {
                 name: "More actions for the link",
@@ -78,15 +79,17 @@ pub enum How {
     Side,
     /// It waits until what is in the side panel closes.
     Behind,
+    /// In a tab of the window.
+    Tab(InTab),
 }
 
 impl How {
     /// With these keys pressed. The same as for a link in a text.
     pub fn of(keys: Modifiers, cx: &App) -> How {
-        match (keys.alt, keys.secondary(cx)) {
-            (true, _) => How::Side,
-            (_, true) => How::Behind,
-            _ => How::Here,
+        match InTab::of(keys, cx) {
+            _ if keys.alt => How::Side,
+            Some(how) => How::Tab(how),
+            None => How::Here,
         }
     }
 
@@ -96,6 +99,7 @@ impl How {
             How::Here => None,
             How::Side => Some(Beside::Side),
             How::Behind => Some(Beside::Behind),
+            How::Tab(how) => Some(Beside::Tab(how)),
         }
     }
 }
@@ -271,18 +275,36 @@ impl Shell {
             }
             Some(Goes::Item(key, part)) => self.follow_key(key, part, link, how, window, cx),
             // All work has no place at the side, so then this page stays and the browser has it.
-            Some(Goes::Search(_)) if how != How::Here => self.browse(link, window, cx),
-            Some(Goes::Search(jql)) => {
-                self.search_for(Search { jql, base: None }, window, cx);
+            Some(Goes::Search(_)) if matches!(how, How::Side | How::Behind) => {
+                self.browse(link, window, cx);
             }
+            Some(Goes::Search(jql)) => self.go_how(how, window, cx, |shell, window, cx| {
+                shell.search_for(Search { jql, base: None }, window, cx);
+            }),
             // Only content goes beside the main screen.
-            Some(Goes::Screen(screen)) => self.go(screen, window, cx),
+            Some(Goes::Screen(screen)) => self.go_how(how, window, cx, |shell, window, cx| {
+                shell.go(screen, window, cx);
+            }),
             None if self.offers_missing_page(link, window, cx) => {}
             None => self.browse(link, window, cx),
         }
     }
 
-    /// Opens content on the main screen or in the side panel. Whoever follows a link starts at the
+    /// Opens something that has no place at the side. It can only be in a tab.
+    pub(super) fn go_how(
+        &mut self,
+        how: How,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
+    ) {
+        match how {
+            How::Tab(how) => self.in_tab(how, window, cx, open),
+            _ => open(self, window, cx),
+        }
+    }
+
+    /// Opens content on the main screen, in the side panel or in a tab. Whoever follows a link starts at the
     /// top, or at `goal`.
     pub(crate) fn open_content(
         &mut self,
@@ -293,15 +315,26 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let screen = super::screens::WikiScreen::Content {
+            id: id.to_string(),
+            comment: None,
+            version: None,
+        };
+        let screen = crate::screens::Screen::Wiki(screen);
+        let in_tab = match how {
+            How::Tab(how) => Some(how),
+            // Such as a row of the tree in Jira, which says nothing about the keys.
+            How::Here => self.asks_for_tab(),
+            _ => None,
+        };
+        if let Some(how) = in_tab {
+            let to = Away::at(self.spot_of(screen).0).with_goal(goal);
+            return self.open_tab(to, how, window, cx);
+        }
         let how = if self.has_side() { how } else { How::Here };
         match (how, from) {
-            (How::Here, Where::Main) => {
-                let screen = super::screens::WikiScreen::Content {
-                    id: id.to_string(),
-                    comment: None,
-                    version: None,
-                };
-                self.go(crate::screens::Screen::Wiki(screen), window, cx);
+            (How::Here | How::Tab(_), Where::Main) => {
+                self.go(screen, window, cx);
                 if let Some(page) = self.open_page().filter(|it| it.read(cx).id == id) {
                     page.update(cx, |page, cx| page.start_at(goal, cx));
                     // Such as after the palette: the arrow keys scroll.
@@ -310,7 +343,7 @@ impl Shell {
                     }
                 }
             }
-            (How::Here, Where::Side) => self.go_in_side(id, goal, window, cx),
+            (How::Here | How::Tab(_), Where::Side) => self.go_in_side(id, goal, window, cx),
             (How::Side, _) => self.open_at_side(id, goal, window, cx),
             (How::Behind, _) => self.put_behind(id, goal, window, cx),
         }
@@ -403,6 +436,7 @@ impl Shell {
         match beside {
             Beside::Side => self.follow_link(&link, How::Side, window, cx),
             Beside::Behind => self.follow_link(&link, How::Behind, window, cx),
+            Beside::Tab(how) => self.follow_link(&link, How::Tab(how), window, cx),
             Beside::Menu(at) => self.link_menu(link, at, window, cx),
         }
     }
@@ -415,10 +449,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         type Act = fn(&mut Shell, &Link, &mut Window, &mut Context<Shell>);
-        let here: [(&str, IconName, Act); 3] = [
+        let here: [(&str, IconName, Act); 4] = [
             ("Open", IconName::ArrowRight, |shell, link, window, cx| {
                 shell.follow_link(link, How::Here, window, cx);
             }),
+            (
+                "Open in a tab",
+                IconName::AppWindow,
+                |shell, link, window, cx| {
+                    shell.follow_link(link, How::Tab(InTab::Behind), window, cx);
+                },
+            ),
             (
                 "Open in side panel",
                 IconName::PanelRight,
@@ -443,8 +484,8 @@ impl Shell {
         // A search has no place at the side.
         let count = match self.goes(&link.url) {
             None => 0,
-            Some(Goes::Search(_)) => 1,
-            Some(Goes::Content(..)) if self.open_docs().is_some() => 1,
+            Some(Goes::Search(_)) => 2,
+            Some(Goes::Content(..)) if self.open_docs().is_some() => 2,
             Some(_) => here.len(),
         };
         let all: Vec<_> = here.into_iter().take(count).chain(anywhere).collect();

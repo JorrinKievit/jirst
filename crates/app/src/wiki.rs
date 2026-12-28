@@ -129,6 +129,8 @@ mod space_settings_tests;
 #[cfg(test)]
 mod space_tests;
 #[cfg(test)]
+mod tab_tests;
+#[cfg(test)]
 mod tasks_tests;
 #[cfg(test)]
 mod template_tests;
@@ -295,7 +297,9 @@ impl Shell {
 
     /// Every page that has a view, also when it isn't on the screen.
     pub(crate) fn wiki_pages(&self) -> Vec<Entity<PageView>> {
-        self.screens.pages().chain(self.wiki.side.pages()).collect()
+        let beside = self.wiki.side.pages().into_iter();
+        let beside = beside.chain(self.screens.window.side_pages());
+        self.screens.pages().chain(beside).collect()
     }
 
     /// The page on the main screen and the one beside it.

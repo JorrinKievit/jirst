@@ -47,6 +47,7 @@ use crate::{
     shell::Shell,
     theme::ActiveRoles,
     wallboard::layout::Fits,
+    window_tabs::opens::*,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,7 +308,7 @@ fn link(
                 .truncate()
                 .child(crate::ui::name("name", label)),
         )
-        .on_click(to);
+        .on_open(to);
     Follow::new(id, button, around)
 }
 

@@ -38,8 +38,11 @@ impl Shell {
     pub(crate) fn leave_drafts(&mut self, cx: &mut Context<Self>) {
         let mut now: Vec<u64> = self.wiki.side.waiting().collect();
         now.extend(self.screens.waiting_content());
+        now.extend(self.screens.window.waiting());
         now.extend(self.screens.shown_content());
-        let pages = self.open_page().into_iter().chain(self.wiki.side.pages());
+        let beside = self.wiki.side.pages().into_iter();
+        let beside = beside.chain(self.screens.window.side_pages());
+        let pages = self.open_page().into_iter().chain(beside);
         now.extend(pages.map(|it| it.read(cx).id));
         now.retain(|id| is_new(*id));
         let before = std::mem::replace(&mut self.wiki.drafts, now);

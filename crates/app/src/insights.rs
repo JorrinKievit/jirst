@@ -42,6 +42,7 @@ use crate::{
     shortcuts::PANEL,
     theme::{ActiveRoles, track},
     ui::{self, Hint, Priority, name},
+    window_tabs::opens::*,
 };
 pub use numbers::Looked;
 use numbers::{Fit, Numbers, Planning, Running, days, is_scope};
@@ -274,7 +275,7 @@ impl Insights {
             .justify_start()
             .font_weight(FontWeight::NORMAL)
             .accessibility_label(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_open(cx.listener(move |this, _, window, cx| {
                 let row = Row {
                     id: id.clone(),
                     item,

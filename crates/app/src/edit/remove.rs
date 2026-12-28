@@ -309,12 +309,16 @@ impl Shell {
         let was_selected = area.current().is_some_and(gone);
         let in_panel = self.panel.read(cx).item().is_some_and(gone);
         self.save_steps(named.iter().map(step).collect(), cx)?;
+        self.forget_item_tabs(gone);
         let next = self.board_area.read(cx).current();
-        match next.filter(|_| was_selected && in_panel) {
+        let goes_on = was_selected && in_panel && !self.screens.is_item();
+        match next.filter(|_| goes_on) {
             Some(next) => self.open_item(next, window, cx),
             None if in_panel => self.close_panel(window, cx),
             None => {}
         }
+        // Nor the one that was in front until now.
+        self.forget_item_tabs(gone);
         Ok(())
     }
 }

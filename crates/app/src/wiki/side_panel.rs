@@ -33,6 +33,12 @@ pub struct SidePanel {
     back_to: Option<FocusHandle>,
 }
 
+fn let_go(page: &Entity<PageView>, cx: &mut gpui_kit::App) {
+    if let Some(editor) = page.read(cx).editor.clone() {
+        editor.update(cx, |it, cx| it.let_go(cx));
+    }
+}
+
 enum Waits {
     /// Something else took its place.
     Page {
@@ -52,6 +58,20 @@ impl SidePanel {
         });
         let front = self.before.iter().chain(&self.front);
         front.chain(behind).cloned().collect()
+    }
+
+    /// Closes what is in front, and stores what someone typed there.
+    pub fn let_go(&mut self, cx: &mut gpui_kit::App) {
+        let pages = std::mem::take(&mut self.before).into_iter();
+        pages
+            .chain(self.front.take())
+            .for_each(|it| let_go(&it, cx));
+    }
+
+    /// The same for everything in it.
+    pub fn close(&mut self, cx: &mut gpui_kit::App) {
+        self.pages().iter().for_each(|it| let_go(it, cx));
+        *self = SidePanel::default();
     }
 
     /// The content behind it that has no view yet.
@@ -211,6 +231,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let How::Tab(how) = how {
+            return self.open_item_tab(item, part, how, window, cx);
+        }
         let is_free = !self.shows_side() && self.panel.read(cx).item().is_none();
         // Nothing waits behind it next to the docs of a space in Jira.
         if how == How::Behind && !is_free && self.open_docs().is_none() {
@@ -299,13 +322,7 @@ impl Shell {
 
     /// What someone typed there is stored before anything is done with a draft that they left.
     fn let_go_of_side(&mut self, cx: &mut Context<Self>) {
-        let side = &mut self.wiki.side;
-        let pages = std::mem::take(&mut side.before).into_iter();
-        for page in pages.chain(side.front.take()) {
-            if let Some(editor) = page.read(cx).editor.clone() {
-                editor.update(cx, |it, cx| it.let_go(cx));
-            }
-        }
+        self.wiki.side.let_go(cx);
     }
 
     /// Closes what is in front, and gives the keyboard back to where it was.

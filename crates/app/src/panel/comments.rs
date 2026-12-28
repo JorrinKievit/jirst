@@ -4,8 +4,8 @@ use std::{cell::OnceCell, cmp::Reverse, collections::HashMap, rc::Rc};
 
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, EntityId, FontWeight, IntoElement, Pixels, Role,
-    SharedString, Window,
+    AnyElement, App, Bounds, Context, Entity, EntityId, Focusable, FontWeight, IntoElement, Pixels,
+    Role, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -773,6 +773,12 @@ impl Panel {
         if let Some((field, to)) = open.new_comment.clone().zip(to) {
             field.update(cx, |field, cx| field.mention(&to, window, cx));
         }
+    }
+
+    /// Whether the keyboard is in the field for a new comment.
+    pub fn is_writing(&self, window: &Window, cx: &App) -> bool {
+        let field = self.open.as_ref().and_then(|it| it.new_comment.as_ref());
+        field.is_some_and(|it| it.read(cx).focus_handle(cx).contains_focused(window, cx))
     }
 
     /// Puts the keyboard in the field for a new comment.

@@ -11,6 +11,7 @@ use gpui_kit::{
 icon_assets!(
     ExtraIcons,
     [
+        AppWindow,
         Archive,
         ArchiveRestore,
         ArrowUpToLine,
@@ -74,6 +75,7 @@ icon_assets!(
         Image,
         ImageOff,
         Italic,
+        Kanban,
         LayoutDashboard,
         LayoutGrid,
         Lightbulb,

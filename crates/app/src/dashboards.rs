@@ -20,8 +20,9 @@ use jirst_core::{
 
 use crate::{
     all_work::Search,
-    screens::{Screen, TopEntry},
+    screens::{Screen, Spot, TopEntry},
     shell::Shell,
+    window_tabs::Away,
 };
 use list::Dashboards;
 
@@ -146,6 +147,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(how) = self.asks_for_tab() {
+            let to = Away::at(Spot::in_jira(Screen::AllWork, None)).with_search(search);
+            return self.open_tab(to, how, window, cx);
+        }
         self.go(Screen::AllWork, window, cx);
         if let Some(all_work) = self.screens.all_work() {
             // It asks this one things, which is busy now.

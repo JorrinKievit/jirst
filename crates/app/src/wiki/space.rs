@@ -634,6 +634,9 @@ impl Shell {
     /// The overview of a space is a page, so it opens as that when the copy has it. Then there is
     /// only one of it, with one editor and one place for "Back".
     pub(crate) fn settled(&self, mut spot: Spot) -> Spot {
+        // A work item can be gone by now, or have its real id.
+        let item = spot.item.map(|id| self.id_now(id));
+        spot.item = item.filter(|id| self.item_in_jira(*id).is_some());
         if let Screen::Docs { space, content, .. } = &mut spot.screen {
             *content = self.settled_docs(space, content.as_deref());
             return spot;
