@@ -447,6 +447,11 @@ impl Names {
         self.field_of_type(crate::development::FIELD_TYPE)
     }
 
+    /// The id of the field with what agents do. `None` on a site without agents.
+    pub fn sessions_field(&self) -> Option<&str> {
+        self.field_of_type(crate::agents::FIELD_TYPE)
+    }
+
     /// Whether only Jira reads what is in this field, such as the rank.
     pub fn is_code(&self, id: &str) -> bool {
         crate::details::LEFT_OUT_TYPES.contains(&type_of(self.field_schema(id)))

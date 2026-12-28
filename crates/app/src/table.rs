@@ -186,6 +186,10 @@ fn cell(field: &str, item: &Facts, names: &Names, time: &WorkTime) -> (Cell, Ord
             let order = words(&text);
             (Cell::Text(text.into()), order)
         }
+        (_, _, Fact::Agents(all)) => {
+            let text = all.first().map_or("", |it| it.state.words());
+            (Cell::Text(text.into()), words(text))
+        }
     }
 }
 

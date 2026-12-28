@@ -5,6 +5,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
+    agents::State,
     details::Shown,
     edits::{Change, Place, StatusRef},
     log::{Entry, Logged},
@@ -1398,6 +1399,30 @@ fn estimate_links_cover_and_development() {
     s.store.set_cover(1, None).unwrap();
     s.index.reload(&s.store, &["AB-1".into()]).unwrap();
     assert!(face(&s, 1).cover.is_none());
+}
+
+#[test]
+fn a_card_has_its_agent() {
+    let custom = "com.atlassian.jira.plugin.system.customfieldtypes:agent-sessions";
+    let session = |state: &str| {
+        json!([{"sessionId": "s", "agentAccountId": "robin", "state": state,
+            "startTime": "2026-12-01T10:00:00Z", "lastStateChangeAt": "2026-12-01T10:00:00Z"}])
+    };
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, json!({"agents": session("INPUT_REQUIRED")})),
+        item(2, DONE, TASK, json!({"agents": session("INPUT_REQUIRED")})),
+        item(3, TO_DO, TASK, json!({"agents": session("COMPLETED")})),
+    ]);
+    let field = json!({"id": "agents", "name": "Agentsessies",
+        "schema": {"type": "array", "items": "x", "custom": custom}});
+    add_fields(&mut s, vec![field]);
+    let agent = face(&s, 1).agent.unwrap();
+    assert_eq!((&*agent.agent, agent.state), ("robin", State::NeedsInput));
+    assert!(face(&s, 2).agent.is_none());
+    assert!(face(&s, 3).agent.is_none());
+    // It has a place of its own, so nobody has to choose it.
+    let shown = super::face::fields_to_show([1].into_iter(), &s.index, &s.names);
+    assert!(shown.iter().all(|it| &*it.id != "agents"));
 }
 
 #[test]

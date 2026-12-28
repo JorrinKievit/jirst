@@ -715,7 +715,7 @@ impl<'a> Values<'a> {
                 day.to_string()
             }
             Fact::Text(text) => text.to_string(),
-            Fact::Long(_) | Fact::Development(_) => return Vec::new(),
+            Fact::Long(_) | Fact::Development(_) | Fact::Agents(_) => return Vec::new(),
         };
         let id: Arc<str> = text.into();
         let name = match fact {
@@ -761,7 +761,7 @@ fn place_of(fact: &Fact) -> Option<Place> {
         Fact::Date(day) => Place::Number(day.to_epoch_days().into()),
         Fact::Time(at) => Place::Number(at.timestamp_millis() as f64),
         Fact::Text(text) => Place::Text(text.to_lowercase()),
-        Fact::Items(_) | Fact::Long(_) | Fact::Development(_) => return None,
+        Fact::Items(_) | Fact::Long(_) | Fact::Development(_) | Fact::Agents(_) => return None,
     })
 }
 

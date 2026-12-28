@@ -4,6 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use super::basic::{self, Choice, Reader, Test, is_filterable, is_one_for_all, is_text};
 use crate::{
+    agents,
     details::{LEFT_OUT_TYPES, is_time, type_of},
     development,
     facts::{self, Fact, Facts, Index},
@@ -57,7 +58,8 @@ impl Names {
             let kind = type_of(&json["schema"]);
             // Jira's own list has the comments too, whatever it says here.
             let shows = json["navigable"] != false || *id == "comment";
-            shows && (kind == development::FIELD_TYPE || !LEFT_OUT_TYPES.contains(&kind))
+            let is_ours = [development::FIELD_TYPE, agents::FIELD_TYPE].contains(&kind);
+            shows && (is_ours || !LEFT_OUT_TYPES.contains(&kind))
         });
         all.map(|(id, name, _)| (id.into(), name.into())).collect()
     }

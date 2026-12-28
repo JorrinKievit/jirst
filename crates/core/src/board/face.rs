@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::{BoardKind, BoardSettings, BoardView, CardColour, CardField, Column, days_in_column};
 use crate::{
     adf,
+    agents::{self, Session},
     details::{LEFT_OUT_TYPES, Shown, is_time, type_of},
     development::{Development, FIELD_TYPE},
     duration,
@@ -18,6 +19,8 @@ use crate::{
 
 /// How many fields someone can add to the cards of a board.
 pub const MOST_FIELDS: usize = 3;
+/// How many fields every card looks at.
+const FIRST: usize = 6;
 
 /// These have a place of their own on a card, see [`CardField`], or they hold what only Jira reads.
 const NOT_CHOSEN: [&str; 7] = [
@@ -53,6 +56,8 @@ pub struct Face {
     pub flagged: bool,
     pub cover: Option<Cover>,
     pub development: Option<Development>,
+    /// What an agent does here, when that is something to know.
+    pub agent: Option<Session>,
     /// What every card has, but not these.
     pub hidden: Arc<[CardField]>,
 }
@@ -135,7 +140,7 @@ pub(crate) struct Faces<'a> {
     fields: Vec<Chosen<'a>>,
     estimate: Option<&'a str>,
     /// When it was created, the estimate, the flag, development, and then the chosen ones.
-    wanted: [Option<&'a Arc<str>>; 4 + MOST_FIELDS],
+    wanted: [Option<&'a Arc<str>>; FIRST + MOST_FIELDS],
     days: bool,
     links: bool,
     covers: bool,
@@ -169,8 +174,15 @@ impl<'a> Faces<'a> {
             .collect();
         let estimate = estimate_field(settings, names).filter(|_| view.estimate);
         let development = names.field_of_type(FIELD_TYPE).filter(|_| view.development);
-        let first = [Some("created"), estimate, names.flag_field(), development];
-        let mut wanted = [None; 4 + MOST_FIELDS];
+        let first = [
+            Some("created"),
+            Some("status"),
+            estimate,
+            names.flag_field(),
+            development,
+            names.sessions_field(),
+        ];
+        let mut wanted = [None; FIRST + MOST_FIELDS];
         let all = first.into_iter().chain(chosen.iter().map(|it| Some(it.id)));
         for (wanted, id) in wanted.iter_mut().zip(all) {
             *wanted = id.and_then(|id| index.shared(id));
@@ -192,7 +204,15 @@ impl<'a> Faces<'a> {
 
     /// `column` is the place of its column. Without one, it has no days.
     pub fn of(&self, item: &Facts, column: Option<usize>) -> Face {
-        let [created, estimate, flag, development, chosen @ ..] = item.look_up(&self.wanted);
+        let [
+            created,
+            status,
+            estimate,
+            flag,
+            development,
+            sessions,
+            chosen @ ..,
+        ] = item.look_up(&self.wanted);
         let chosen = self.fields.iter().zip(chosen);
         let chosen = chosen
             .filter_map(|(field, fact)| Some((field.name.clone(), self.shown(fact?, field)?)));
@@ -221,6 +241,17 @@ impl<'a> Faces<'a> {
                 .flatten(),
             development: match development {
                 Some(Fact::Development(development)) => Some(*development),
+                _ => None,
+            },
+            agent: match sessions {
+                Some(Fact::Agents(all)) => {
+                    let status = match status {
+                        Some(Fact::Items(items)) => items.first(),
+                        _ => None,
+                    };
+                    let is_done = status.is_some_and(|it| self.names.is_done(&it.id));
+                    agents::current(all, is_done, self.now).cloned()
+                }
                 _ => None,
             },
             hidden: self.hidden.clone(),
@@ -257,7 +288,7 @@ impl<'a> Faces<'a> {
             // What someone typed can look like a date.
             Fact::Date(date) if field.kind == "string" => Shown::Text(date.to_string()),
             Fact::Date(date) => Shown::Date(*date),
-            Fact::Development(_) => return None,
+            Fact::Development(_) | Fact::Agents(_) => return None,
             Fact::Items(items) => match (items.as_ref(), field.kind) {
                 ([one], "user") if !field.is_list => Shown::Person(person(one)),
                 (all, "user") => Shown::People(all.iter().map(person).collect()),

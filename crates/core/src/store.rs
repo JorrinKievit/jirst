@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 25;
+const LAYOUT: i64 = 26;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -618,6 +618,10 @@ impl Store {
             if (2..22).contains(&found) {
                 // Facts have goals and Atlassian projects now, and forms say which fields those are.
                 add_facts(&change, "WHERE instr(fields, 'ari:cloud:townsquare:')")?;
+            }
+            if (2..26).contains(&found) {
+                // Facts have agent sessions now.
+                add_facts(&change, "WHERE instr(fields, '\"sessionId\"')")?;
             }
             if (2..23).contains(&found) {
                 // They know which fields have goals and projects now, and leave out the rank. All of
@@ -2331,6 +2335,40 @@ mod tests {
         let newer = with(1, "2026-12-03T10:00:00Z", "https://x/newer");
         store.save_work_items(&[newer]).unwrap();
         assert_eq!(address(&store).as_deref(), Some("https://x/newer"));
+    }
+
+    #[test]
+    fn old_copy_knows_its_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let mut store = Store::open(&path, &key).unwrap();
+        let sessions = json!([{"sessionId": "s", "agentAccountId": "robin", "state": "WORKING",
+            "startTime": "2026-12-01T10:00:00Z", "lastStateChangeAt": "2026-12-01T10:00:00Z"}]);
+        let fields = json!({"agents": sessions, "summary": "One"});
+        store
+            .save_work_items(&[with_fields(1, "2026-12-02T10:00:00Z", fields)])
+            .unwrap();
+        // What an older Jirst made of a list that it didn't know.
+        let old = r#"UPDATE facts SET data = replace(data, substr(data, instr(data, '{"a":['),
+            instr(data, ']}') - instr(data, '{"a":[') + 2), '{"l":""}');
+            PRAGMA user_version = 25;"#;
+        store.db.execute_batch(old).unwrap();
+        let fact = |store: &Store| {
+            crate::facts::Index::load(store)
+                .unwrap()
+                .item(1)
+                .unwrap()
+                .get("agents")
+                .cloned()
+        };
+        assert!(matches!(fact(&store), Some(Fact::Long(_))));
+        drop(store);
+        let store = Store::open(&path, &key).unwrap();
+        let Some(Fact::Agents(all)) = fact(&store) else {
+            panic!("no sessions");
+        };
+        assert_eq!(&*all[0].agent, "robin");
     }
 
     #[test]
