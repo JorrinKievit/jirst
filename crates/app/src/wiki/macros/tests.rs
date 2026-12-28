@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::TimeDelta;
 use gpui_kit::{
-    MouseButton, TestAppContext,
+    MouseButton, TestAppContext, VisualTestContext,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use jirst_core::wiki::{
@@ -1597,6 +1597,14 @@ fn a_lost_space_of_jira(cx: &mut TestAppContext) {
     assert!(!has_label(&mut app, "5 work items"));
 }
 
+/// Whether a screen reader comes past this line, which can be in a macro.
+fn is_heard(app: &mut TestApp, words: &str) -> bool {
+    VisualTestContext::from_window(app.handle, app.cx).simulate_accessibility_activation();
+    app.window(|window, _| window.refresh());
+    let tree = app.window(|window, _| window.debug_a11y_tree_json().expect("a tree"));
+    tree.contains(&format!("\"{words}\""))
+}
+
 /// A page that others show something of.
 fn source(app: &mut TestApp, words: &str, number: u64) {
     let excerpt = with_body(makro("excerpt", &[]), json!([line(words)]));
@@ -1623,7 +1631,7 @@ fn shows_another_page(cx: &mut TestAppContext) {
     show(&mut app, blocks);
     assert!(has_label(&mut app, "Excerpt from Rules"));
     assert!(has_label(&mut app, "Included page Rules"));
-    assert!(has_label(&mut app, "Old words") && has_label(&mut app, "The rest"));
+    assert!(is_heard(&mut app, "Old words") && is_heard(&mut app, "The rest"));
     assert!(has_label(
         &mut app,
         "There is no page called “Nowhere” here, or you can't see it."
@@ -1631,12 +1639,12 @@ fn shows_another_page(cx: &mut TestAppContext) {
     // The page that it comes from changes.
     source(&mut app, "New words", 2);
     tells(&mut app, WikiEvent::Changed(vec![50]));
-    assert!(has_label(&mut app, "New words"));
-    assert!(!has_label(&mut app, "Old words"));
+    assert!(is_heard(&mut app, "New words"));
+    assert!(!is_heard(&mut app, "Old words"));
     // And this person loses it.
     wiki(&mut app, |store| store.remove(&[50]).unwrap());
     tells(&mut app, WikiEvent::Gone(vec![50]));
-    assert!(!has_label(&mut app, "New words") && !has_label(&mut app, "Excerpt from Rules"));
+    assert!(!is_heard(&mut app, "New words") && !has_label(&mut app, "Excerpt from Rules"));
 }
 
 #[gpui_kit::test]
