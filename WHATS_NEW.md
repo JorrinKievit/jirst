@@ -5,6 +5,8 @@ Whoever changes something that people notice adds a line under "Next". `scripts/
 
 ## Next
 
+## 0.2.0 (2026-12-28)
+
 The first release, for Mac, Windows and Linux.
 
 ### New
