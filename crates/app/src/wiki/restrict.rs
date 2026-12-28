@@ -162,13 +162,13 @@ impl Restricting {
         let asking = cx.background_spawn(async move {
             if is_new(id) {
                 // Confluence doesn't have it yet.
-                return (Ok(Restrictions::default()), Vec::new());
+                return (Ok(Restrictions::default()), Vec::new(), Vec::new());
             }
             let Some(around) = around else {
-                return (Err(Asked::Offline), Vec::new());
+                return (Err(Asked::Offline), Vec::new(), Vec::new());
             };
             let answer = around.restrictions(kind, id);
-            let mut names = Vec::new();
+            let (mut names, mut accounts) = (Vec::new(), Vec::new());
             if let Ok(it) = &answer {
                 let mut people = Vec::new();
                 for who in it.all.iter().map(|it| &it.who) {
@@ -180,13 +180,14 @@ impl Restricting {
                         }
                     }
                 }
-                names.extend(around.names(&people).unwrap_or_default());
+                accounts = around.accounts(&people).unwrap_or_default();
             }
-            (answer, names)
+            (answer, names, accounts)
         });
         cx.spawn(async move |this, cx| {
-            let (answer, names) = asking.await;
+            let (answer, mut names, accounts) = asking.await;
             let _ = this.update(cx, |this, cx| {
+                names.extend(this.copy.names_of(&accounts));
                 let names = names.into_iter().map(|(id, name)| (id, name.into()));
                 this.names.extend(names);
                 let from = answer.and_then(|it| {
@@ -487,7 +488,17 @@ impl Restricting {
             .h_8()
             .gap_2()
             .child(h_flex().w_5().justify_center().child(picture))
-            .child(div().flex_1().min_w_0().child(ui::name("allowed", name)))
+            .child(div().flex_1().min_w_0().child(match &it.who {
+                Principal::Person(id) => super::profile::named(
+                    "allowed-name",
+                    Some(id),
+                    &name,
+                    super::profile::Tab::Not,
+                    div().truncate().child(name.clone()),
+                    cx,
+                ),
+                Principal::Group(_) => ui::name("allowed", name),
+            }))
             .child(right)
             .child(remove)
             .into_any_element()

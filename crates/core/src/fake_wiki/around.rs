@@ -227,6 +227,20 @@ pub(super) fn old_likes(all: &[String], who: &str, with_users: bool) -> Value {
 }
 
 /// Someone as the old API gives them.
+/// Ids with their names.
+pub const GROUPS: [(&str, &str); 3] = [
+    ("g-1", "people"),
+    ("g-2", "nobody"),
+    (HIDDEN_GROUP, "secret people"),
+];
+/// Nobody may see who is in it.
+pub const HIDDEN_GROUP: &str = "g-3";
+
+fn app() -> Value {
+    json!({"accountId": super::APP, "accountType": "app", "accountStatus": "active",
+        "displayName": "Chat", "email": "", "timeZone": null})
+}
+
 fn user(account: &str) -> Value {
     let (_, name, email) = person(account);
     json!({"type": "known", "accountId": account, "accountType": "atlassian", "email": email,
@@ -264,6 +278,56 @@ impl FakeWiki {
 }
 
 impl State {
+    /// People and groups.
+    fn directory(&self, ask: &Ask, path: &[&str]) -> Option<Answer> {
+        let group = |it: &(&str, &str)| json!({"id": it.0, "name": it.1, "type": "group"});
+        let everyone = || super::PEOPLE.iter().map(|it| user(it.0)).chain([app()]);
+        let all: Vec<Value> = match path {
+            ["v1", "search", "user"] => {
+                let cql = ask.get("cql").unwrap();
+                let words = cql.strip_prefix("user.fullname ~ ").map(str::to_lowercase);
+                assert!(words.is_some() || cql == "type = user", "{cql}");
+                let words = words.unwrap_or_default();
+                let words = words.trim_matches('"');
+                let fits = |it: &Value| {
+                    let name = it["displayName"].as_str().unwrap().to_lowercase();
+                    words.split_whitespace().all(|word| name.contains(word))
+                };
+                let found = everyone().filter(fits);
+                // It doesn't say whether someone can sign in.
+                let found = found.map(|mut it| {
+                    it.as_object_mut().unwrap().remove("accountStatus");
+                    json!({"user": it, "title": it["displayName"], "entityType": "user"})
+                });
+                found.collect()
+            }
+            ["v1", "group"] => GROUPS.iter().map(group).collect(),
+            ["v1", "group", "picker"] => {
+                let typed = ask.get("query").unwrap().to_lowercase();
+                let found = GROUPS.iter().filter(|it| it.1.contains(&typed));
+                found.map(group).collect()
+            }
+            ["v1", "group", "by-id"] => {
+                let found = GROUPS.iter().find(|it| Some(it.0) == ask.get("id"));
+                return Some(found.map_or_else(|| ask.not_found(), |it| (200, group(it))));
+            }
+            ["v1", "group", HIDDEN_GROUP, "membersByGroupId"] => {
+                return Some(ask.refusal(403, "User not permitted to view group"));
+            }
+            // One that isn't there has nobody in it.
+            ["v1", "group", id, "membersByGroupId"] => match *id == GROUPS[0].0 {
+                true => everyone().collect(),
+                false => Vec::new(),
+            },
+            ["v1", "user", "memberof"] => match self.is_person(ask.get("accountId").unwrap()) {
+                true => vec![group(&GROUPS[0])],
+                false => return Some(ask.not_found()),
+            },
+            _ => return None,
+        };
+        Some(self.old_list(ask, all, 25))
+    }
+
     pub(super) fn is_person(&self, account: &str) -> bool {
         super::PEOPLE.iter().any(|it| it.0 == account)
     }
@@ -480,10 +544,14 @@ impl State {
                 .iter()
                 .any(has_app)
             {
-                all.push(json!({"accountId": super::APP, "accountType": "app",
-                    "accountStatus": "active", "displayName": "Chat"}));
+                all.push(app());
             }
             return Some((200, json!({"results": all})));
+        }
+        if method == "GET"
+            && let Some(answer) = self.directory(ask, &path)
+        {
+            return Some(answer);
         }
         let (_, id, rest) = match path.as_slice() {
             [version, _, id, rest @ ..] => (version, id.parse::<u64>().ok()?, rest),

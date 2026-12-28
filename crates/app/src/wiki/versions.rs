@@ -335,7 +335,11 @@ impl History {
         cx.notify();
     }
 
-    fn take_list(&mut self, list: Versions, cx: &mut Context<Self>) {
+    fn take_list(&mut self, mut list: Versions, cx: &mut Context<Self>) {
+        if let Some(page) = self.page.upgrade() {
+            list.names
+                .extend(page.read(cx).copy.names_of(&list.accounts));
+        }
         let on = self.at_row(self.cursor);
         let is_first = self.list.is_none();
         self.trouble = None;

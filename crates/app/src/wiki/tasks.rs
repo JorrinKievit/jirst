@@ -364,9 +364,9 @@ impl TasksPage {
             let ids: Vec<String> = ids.into_iter().collect();
             // Without their names the list is still worth it.
             if !ids.is_empty()
-                && let Ok(names) = around.names(&ids)
+                && let Ok(accounts) = around.accounts(&ids)
             {
-                let _ = away.with(|store| store.put_people(&names));
+                let _ = away.with(|store| store.put_accounts(&accounts));
             }
             Ok(tasks)
         });

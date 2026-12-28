@@ -616,6 +616,7 @@ pub fn person(name: Option<SharedString>, _: &App) -> PersonIcon {
         name,
         account: None,
         is_tiny: false,
+        is_large: false,
     }
 }
 
@@ -624,9 +625,16 @@ pub struct PersonIcon {
     name: Option<SharedString>,
     account: Option<SharedString>,
     is_tiny: bool,
+    is_large: bool,
 }
 
 impl PersonIcon {
+    /// At the top of a profile.
+    pub fn large(mut self) -> PersonIcon {
+        self.is_large = true;
+        self
+    }
+
     /// Fits in a bar of the timeline.
     pub fn tiny(mut self) -> PersonIcon {
         self.is_tiny = true;
@@ -652,6 +660,7 @@ impl RenderOnce for PersonIcon {
                 .name(name)
                 .small()
                 .when(self.is_tiny, |avatar| avatar.xsmall())
+                .when(self.is_large, |avatar| avatar.with_size(px(56.)))
                 // Its own sizes are in pixels, and don't grow on a wallboard.
                 .when(window.rem_size() > px(16.), |avatar| {
                     avatar.with_size(window.rem_size() * 1.5)

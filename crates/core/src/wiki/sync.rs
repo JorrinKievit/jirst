@@ -592,6 +592,10 @@ impl WikiSyncer {
         }
         // What stays is only in the way.
         let _ = syncer.store.forget_new_files(chrono::Utc::now());
+        syncer.unnamed = syncer.store.half_known_people().unwrap_or_default();
+        if !syncer.unnamed.is_empty() {
+            syncer.wake(Part::Names);
+        }
         syncer.wake(Part::Compare);
         if looks.open.is_some() {
             syncer.wake(Part::Open);

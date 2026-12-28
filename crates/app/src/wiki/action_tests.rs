@@ -12,7 +12,13 @@ use jirst_core::adf::Width;
 use jirst_core::wiki::{
     Access, Allowed, Asked, Content, Extras, Kind, Limits, Of, PageStatus, Principal, Restrictions,
     Task, Text, Watched, WikiEvent,
-    calls::{classification::Level, space_people::SpacePeople, spaces::Theme, states::Choices},
+    calls::{
+        classification::Level,
+        people::{Account, FORMER},
+        space_people::SpacePeople,
+        spaces::Theme,
+        states::Choices,
+    },
     edits::{Audience, Weighing, Why, WikiEdit, WikiState},
 };
 
@@ -107,8 +113,15 @@ impl AskAround for Made {
         self.level.clone().ok_or(Asked::Gone)
     }
 
-    fn names(&self, all: &[String]) -> Result<Vec<(String, String)>, Asked> {
-        Ok(all.iter().map(|it| (it.clone(), "Named".into())).collect())
+    fn accounts(&self, all: &[String]) -> Result<Vec<Account>, Asked> {
+        // Confluence leaves out Sam.
+        let account = |id: &String| Account {
+            id: id.clone(),
+            name: if id == "sam" { FORMER } else { "Named" }.into(),
+            is_app: false,
+            is_missing: id == "sam",
+        };
+        Ok(all.iter().map(account).collect())
     }
 
     fn group(&self, id: &str) -> Result<String, Asked> {
@@ -457,6 +470,27 @@ fn link_to_this_heading(cx: &mut TestAppContext) {
     choose(&mut app, "Copy link to this heading");
     let copied = app.cx.read_from_clipboard().and_then(|it| it.text());
     assert!(copied.unwrap().ends_with("#First-part"));
+}
+
+/// Going away would lose what is in the dialog, so the card is all there is.
+#[gpui_kit::test]
+fn name_in_a_dialog(cx: &mut TestAppContext) {
+    let made = Made {
+        watchers: vec!["sam".into()],
+        ..Made::default()
+    };
+    let (mut app, _) = start(cx, made);
+    press(&mut app, "w");
+    settle(&mut app);
+    // The copy has the name of an account that Confluence leaves out.
+    assert!(has_label(&mut app, "Sam"));
+    app.window(|window, cx| window.hover("watcher-name", cx));
+    app.wait(std::time::Duration::from_secs(1));
+    assert!(is_on_screen(&mut app, "person-card"));
+    assert!(!is_on_screen(&mut app, "open-profile"));
+    click_id(&mut app, "watcher-name");
+    assert!(is_on_screen(&mut app, "watch"));
+    assert_eq!(super::page_tests::main(&mut app), Some(2));
 }
 
 #[gpui_kit::test]

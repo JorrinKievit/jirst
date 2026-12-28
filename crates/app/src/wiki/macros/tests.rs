@@ -1689,6 +1689,10 @@ fn people_in_a_page(cx: &mut TestAppContext) {
     show(&mut app, vec![makro("profile", &[("user", "sam")])]);
     assert!(has_label(&mut app, "Sam Sample"));
     assert!(asked.lock().unwrap().is_empty());
+    click_id(&mut app, ("macro-person-name", 0_usize));
+    let sam = crate::wiki::screens::WikiScreen::Person { id: "sam".into() };
+    let now = crate::wiki::tests::here(&mut app);
+    assert!(now == crate::screens::Screen::Wiki(sam));
 }
 
 /// Confluence saves some macros in a line of their own. They show as any other.

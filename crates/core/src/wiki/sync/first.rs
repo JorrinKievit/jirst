@@ -173,8 +173,8 @@ impl WikiSyncer {
     pub(super) fn fetch_names(&mut self) -> Result<(), Halt> {
         while !self.unnamed.is_empty() {
             let ids: Vec<String> = self.unnamed.iter().take(PEOPLE).cloned().collect();
-            let names = self.ask(|client| people::names(client, &ids))?;
-            self.store.put_people(&names)?;
+            let accounts = self.ask(|client| people::accounts(client, &ids))?;
+            self.store.put_accounts(&accounts)?;
             for id in ids {
                 self.unnamed.remove(&id);
                 self.named.insert(id);

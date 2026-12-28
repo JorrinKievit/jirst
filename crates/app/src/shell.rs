@@ -2648,6 +2648,7 @@ impl Shell {
         let name = SharedString::from(self.session.account.display_name.clone());
         let me = self.session.account.account_id.clone();
         let can_sync = self.can_sync();
+        let has_profile = self.has_confluence();
         let account = Button::new("account")
             .track_focus(&self.account_focus)
             .ghost()
@@ -2671,11 +2672,18 @@ impl Shell {
             .hint(if_long(&name))
             .dropdown_menu(move |menu, _, _| {
                 let (this, that) = (shell.clone(), shell.clone());
+                let profile = has_profile.then(|| shell.clone());
                 let (settings, arrange, shell) = (shell.clone(), shell.clone(), shell.clone());
                 let sync_now = PopupMenuItem::new("Sync now").disabled(!can_sync);
                 menu.item(sync_now.on_click(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| this.sync_now(cx));
                 }))
+                .when_some(profile, |menu, shell| {
+                    let profile = PopupMenuItem::new("Profile");
+                    menu.item(profile.on_click(move |_, window, cx| {
+                        let _ = shell.update(cx, |this, cx| this.open_own_profile(window, cx));
+                    }))
+                })
                 .item(
                     PopupMenuItem::new("Personal settings").on_click(move |_, window, cx| {
                         let _ = settings.update(cx, |this, cx| this.open_settings(window, cx));

@@ -43,6 +43,8 @@ pub enum SiteLink {
     },
     /// The blog of a space.
     WikiBlog { key: String },
+    /// The profile of someone in Confluence, by account id.
+    Person(String),
     /// Another place on the site, or another site. Jirst asks nothing about it.
     Other,
 }

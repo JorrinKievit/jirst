@@ -34,8 +34,10 @@ pub struct Versions {
     pub is_whole: bool,
     /// Who made them and how many each, the most first.
     pub contributors: Vec<(String, usize)>,
-    /// The names of who made them.
+    /// The names of who made them, as Confluence says them.
     pub names: HashMap<String, String>,
+    /// The same people, for names that only the copy knows.
+    pub accounts: Vec<people::Account>,
 }
 
 /// The text of a version, whatever its number is by now. `None` when someone deleted it.
@@ -107,12 +109,15 @@ pub fn of(client: &Client, kind: Kind, id: u64) -> Result<Versions, ApiError> {
         all,
         is_whole: next.is_none(),
         names: HashMap::new(),
+        accounts: Vec::new(),
     };
     let who = versions.contributors.iter();
     let who: Vec<String> = who.map(|it| it.0.clone()).collect();
     for some in who.chunks(250) {
-        versions.names.extend(people::names(client, some)?);
+        versions.accounts.extend(people::accounts(client, some)?);
     }
+    let names = versions.accounts.iter();
+    versions.names = names.map(|it| (it.id.clone(), it.name.clone())).collect();
     Ok(versions)
 }
 

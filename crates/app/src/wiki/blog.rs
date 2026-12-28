@@ -37,6 +37,8 @@ use super::{
     create::{Below, What},
     links::{How, Link, with_shell},
     page::Where,
+    people::PeopleView,
+    profile::{Tab, named},
     space::{self, COPYING, GONE, Part, SpaceView, message, top_row},
     space_settings::SettingsView,
     spaces::SpacesView,
@@ -633,7 +635,14 @@ impl BlogView {
                     .gap_2()
                     .text_xs()
                     .text_color(roles.text_muted)
-                    .child(author.of(post.by.clone()).tiny())
+                    .child(named(
+                        "author",
+                        post.by.as_deref(),
+                        post.name.as_deref().unwrap_or("Someone"),
+                        Tab::Not,
+                        author.of(post.by.clone()).tiny(),
+                        cx,
+                    ))
                     .child(
                         div()
                             .id("about")
@@ -882,6 +891,10 @@ impl Shell {
         }
         if let Ok(template) = view.clone().downcast::<TemplateEdit>() {
             return Some(template.focus_handle(cx));
+        }
+        if let Ok(people) = view.clone().downcast::<PeopleView>() {
+            let people = people.read(cx);
+            return people.has_rows().then(|| people.focus_handle(cx));
         }
         let list = view.downcast::<SpacesView>().ok()?;
         let list = list.read(cx);

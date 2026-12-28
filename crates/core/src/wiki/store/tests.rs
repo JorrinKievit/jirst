@@ -9,7 +9,13 @@ use super::{
     layout::{FEATURES, Feature, update},
     *,
 };
-use crate::{edits::new_id, wiki::*};
+use crate::{
+    edits::new_id,
+    wiki::{
+        calls::people::{Account, FORMER},
+        *,
+    },
+};
 
 struct Copy {
     _dir: TempDir,
@@ -607,6 +613,46 @@ fn two_open_a_new_file_at_once() {
             }
         });
     }
+}
+
+#[test]
+fn names_of_accounts() {
+    let mut it = copy();
+    let account = |id: &str, name: &str| Account {
+        id: id.into(),
+        name: name.into(),
+        is_app: false,
+        is_missing: false,
+    };
+    let missing = |id: &str| Account {
+        is_missing: true,
+        ..account(id, FORMER)
+    };
+    let kim = [("kim".into(), "Kim".into()), ("bo".into(), "Bo".into())];
+    it.store.put_people(&kim).unwrap();
+    assert_eq!(it.store.half_known_people().unwrap().len(), 2);
+    let chat = Account {
+        is_app: true,
+        ..account("chat", "Chat")
+    };
+    let all = [missing("kim"), account("bo", FORMER), missing("x"), chat];
+    // Before and after sync stores them.
+    let name = |id: &str, name: &str| (id.to_string(), name.to_string());
+    let wanted = [
+        name("kim", "Kim"),
+        name("bo", FORMER),
+        name("x", FORMER),
+        name("chat", "Chat"),
+    ];
+    assert_eq!(it.store.names_of(&all).unwrap(), wanted);
+    it.store.put_accounts(&all).unwrap();
+    assert_eq!(it.store.names_of(&all).unwrap(), wanted);
+    let name = |id: &str| it.store.person(id).unwrap().unwrap();
+    // Left out says nothing about the name, and closed does.
+    assert_eq!((name("kim"), name("bo")), ("Kim".into(), FORMER.into()));
+    assert_eq!((name("x"), name("chat")), (FORMER.into(), "Chat".into()));
+    assert_eq!(it.store.apps().unwrap(), ["chat".to_string()].into());
+    assert!(it.store.half_known_people().unwrap().is_empty());
 }
 
 #[test]
@@ -1233,4 +1279,33 @@ fn start_of_a_text() {
     assert!(start.starts_with("We have a new office. long"), "{start}");
     assert_eq!(start.chars().count(), 300);
     assert_eq!(store.start_of(2).unwrap(), None);
+}
+
+/// What someone made, and what they changed last after someone made it. Not what is in the trash.
+#[test]
+fn work_of_a_person() {
+    let mut it = copy();
+    let by = |id: u64, made: &str, changed: &str, number: u64| Content {
+        made_by: Some(made.into()),
+        changed_by: Some(changed.into()),
+        version: Some(version(number, id as i64)),
+        made: Some(at(id as i64)),
+        ..below(1, id, "Page")
+    };
+    let trashed = Content {
+        status: Life::Trashed,
+        ..by(6, "kim", "kim", 2)
+    };
+    let all = [
+        by(2, "kim", "kim", 1),
+        by(3, "kim", "sam", 2),
+        by(4, "sam", "kim", 3),
+        by(5, "sam", "kim", 2),
+        trashed,
+    ];
+    it.store.put_content(&all).unwrap();
+    let ids = |all: Vec<Content>| all.iter().map(|it| it.id).collect::<Vec<_>>();
+    assert_eq!(ids(it.store.made_by("kim", 9).unwrap()), [3, 2]);
+    assert_eq!(ids(it.store.changed_last_by("kim", 9).unwrap()), [5, 4]);
+    assert_eq!(ids(it.store.changed_last_by("kim", 1).unwrap()), [5]);
 }

@@ -29,7 +29,8 @@ use jirst_core::{
         WikiAsk, WikiEvent,
         calls::{
             classification::{self, Level},
-            people, restrictions,
+            people::{self, Account},
+            restrictions,
             space_people::{self, SpacePeople},
             spaces::{self, Theme},
             states::{self, Choices},
@@ -71,8 +72,8 @@ pub trait AskAround: Send + Sync {
     fn levels(&self) -> Result<Vec<Level>, Asked>;
     /// `Gone` without one.
     fn level(&self, kind: Kind, content: u64) -> Result<Level, Asked>;
-    /// Account ids with their names.
-    fn names(&self, people: &[String]) -> Result<Vec<(String, String)>, Asked>;
+    /// Who these are. [`WikiCopy::names_of`](super::copy::WikiCopy::names_of) gives their names.
+    fn accounts(&self, people: &[String]) -> Result<Vec<Account>, Asked>;
     fn group(&self, id: &str) -> Result<String, Asked>;
     /// Who can see something after a change in the tree and couldn't before.
     fn audience(&self, of: &Weighing) -> Result<Vec<Audience>, Asked>;
@@ -121,13 +122,13 @@ impl AskAround for WikiAsk {
         self.ask(|it| classification::of(it, kind, content))
     }
 
-    fn names(&self, all: &[String]) -> Result<Vec<(String, String)>, Asked> {
+    fn accounts(&self, all: &[String]) -> Result<Vec<Account>, Asked> {
         // Confluence takes no more at once.
-        let mut names = Vec::new();
+        let mut accounts = Vec::new();
         for some in all.chunks(250) {
-            names.extend(self.ask(|it| people::names(it, some))?);
+            accounts.extend(self.ask(|it| people::accounts(it, some))?);
         }
-        Ok(names)
+        Ok(accounts)
     }
 
     fn group(&self, id: &str) -> Result<String, Asked> {

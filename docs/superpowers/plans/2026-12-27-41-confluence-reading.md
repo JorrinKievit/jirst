@@ -87,7 +87,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
 - States: gone or not allowed, in the trash, archived (with the bar of Confluence), draft, offline with the time of the copy, a restricted parent.
 - Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
-- Comments are in plan 42, task 6 (C31). **With C54 and C55:** the card on a name, smart links and embeds. Whoever lands last joins them.
+- Comments are in plan 42, task 6 (C31). The card on a name came with C54. **With C55:** smart links and embeds.
 
 **Decided**
 - "Behind" is a queue: what someone opened first comes first when the side panel closes. A page that a work item takes the place of comes back too. "Next (2)" says how many wait: in the side panel, in the panel of a work item, and on the page itself when nothing is at the side. "Open as main screen" shows the next one.
@@ -149,7 +149,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - A search can be saved under a name, on this computer.
 - Alt+Enter, Alt with a click and the menu of a result open it in the side panel, which is the preview.
 - **Labels:** all labels of a space or of the site with how often they are used, as a list or by size, and content with one or several of them.
-- Quick search opens a space on its overview (C22). **With C54:** a person has a profile. Until then: the screen that says Jirst can't show it yet.
+- Quick search opens a space on its overview (C22). A person has a profile (C54).
 - **A file** opens its page, and over that the file, as when someone presses it there: a picture in the viewer, a document in its own program.
 
 **Decided**
@@ -607,7 +607,7 @@ Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in
 - A column of a report where every filled cell is a number sorts as numbers, and the same for days. Otherwise it sorts as words. A click on a heading sorts, 30 rows to a page. `sortBy` can name a column that doesn't show; what Confluence does then wasn't measured.
 - An include and an excerpt with its frame show where they come from, with a link. An excerpt "Without title and frame" only says it to a screen reader. All of them update when that page changes.
 - Macros in an included page are worked out for that page, and become ordinary blocks, also those in a task, a synced block, a zone or a panel. None may stay: on the screen it would be about the wrong page, and a page in itself would draw without an end. A chart, a search box and what only Confluence can work out are a link to that page.
-- Labels as a list or by size. A click goes to `WikiScreen::Labels`. One Tab stop, with arrows. **With C54:** people show their card.
+- Labels as a list or by size. A click goes to `WikiScreen::Labels`. One Tab stop, with arrows. People show their card and open their profile.
 - `include` and `excerpt-include` can name a blog post by its date, as `/2026/12/27/Title`, and a page or blog post with `ri:page` or `ri:blog-post`.
 - `contributors` is worked out here for the authors of one page with at most two versions, because the copy only knows who made a page and who changed it last. Everything else goes through `Ask`.
 
@@ -681,16 +681,43 @@ Tests: `addresses`, `old_addresses`, `a_place_in_a_page`, `short_links`, `short_
 
 ### Task 13: People, groups and profiles (C54)
 
-**Files:** Create `crates/app/src/wiki/{people,profile}.rs`, `crates/core/src/wiki/{people.rs,calls/people.rs}`.
+**Files:** `crates/app/src/wiki/{people,profile}.rs`, `crates/core/src/wiki/{calls,store}/people.rs`.
+
+**Public:** `profile::named(id, account, name, tab, child, cx)` goes around a name or picture: pointing at it shows the card, pressing it opens the profile. `profile::card(…)` is that card for a tooltip, and `profile::open(…)` opens a profile. `Shell::wiki.people` keeps what Confluence said about people. In rich text, `Around::has_profiles` makes mentions do the same. `Store::made_by` and `Store::changed_last_by` give the work of someone.
 
 **Behaviour**
-- Search by name, the profile with picture, e-mail when it is shared, local time, and what this person made and changed last. Groups with their members, when you may see them.
-- The same card shows on every name on the Confluence side.
-- Someone whose account is gone is "Former user".
+- "People" in the sidebar has the tabs "People" and "Groups" with a search by name. The people that the copy knows come at once. What only Confluence knows comes below them, 50 at a time, so nothing moves. Apps are left out.
+- A profile has the picture, e-mail when it is shared, local time, what this person made and what they changed last (20 each), and their groups. Groups open with their members, when you may see those.
+- The same card shows on names on the Confluence side: below the title of a page, on comments, mentions, details, posts, start screens, databases, macros, the settings of a space, and in "Watch" and "Restrictions".
+- Someone whose account is closed is "Former user". Sync stores that as their name, so it is the same everywhere. An account that Confluence leaves out keeps the name from the copy (`Store::names_of`), also in the page history, "Contributors", "Watch" and "Restrictions", and is "Former user" only when there is none. Its profile says "This account is gone, or you can't see it."
+- A link to `/wiki/people/<id>` opens the profile.
+- "Profile" in the menu of the account and "Open your profile" in the palette.
 
-**Help** (`search-the-people-directory`, `edit-your-profile`). Left out: teams of Atlassian (no API in Confluence), changing your own profile (browser).
+**Decided**
+- In a dialog a name shows its card and doesn't open the profile, because that would lose what someone was doing there.
+- Where a name is inside a longer line of text there is no card: rows of the page history, files, search results, notifications, and "Kim resolved this".
+- "Changed last" has what nobody else changed since. The copy only knows the last one who changed a page.
+- What Confluence says about someone is kept for ten minutes, and only until Jirst closes. Without a connection after a start, a profile has the name and the work from the copy.
+- `users-bulk` leaves out an account that doesn't exist. Whether it also leaves out one that you can't see isn't known, so a missing account never replaces a name. With a dead login it gives 404, so nobody becomes a former user because of that.
+- Sync also stores which accounts are apps. They keep their name on what they made, and aren't in "People". A copy from before that asks again at the next start.
+- In the rows of macros and databases a name is no Tab stop, because a long list would have hundreds. With the keyboard, someone finds the profile through "People".
+- Former users aren't in lists to choose from, because they all have the same name.
+- The setting for cards on content is also for cards on names.
 
-Tests: `person_without_email`, `group_you_may_not_see`, `former_user`, `offline`, `keyboard`, `spoken`.
+**Help**
+
+| In Confluence (`search-the-people-directory`, `edit-your-profile`) | Here |
+|---|---|
+| The people directory in the sidebar, and searching people | Built |
+| Teams of Atlassian | Left out, Confluence has no API for them. Groups are built |
+| Adding people or teams | Left out, for administrators in the browser |
+| Your own profile from your picture | Built, in the menu of the account |
+| Someone else's profile from their name or picture | Built |
+| Changing your name, picture and e-mail address | Left out, no API. "Manage your account" opens the browser |
+
+Tests: `person_with_their_work`, `person_without_email`, `group_you_may_not_see`, `former_user`, `dead_login_is_no_former_user`, `offline`, `search_people`, `card_on_a_name`, `no_cards`, `mentions`, `own_profile`, `work_of_a_person`, `keyboard`, `spoken`, `accounts_of_every_kind`, `names_of_accounts`, `apps_are_known`, `app_goes_from_an_open_list`, `people_in_a_field`, `name_in_a_dialog`, `picture_in_a_row`, `link_to_a_profile`.
+
+**Open:** nobody saw it running yet and no test of it ran, see [docs/later/C54.md](../../later/C54.md).
 
 ### Task 14: Smart links, embeds and macros with files (C55)
 

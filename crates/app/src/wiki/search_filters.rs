@@ -12,6 +12,7 @@ use jirst_core::{
     query::{Choice, Control, FilterOn, Found, Test, basic::CURRENT_USER},
     wiki::{
         Content, Kind,
+        calls::people::FORMER,
         find::{self, CHANGED, KIND, KINDS, Known, LABEL, PERSON, SPACE, UNDER},
     },
 };
@@ -113,7 +114,9 @@ impl FromCopy {
                         .for_each(|it| *counts.entry(it).or_default() += 1);
                 }
                 let count = |id: &str| counts.get(id).copied().unwrap_or(0);
-                let people = known.people.iter().filter(|it| it.0 != me);
+                let people = known.people.iter();
+                // Many can have that name, so nobody could choose.
+                let people = people.filter(|it| it.0 != me && it.1 != FORMER);
                 let people = people.map(|(id, name)| found(&**name, &**id, count(id)));
                 let mut people: Vec<Found> = people.collect();
                 people.push(found("Current user", CURRENT_USER, count(me)));

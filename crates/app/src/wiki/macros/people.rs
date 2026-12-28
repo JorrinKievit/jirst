@@ -24,8 +24,12 @@ use crate::{
     shell::{Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{LONG_NAME, name, person},
-    wiki::{links::with_shell, screens::WikiScreen},
+    ui::{LONG_NAME, person},
+    wiki::{
+        links::with_shell,
+        profile::{Tab, named},
+        screens::WikiScreen,
+    },
 };
 
 /// What stands behind a name: "3, last on 3 Dec 2026".
@@ -55,8 +59,19 @@ impl MacroView {
                 .min_w_0()
                 .max_w_full()
                 .gap_1p5()
-                .child(icon.tiny())
-                .child(name("person-name", one.who.words().to_string()))
+                .child(named(
+                    ("macro-person-name", at),
+                    Some(&one.who.id),
+                    one.who.words(),
+                    Tab::Not,
+                    h_flex().min_w_0().gap_1p5().child(icon.tiny()).child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(one.who.words().to_string()),
+                    ),
+                    cx,
+                ))
                 .children(
                     about.map(|it| div().flex_shrink_0().text_xs().text_color(muted).child(it)),
                 )

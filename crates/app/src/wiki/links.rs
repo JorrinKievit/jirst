@@ -225,6 +225,7 @@ impl Shell {
                 let id = self.in_space(&key, |_, space| Ok(Some(space.id)))?;
                 return self.goes_to(space::blog(id));
             }
+            SiteLink::Person(id) => return self.goes_to(super::profile::screen(&id)),
             _ => return None,
         };
         self.has_confluence().then_some(Goes::Content(id, goal))

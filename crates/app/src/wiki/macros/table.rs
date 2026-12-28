@@ -31,8 +31,11 @@ use crate::{
     },
     shell::{Shell, thousands},
     theme::ActiveRoles,
-    ui::{name, person},
-    wiki::links::with_shell,
+    ui::person,
+    wiki::{
+        links::with_shell,
+        profile::{Tab, named},
+    },
 };
 
 /// The narrowest a column gets. With less room the table scrolls sideways.
@@ -280,13 +283,12 @@ impl MacroView {
             Cell::Person(None) => div().into_any_element(),
             Cell::Person(Some(by)) => {
                 let icon = person(by.name.clone().map(Into::into), cx).of(Some(by.id.clone()));
-                h_flex()
-                    .id(("person", id))
+                let line = h_flex()
                     .min_w_0()
                     .gap_1p5()
                     .child(icon.tiny())
-                    .child(name("person-name", by.words().to_string()))
-                    .into_any_element()
+                    .child(div().min_w_0().truncate().child(by.words().to_string()));
+                named(("person", id), Some(&by.id), by.words(), Tab::Not, line, cx)
             }
             Cell::When(None) => div().into_any_element(),
             Cell::When(Some(at)) => {

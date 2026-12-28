@@ -17,6 +17,7 @@ use serde_json::{Value as Json, json};
 use super::{DatabaseView, Panel, Section};
 use crate::{
     board::tests::{click_in_menu, click_label, has_label, is_on_screen, press, type_text},
+    screens::Screen,
     testing::TestApp,
     wiki::{
         links::How,
@@ -24,6 +25,8 @@ use crate::{
             SITE, click_id, content, count, follow, go, line, on_page, open, resize, says, settle,
             text, wiki, with,
         },
+        screens::WikiScreen,
+        tests::here,
     },
 };
 
@@ -59,6 +62,21 @@ fn three() -> Vec<Json> {
         entry("b", "Pear", 1., "o2", "2026-12-15"),
         entry("c", "Plum", 2., "o1", "2026-12-15"),
     ]
+}
+
+/// Each of the people in a field opens their own profile.
+#[gpui_kit::test]
+fn people_in_a_field(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    let mut one = entry("a", "Apple", 3., "o1", "2026-12-01");
+    one["values"]["who"]["value"] = json!([{"accountId": "kim"}, {"accountId": "sam"}]);
+    put(&mut app, None, Some(vec![one]));
+    choose(&mut app, 0, 0);
+    press(&mut app, "o");
+    settle(&mut app);
+    click_id(&mut app, "panel-who-1-person-0");
+    let sam = WikiScreen::Person { id: "sam".into() };
+    assert_eq!(here(&mut app), Screen::Wiki(sam));
 }
 
 fn put(app: &mut TestApp, fields: Option<Vec<Json>>, entries: Option<Vec<Json>>) {

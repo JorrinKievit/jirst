@@ -31,6 +31,7 @@ use jirst_core::{
         Asked, Kind, Life, Lock, Node, Principal, Space, Store, Undo, WikiEvent,
         calls::{
             classification::Level,
+            people::FORMER,
             space_people::{HasRole, Member, SpacePeople},
             spaces::Theme,
         },
@@ -46,6 +47,7 @@ use super::{
     page::Where,
     page_labels::{OF_SPACE, found},
     pick::{self, Choice, Found, Look, Source},
+    profile::{Tab, named},
     rows::Rows,
     screens::WikiScreen,
     space::{self, COPYING, GONE, address, message},
@@ -123,8 +125,10 @@ fn ask_site(around: &dyn AskAround, space: u64, key: &str) -> FromSite {
                 _ => {}
             }
         }
-        let found = around.names(&ids).unwrap_or_default().into_iter();
-        names.extend(found.map(|(id, name)| (id, name.into())));
+        let found = around.accounts(&ids).unwrap_or_default().into_iter();
+        // For the others there is the copy.
+        let found = found.filter(|it| !it.is_missing);
+        names.extend(found.map(|it| (it.id, it.name.into())));
     }
     let levels = || {
         // A site without the feature says that it isn't there.
@@ -904,12 +908,16 @@ impl SettingsView {
             Member::Class(class) => return class_name(class).into(),
             Member::One(Principal::Person(id) | Principal::Group(id)) => id,
         };
-        if let Some(name) = self.asked.as_ref().and_then(|it| it.names.get(id)) {
-            return name.clone();
-        }
         // The end of the id tells two of these apart, because someone can take one away.
         let start = id.char_indices().rev().nth(5).map_or(0, |it| it.0);
         let end = &id[start..];
+        let told = |name: SharedString| match &*name {
+            FORMER => format!("{FORMER} (…{end})").into(),
+            _ => name,
+        };
+        if let Some(name) = self.asked.as_ref().and_then(|it| it.names.get(id)) {
+            return told(name.clone());
+        }
         if matches!(who, Member::One(Principal::Group(_))) {
             return format!("A group without a name here (…{end})").into();
         }
@@ -917,7 +925,7 @@ impl SettingsView {
         let name = name.ok().flatten().flatten();
         name.map_or_else(
             || format!("Someone without a name here (…{end})").into(),
-            SharedString::from,
+            |it| told(it.into()),
         )
     }
 
@@ -1502,7 +1510,13 @@ fn member_row(
         .flex_1()
         .min_w_0()
         .gap_2()
-        .child(div().min_w_0().child(ui::name("member", name)))
+        .child(div().min_w_0().child(match who {
+            Member::One(Principal::Person(id)) => {
+                let shown = div().truncate().child(name.clone());
+                named("member-name", Some(id), &name, Tab::Not, shown, cx)
+            }
+            _ => ui::name("member", name),
+        }))
         .children(hint);
     h_flex()
         .id(("member", at))

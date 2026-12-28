@@ -1529,6 +1529,9 @@ fn around(
         if let Open::Media(pressed) = open {
             return open_file(&page, pressed, window, cx);
         }
+        if let Open::Person(id) = open {
+            return super::profile::open(id, window, cx);
+        }
         if let Open::Comments(marks) = open {
             let _ = page.update(cx, |page, cx| page.open_marks(marks, cx));
             return;
@@ -1634,6 +1637,7 @@ fn around(
             );
         })),
         today: Box::new(|| Some(Local::now().date_naive())),
+        has_profiles: true,
         ..Around::default()
     }
 }

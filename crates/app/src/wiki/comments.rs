@@ -46,6 +46,7 @@ use super::{
     edit::{NOT_NOW, as_plain},
     inline,
     page::{PageView, Trouble},
+    profile::{Tab, named},
 };
 use crate::{
     edit::comment::confirm,
@@ -1107,11 +1108,14 @@ impl PageView {
                     });
                 })
             })
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .child(person(Some(author.clone()), cx).of(comment.by.clone())),
-            )
+            .child(div().flex_shrink_0().child(named(
+                SharedString::from(format!("{place}-picture-{id}")),
+                comment.by.as_deref(),
+                &author,
+                Tab::Not,
+                person(Some(author.clone()), cx).of(comment.by.clone()),
+                cx,
+            )))
             .child(
                 v_flex()
                     .flex_1()
@@ -1131,7 +1135,15 @@ impl PageView {
                                     .text_sm()
                                     .text_color(roles.text)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(ui::name("author", author.clone())),
+                                    .child(named(
+                                        SharedString::from(format!("{place}-author-{id}")),
+                                        comment.by.as_deref(),
+                                        &author,
+                                        Tab::Stop,
+                                        // The card has the whole name.
+                                        div().truncate().child(author.clone()),
+                                        cx,
+                                    )),
                             )
                             .children(is_author.then(|| {
                                 mark("is-author", "Author")

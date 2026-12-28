@@ -46,7 +46,9 @@ mod owner;
 pub mod page;
 pub mod page_files;
 mod page_labels;
+pub mod people;
 mod pick;
+pub mod profile;
 mod related;
 mod restrict;
 pub mod results;
@@ -108,6 +110,8 @@ mod page_files_tests;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]
+mod people_tests;
+#[cfg(test)]
 mod search_tests;
 #[cfg(test)]
 mod space_settings_tests;
@@ -164,6 +168,8 @@ pub(crate) struct Wiki {
     pub tree: Option<Entity<TreeView>>,
     /// For everything that searches.
     pub finder: Entity<Finder>,
+    /// For every name.
+    pub people: Entity<profile::People>,
     pub side: side_panel::SidePanel,
     /// The drafts on the screen that Confluence doesn't have, to know when someone leaves one.
     pub drafts: Vec<u64>,
@@ -212,13 +218,20 @@ pub(crate) struct Wiki {
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
 
 impl Wiki {
-    pub fn new(session: &Session, jira: &LocalCopy, sync: Option<&WikiSync>, cx: &mut App) -> Wiki {
+    pub fn new(
+        session: &Session,
+        jira: &LocalCopy,
+        sync: Option<&WikiSync>,
+        cx: &mut Context<Shell>,
+    ) -> Wiki {
         let copy = WikiCopy::new(session, jira.reader());
         let finder = Finder::new(session, copy.clone(), jira.clone(), sync);
         media::tidy_files(&copy, session, &[], cx);
+        let people = profile::People::start(&copy, jira, sync, cx);
         let halves = cx.new(|_| halves::Halves::new(copy.clone()));
         Wiki {
             copy,
+            people,
             halves,
             tree: None,
             finder: cx.new(|_| finder),

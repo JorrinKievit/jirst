@@ -7,7 +7,13 @@ use std::{
 };
 
 use gpui_kit::{TestAppContext, test::TestWindowExt};
-use jirst_core::wiki::{Extras, FileOf, calls::versions::Published};
+use jirst_core::wiki::{
+    Extras, FileOf,
+    calls::{
+        people::{Account, FORMER},
+        versions::Published,
+    },
+};
 use serde_json::{Value, json};
 
 use super::*;
@@ -64,8 +70,15 @@ fn answer(
                     contributors: vec![("sam".into(), 2), ("kim".into(), 1)],
                     names: HashMap::from([
                         ("kim".into(), "Kim".into()),
-                        ("sam".into(), "Sam".into()),
+                        ("sam".into(), FORMER.into()),
                     ]),
+                    // Confluence leaves out Sam, and the copy knows the name.
+                    accounts: vec![Account {
+                        id: "sam".into(),
+                        name: FORMER.into(),
+                        is_app: false,
+                        is_missing: true,
+                    }],
                 }),
             },
             level: Ok(Level {
@@ -321,6 +334,7 @@ fn one_version(number: u64) -> Versions {
         is_whole: true,
         contributors: vec![("kim".into(), 1)],
         names: HashMap::from([("kim".into(), "Kim".into())]),
+        accounts: Vec::new(),
     }
 }
 

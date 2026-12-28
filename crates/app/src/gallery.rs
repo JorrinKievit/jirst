@@ -1117,6 +1117,7 @@ fn around(opened: Entity<SharedString>) -> Around {
             Open::Media(media) => format!("Media: {}", media.name.as_deref().unwrap_or("no name")),
             Open::Comments(ids) => format!("Comments: {}", ids.join(", ")),
             Open::Browser(_) => "The work item in the browser".into(),
+            Open::Person(id) => format!("Person: {id}"),
         };
         opened.update(cx, |opened, cx| {
             *opened = text.into();

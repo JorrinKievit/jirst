@@ -44,6 +44,7 @@ use super::{
     links::{Link, look_of},
     page::{PageView, has_text},
     page_files::is_stopped,
+    profile::{Tab, named},
     rows::{EDGE, Rows, row},
     usual_keys,
 };
@@ -596,8 +597,11 @@ impl PageView {
         };
         details.asking = Some(cx.spawn(async move |this, cx| {
             let asking = cx.background_spawn(async move { (asks.about)(kind, id) });
-            let said = asking.await;
+            let mut said: FromSite = asking.await;
             let _ = this.update(cx, |this: &mut PageView, cx| {
+                if let Ok(it) = &mut said.versions {
+                    it.names.extend(this.copy.names_of(&it.accounts));
+                }
                 let is_here = this.about.is_some();
                 let Some(details) = &mut this.details else {
                     return;
@@ -995,7 +999,14 @@ fn someone(
             v_flex()
                 .min_w_0()
                 .flex_1()
-                .child(ui::name("who", shown))
+                .child(named(
+                    "who",
+                    account,
+                    &shown,
+                    Tab::Stop,
+                    div().truncate().child(shown.clone()),
+                    cx,
+                ))
                 .when(is_below, |it| it.child(muted(what.clone(), cx).text_xs())),
         )
         .when(!is_below, |it| it.child(muted(what, cx).flex_shrink_0()))

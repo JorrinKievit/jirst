@@ -20,7 +20,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use jirst_core::wiki::{Asked, Store, Watched};
+use jirst_core::wiki::{Asked, Store, Watched, calls::people::Account};
 
 use super::{
     actions::{AskAround, Target, plainly},
@@ -29,6 +29,7 @@ use super::{
     links::look_of,
     owner,
     pick::{self, PickList},
+    profile::{Tab, named},
     rows::Rows,
     side::Side,
     usual_keys,
@@ -143,17 +144,18 @@ impl Watching {
             all.sort();
             all.dedup();
             // Without them the list still says how many there are.
-            let names = around.names(&all).unwrap_or_default();
-            ([page, space], names)
+            let accounts = around.accounts(&all).unwrap_or_default();
+            ([page, space], accounts)
         });
         cx.spawn(async move |this, cx| {
-            let (said, names) = asking.await;
-            let _ = this.update(cx, |this, cx| this.take(said, names, cx));
+            let (said, accounts) = asking.await;
+            let _ = this.update(cx, |this, cx| this.take(said, &accounts, cx));
         })
         .detach();
     }
 
-    fn take(&mut self, said: [Said; 2], names: Vec<(String, String)>, cx: &mut Context<Self>) {
+    fn take(&mut self, said: [Said; 2], accounts: &[Account], cx: &mut Context<Self>) {
+        let names = self.copy.names_of(accounts);
         self.names
             .extend(names.into_iter().map(|(id, name)| (id, name.into())));
         let me = self.me.clone();
@@ -311,7 +313,14 @@ impl Watching {
                     .of(Some(person.to_string()))
                     .tiny(),
             )
-            .child(div().flex_1().min_w_0().child(ui::name("watcher", name)))
+            .child(div().flex_1().min_w_0().child(named(
+                "watcher-name",
+                Some(person),
+                &name,
+                Tab::Not,
+                div().truncate().child(name.clone()),
+                cx,
+            )))
             .children(remove)
             .into_any_element()
     }

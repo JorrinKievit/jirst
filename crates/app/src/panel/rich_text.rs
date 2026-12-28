@@ -101,6 +101,8 @@ pub enum Open {
     Browser(Option<SharedString>),
     /// Words or a picture with comments, by the ids of those.
     Comments(Vec<String>),
+    /// Someone, by their account id.
+    Person(SharedString),
 }
 
 /// Another way to open a link than a plain press.
@@ -176,6 +178,8 @@ pub struct Around {
     pub comments: Box<dyn Fn(&str) -> Commented>,
     /// The day it is, for tasks that are late. Without it none is.
     pub today: Box<dyn Fn() -> Option<NaiveDate>>,
+    /// Whether a mention opens the profile of that person, and shows their card.
+    pub has_profiles: bool,
 }
 
 /// For a document without pictures. One that is there anyway shows as a file with its name.
@@ -196,6 +200,7 @@ impl Default for Around {
             on_heading: None,
             comments: Box::new(|_| Commented::Not),
             today: Box::new(|| None),
+            has_profiles: false,
         }
     }
 }
@@ -921,6 +926,7 @@ fn said(inlines: &[Inline], around: &Around, cx: &App) -> Words {
         comments: &*around.comments,
         is_missing: &*around.is_missing,
         late_before: None,
+        has_profiles: around.has_profiles,
     };
     Words::new(named.as_deref().unwrap_or(inlines), &extra, cx)
 }

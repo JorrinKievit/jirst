@@ -3,7 +3,10 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui_kit::{App, AppContext, Context, SharedString, Window, assets::IconName};
-use jirst_core::wiki::{Asked, Kind, calls::classification::Level};
+use jirst_core::wiki::{
+    Asked, Kind,
+    calls::{classification::Level, people::FORMER},
+};
 
 use super::{
     actions::{PUBLISH_FIRST, Target, ask, plainly},
@@ -25,7 +28,7 @@ fn known(copy: &WikiCopy, typed: &str) -> Found {
     };
     let words = format!(" {}", typed.to_lowercase());
     let mut all = all.unwrap_or_default();
-    all.retain(|(_, name)| format!(" {}", name.to_lowercase()).contains(&words));
+    all.retain(|(_, name)| name != FORMER && format!(" {}", name.to_lowercase()).contains(&words));
     all.sort_by_cached_key(|it| it.1.to_lowercase());
     all.truncate(MOST);
     let all = all.into_iter().map(|(id, name)| Choice {

@@ -28,6 +28,7 @@ use jirst_core::{
 use super::{
     home::{DRAFTS, HomePage},
     links::{How, look_of},
+    profile::{Tab, named},
     tree::letters,
 };
 use crate::{
@@ -359,9 +360,11 @@ impl HomePage {
         });
         let who = by.map(|(id, name)| {
             let name = name.clone().map(SharedString::from);
+            let shown = name.clone().unwrap_or_else(|| "Someone".into());
+            let picture = person(name, cx).of(id.clone()).tiny();
             div()
                 .flex_shrink_0()
-                .child(person(name, cx).of(id.clone()).tiny())
+                .child(named("by", id.as_deref(), &shown, Tab::Not, picture, cx))
         });
         // The name of a space can be long, and then the rest wouldn't show.
         let about = match &item.space {

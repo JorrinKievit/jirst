@@ -12,7 +12,10 @@ use jirst_core::{
     adf,
     wiki::{
         Asked, Content, Text, Version, WikiEvent,
-        calls::versions::{Published, Versions},
+        calls::{
+            people::{Account, FORMER},
+            versions::{Published, Versions},
+        },
         edits::{DELETE_VERSION, RESTORE_VERSION, WikiEdit},
     },
 };
@@ -84,7 +87,14 @@ fn fill(app: &mut TestApp, all: Vec<(Published, Text)>) -> Made {
                 all,
                 is_whole: true,
                 contributors: Vec::new(),
-                names: HashMap::from([("kim".into(), "Kim".into()), ("sam".into(), "Sam".into())]),
+                names: HashMap::from([("kim".into(), "Kim".into()), ("sam".into(), FORMER.into())]),
+                // Confluence leaves out Sam, and the copy knows the name.
+                accounts: vec![Account {
+                    id: "sam".into(),
+                    name: FORMER.into(),
+                    is_app: false,
+                    is_missing: true,
+                }],
             })
         }),
         text: Arc::new(move |_, _, version| {

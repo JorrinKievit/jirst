@@ -54,6 +54,7 @@ use crate::{
         home::HomePage,
         page::PageView,
         page_files::FilesPage,
+        profile::ProfileView,
         screens::WikiScreen,
         side::{Left, Side},
         space::SpaceView,
@@ -964,6 +965,9 @@ impl Shell {
                     }
                     if let Ok(page) = view.clone().downcast::<TasksPage>() {
                         page.update(cx, |page, cx| page.show(cx));
+                    }
+                    if let Ok(profile) = view.clone().downcast::<ProfileView>() {
+                        profile.update(cx, |profile, cx| profile.show(cx));
                     }
                     if let Ok(list) = view.clone().downcast::<SpacesView>() {
                         list.update(cx, |list, cx| list.show(cx));

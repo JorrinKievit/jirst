@@ -22,7 +22,10 @@ use crate::{
     shell::LocalCopy,
     theme::ActiveRoles,
     ui::person,
-    wiki::links::look_of,
+    wiki::{
+        links::look_of,
+        profile::{Tab, named},
+    },
 };
 
 /// How long the pointer rests before the card comes.
@@ -110,12 +113,26 @@ pub fn card(about: &About, buttons: Vec<Button>, cx: &App) -> impl IntoElement +
     let lines = about.lines(Utc::now());
     let mut label = vec![title.clone(), kind.to_string()];
     label.extend(lines.iter().map(|it| it.0.clone()));
-    let lines = lines.into_iter().map(|(text, who)| {
+    let lines = lines.into_iter().enumerate().map(|(at, (text, who))| {
         let (id, name) = who.unzip();
-        h_flex()
+        let name = name.flatten();
+        let line = h_flex()
             .gap_2()
-            .child(person(name.flatten().map(Into::into), cx).of(id).tiny())
-            .child(div().min_w_0().line_clamp(2).child(text))
+            .child(
+                person(name.clone().map(Into::into), cx)
+                    .of(id.clone())
+                    .tiny(),
+            )
+            .child(div().min_w_0().line_clamp(2).child(text));
+        let name = name.unwrap_or_else(|| "Someone".into());
+        named(
+            ("card-person", at),
+            id.as_deref(),
+            &name,
+            Tab::Not,
+            line,
+            cx,
+        )
     });
     let exact = content.changed().map(time_text);
     v_flex()
@@ -159,12 +176,14 @@ impl Settings {
             return None;
         }
         let cards = Switch::new("content-cards")
-            .label("Show a card when you point at content")
+            .label("Show a card when you point at content or a name")
             .checked(is_on(&shell.copy))
             .on_change(cx.listener(|this, is_on: &bool, _, cx| {
                 let off = (!is_on).to_string();
                 let _ = this.shell.update(cx, |shell, cx| {
                     shell.set(OFF, &off, cx);
+                    let people = &shell.wiki.people;
+                    people.update(cx, |people, _| people.has_cards = *is_on);
                     if let Some(tree) = &shell.wiki.tree {
                         tree.update(cx, |tree, cx| tree.show_cards(*is_on, cx));
                     }

@@ -30,6 +30,7 @@ use crate::{
     wiki::{
         links::{How, Link, with_shell},
         page::{Goal, Where},
+        profile::{Tab, named},
     },
 };
 
@@ -197,18 +198,19 @@ impl Data {
                         Ref::Person(account) => {
                             let text = on_one_line(&text);
                             let known = self.database.name(it).map(|_| text.clone());
-                            h_flex()
-                                .id(("person", at))
+                            let line = h_flex()
                                 .min_w_0()
                                 .gap_1()
                                 .child(person(known, cx).of(Some(account.clone())).tiny())
-                                .child(name("person", text))
-                                .into_any_element()
+                                .child(div().min_w_0().truncate().child(text.clone()));
+                            // A field in the panel of an entry draws each of them by itself.
+                            let id = SharedString::from(format!("{id}-person-{at}"));
+                            named(id, Some(account), &text, Tab::Not, line, cx)
                         }
                         Ref::File(_) => {
                             let icon = Icon::new(IconName::Paperclip).xsmall();
                             h_flex()
-                                .id(("file", at))
+                                .id(SharedString::from(format!("{id}-file-{at}")))
                                 .min_w_0()
                                 .gap_1()
                                 .child(icon.text_color(muted))

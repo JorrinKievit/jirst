@@ -22,6 +22,7 @@ use jirst_core::{
     store::{DbKey, StoreError},
     wiki::{
         Store, WikiCommand, WikiEvent,
+        calls::people::Account,
         macros::{NoResult, Reach},
     },
 };
@@ -105,6 +106,13 @@ impl WikiCopy {
             *self.store.borrow_mut() = Some(store);
         }
         self.store.borrow().as_ref().map(read).transpose()
+    }
+
+    /// What to call these accounts, by id.
+    pub(super) fn names_of(&self, accounts: &[Account]) -> Vec<(String, String)> {
+        let names = self.read(|store| store.names_of(accounts)).ok().flatten();
+        let said = || accounts.iter().map(|it| (it.id.clone(), it.name.clone()));
+        names.unwrap_or_else(|| said().collect())
     }
 
     /// Until [`WikiCopy::open_again`].
@@ -269,6 +277,7 @@ impl Shell {
         self.tell_home(&event, cx);
         self.tell_lists(&event, cx);
         self.tell_tasks(&event, cx);
+        self.tell_people(&event, cx);
         self.overview_came(cx);
         for page in self.screens.all::<FilesPage>() {
             page.update(cx, |page, cx| page.hear(&event, cx));

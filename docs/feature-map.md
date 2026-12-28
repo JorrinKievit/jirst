@@ -254,7 +254,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F218 | Quick search | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/search-for-pages-and-posts/) |
 | F219 | Advanced search with filters | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/confluence-search-syntax/) |
 | F220 | Browse labels | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-labels-to-organize-your-content/) |
-| F221 | People, groups and profiles | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/search-the-people-directory/) |
+| F221 | People, groups and profiles | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/search-the-people-directory/) |
 
 ## Confluence: reading
 

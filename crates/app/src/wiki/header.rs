@@ -28,6 +28,7 @@ use super::{
     actions::run_on_page,
     links::{How, Link, LinkMenu, OpenAtSide, OpenBehind, look_of},
     page::{PageView, Trouble, Where, has_text},
+    profile::{Tab, named},
     rows::{EDGE, row},
     screens::WikiScreen,
     space,
@@ -350,20 +351,21 @@ pub fn byline(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Op
         true => (&about.made_by, &content.made_by),
         false => (&about.owner, &content.owner),
     };
+    // What stands before and after the name.
     let first = match (who, is_blog, content.made) {
-        (Some(name), true, Some(at)) => Some(format!("{name} posted this on {}", date_text(at))),
-        (None, true, Some(at)) => Some(format!("Posted on {}", date_text(at))),
-        (Some(name), false, _) => Some(format!("Owned by {name}")),
+        (Some(_), true, Some(at)) => Some(("", format!("posted this on {}", date_text(at)))),
+        (None, true, Some(at)) => Some(("", format!("Posted on {}", date_text(at)))),
+        (Some(_), false, _) => Some(("Owned by", String::new())),
         _ => None,
     };
     let changed = content.version.map(|version| {
         let by = about.changed_by.as_ref();
         let ago = when(version.at, now);
         let text = match by {
-            Some(name) => format!("{name} changed this {ago}"),
+            Some(_) => format!("changed this {ago}"),
             None => format!("Changed {ago}"),
         };
-        (SharedString::from(text), time_text(version.at))
+        (by.cloned(), SharedString::from(text), time_text(version.at))
     });
     // What was posted and never changed says so once.
     let changed = changed
@@ -379,19 +381,36 @@ pub fn byline(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Op
         .text_sm()
         .text_color(roles.text_muted)
         .children(status.map(|it| status_button(page, it, cx)))
-        .children(first.map(|text| {
+        .children(first.map(|(before, after)| {
             let picture = person(who.clone(), cx).tiny().of(account.clone());
-            h_flex()
+            let name = who.as_ref().map(|name| {
+                let account = account.as_deref();
+                named("byline-owner", account, name, Tab::Stop, name.clone(), cx)
+            });
+            let words = h_flex()
                 .min_w_0()
-                .gap_1p5()
-                .child(picture)
-                .child(div().min_w_0().child(text))
+                .flex_wrap()
+                .gap_x_1()
+                .children((!before.is_empty()).then_some(before))
+                .children(name)
+                .children((!after.is_empty()).then_some(after));
+            h_flex().min_w_0().gap_1p5().child(picture).child(words)
         }))
-        .children(changed.map(|(text, at)| {
-            div()
+        .children(changed.map(|(by, text, at)| {
+            let text = div()
                 .id("changed")
                 .child(text)
-                .tooltip(move |window, cx| Tooltip::new(at.clone()).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(at.clone()).build(window, cx));
+            let by = by.map(|name| {
+                let who = content.changed_by.as_deref();
+                named("byline-changed", who, &name, Tab::Stop, name.clone(), cx)
+            });
+            h_flex()
+                .min_w_0()
+                .flex_wrap()
+                .gap_x_1()
+                .children(by)
+                .child(text)
         }))
         .children(page.minutes().map(super::details::read_time))
         .children(page.views.filter(|it| *it > 0).map(|views| match views {

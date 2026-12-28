@@ -22,6 +22,8 @@ use crate::{
         labels::Labels,
         page::{Goal, PageView, Where},
         page_files::FilesPage,
+        people::PeopleView,
+        profile::ProfileView,
         search::SearchPage,
         space::SpaceView,
         space_settings::SettingsView,
@@ -62,6 +64,10 @@ pub enum WikiScreen {
     },
     People,
     Person {
+        id: String,
+    },
+    /// Who is in it.
+    Group {
         id: String,
     },
     Search,
@@ -122,6 +128,7 @@ impl WikiScreen {
             WikiScreen::Labels { .. } => "Labels",
             WikiScreen::People => "People",
             WikiScreen::Person { .. } => "Profile",
+            WikiScreen::Group { .. } => "Group",
             WikiScreen::Search => "Search",
             WikiScreen::Space { .. } => "Space",
             WikiScreen::Blog { .. } => "Blog",
@@ -183,6 +190,11 @@ pub const ENTRIES: &[TopEntry] = &[
         icon: IconName::LayoutGrid,
         screen: || Screen::Wiki(WikiScreen::Spaces),
     },
+    TopEntry {
+        name: "People",
+        icon: IconName::Users,
+        screen: || Screen::Wiki(WikiScreen::People),
+    },
 ];
 
 /// The view of a screen. One that is built gets a line here.
@@ -194,6 +206,11 @@ pub fn make(
 ) -> AnyView {
     match screen {
         WikiScreen::Search => return SearchPage::new(shell, window, cx).into(),
+        WikiScreen::People => return PeopleView::new(None, shell, window, cx).into(),
+        WikiScreen::Group { id } => {
+            return PeopleView::new(Some(id), shell, window, cx).into();
+        }
+        WikiScreen::Person { id } => return ProfileView::new(id, shell, cx).into(),
         WikiScreen::Labels { space, label } => {
             return Labels::new(space.as_deref(), label.as_deref(), shell, window, cx).into();
         }

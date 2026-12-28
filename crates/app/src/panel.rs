@@ -1129,7 +1129,8 @@ impl Panel {
     fn follow(&mut self, to: &rich_text::Open, window: &mut Window, cx: &mut Context<Self>) {
         match to {
             // A work item has no comments on its words.
-            rich_text::Open::Comments(_) => {}
+            // Only a page has these.
+            rich_text::Open::Comments(_) | rich_text::Open::Person(_) => {}
             rich_text::Open::Browser(url) => cx.open_url(url.as_ref().unwrap_or(&self.url())),
             rich_text::Open::Media(media) => self.open_media(media, window, cx),
             rich_text::Open::Link(url) | rich_text::Open::FalseLink(url) => {

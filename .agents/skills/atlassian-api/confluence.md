@@ -119,7 +119,8 @@ Dropped without a word: unknown marks, unknown attributes, the `title` of a link
 - **Classification:** `GET /classification-levels` is an empty list on the free plan, and `GET /pages/{id}/classification-level` 404 "Feature is disabled". The rest is documented: `PUT` with `id` and `status`, and `POST .../reset` for the one of the space.
 - **Views** (C25, `views.json`): `GET ~/analytics/content/{id}/views` and `/viewers` give a `count`, all of the time or since `fromDate`, a day or a moment such as `2026-12-20T23:00:00.000Z`. There is no end date, so a week is the difference of two answers. A wrong date gives 400, a page that is gone 404, a dead login 403. The free plan answers too, although the help says it needs Standard. Of 45 pages that were made and read through the API only one had a view, so that doesn't seem to count.
 - `GET ~/content/{id}/history` is gone (410). Who changed a page and how often is in `/pages/{id}/versions`, 250 at a time.
-- **People:** `POST /users-bulk` by id, `GET ~/search/user?cql=user.fullname~"kim"`.
+- **People** (C54): `POST /users-bulk` by id gives `email` (empty when it isn't shared), `timeZone`, `accountStatus`, `accountType` and `personalSpaceId`. It leaves out an account that doesn't exist, and perhaps also one that you can't see (not measured). `GET ~/search/user?cql=user.fullname~"kim"` finds the start of a word too, and `cql=type=user` gives everyone, both with apps and without `accountStatus`. `GET ~/user?accountId=` gives 404 for nobody. `GET ~/user/email` is only for approved Connect apps (400).
+- **Groups** (C54): `GET ~/group`, `~/group/picker?query=`, `~/user/memberof?accountId=` and `~/group/{id}/membersByGroupId`. **The members of a group that doesn't exist are an empty list with 200**, and only `~/group/by-id?id=` gives 404. A dead login gives 404 for `users-bulk` and 403 for all the others here.
 
 ## Spaces and the tree
 

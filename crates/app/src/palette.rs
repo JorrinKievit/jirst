@@ -989,7 +989,8 @@ impl Palette {
         if let SiteLink::Content { .. }
         | SiteLink::ByTitle { .. }
         | SiteLink::WikiSpace { .. }
-        | SiteLink::WikiBlog { .. } = permalink::read(text.trim(), &self.site)
+        | SiteLink::WikiBlog { .. }
+        | SiteLink::Person(_) = permalink::read(text.trim(), &self.site)
         {
             let row = Row::Link(text.trim().into());
             return vec![plain(row, "Open this link", Some(IconName::ArrowRight), 0)];

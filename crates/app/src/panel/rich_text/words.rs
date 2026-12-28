@@ -30,7 +30,10 @@ use super::{
 };
 use crate::{
     theme::{ActiveRoles, chosen_background, chosen_text, mono, selection},
-    wiki::links::{LinkMenu, OpenAtSide, OpenBehind},
+    wiki::{
+        links::{LinkMenu, OpenAtSide, OpenBehind},
+        profile::card,
+    },
 };
 
 /// How far the background of a mention, a label or code reaches past its letters. It takes no room.
@@ -298,6 +301,8 @@ pub struct Extra<'a> {
     pub is_missing: &'a dyn Fn(&str) -> bool,
     /// Dates before this day are red.
     pub late_before: Option<NaiveDate>,
+    /// Whether a mention goes to the profile of that person.
+    pub has_profiles: bool,
 }
 
 impl Words {
@@ -362,6 +367,11 @@ impl Words {
                         }) => Open::link(url),
                         Inline::Media(media) => Some(Open::Media(Box::new(media.clone()))),
                         Inline::Macro(_) | Inline::Unknown { .. } => Some(Open::Browser(None)),
+                        // Such as "all" and "here", which are nobody.
+                        Inline::Mention { id, .. } if matches!(&**id, "" | "all" | "here") => None,
+                        Inline::Mention { id, .. } if extra.has_profiles => {
+                            Some(Open::Person(id.clone().into()))
+                        }
                         _ => None,
                     };
                     (text, look, open)
@@ -689,6 +699,7 @@ impl Line {
             let words = SharedString::from(&self.text[link.words.clone()]);
             let (role, label) = match &link.open {
                 Open::Comments(_) => (Role::Button, format!("Comment on: {words}").into()),
+                Open::Person(_) => (Role::Link, format!("{words}, profile").into()),
                 _ if link.is_missing => {
                     let label = format!("{words}: this page doesn't exist yet");
                     (Role::Link, label.into())
@@ -703,6 +714,10 @@ impl Line {
                 let beside = self.beside.clone().filter(|_| to.is_link());
                 let pressed = (beside.clone(), to.clone());
                 let id = ElementId::from((ElementId::from(("link", index)), row.to_string()));
+                let card = match &link.open {
+                    Open::Person(id) => card(id, words.trim_start_matches('@'), cx),
+                    _ => None,
+                };
                 let hint = link.open.hint(&words);
                 let hint = hint.filter(|_| !window.has_active_dialog(cx));
                 let mut target = div()
@@ -743,6 +758,7 @@ impl Line {
                         target
                             .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                     })
+                    .when_some(card, |target, card| target.hoverable_tooltip(card))
                     .test_support()
                     // Tab scrolls to it.
                     .a11y_disabled(false)

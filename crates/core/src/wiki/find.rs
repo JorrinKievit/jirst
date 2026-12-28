@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Content, FileOf, Kind, Space, Store,
+    calls::people::FORMER,
     cql::{
         self, Answer, Area, Cql, CqlError, Hit, Join, Leaf, Now, Page, Pages, What, Words, places,
     },
@@ -245,7 +246,7 @@ pub fn quick(store: &Store, known: &Known, typed: &str, max: usize) -> Result<Qu
     });
     let mut spaces: Vec<_> = spaces.collect();
     spaces.sort_by_cached_key(|(it, fit)| (*fit, it.starred != Some(true), fold(&it.name)));
-    let people = known.people.iter();
+    let people = known.people.iter().filter(|it| it.1 != FORMER);
     let people = people.filter_map(|it| Some((it, fit(&fold(&it.1))?)));
     let mut people: Vec<_> = people.collect();
     people.sort_by_cached_key(|(it, fit)| (*fit, fold(&it.1), it.0.clone()));

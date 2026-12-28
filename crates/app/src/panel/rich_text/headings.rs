@@ -160,6 +160,7 @@ pub(super) fn task_words(task: &Task, around: &Around, cx: &App) -> (Words, bool
         comments: &*around.comments,
         is_missing: &*around.is_missing,
         late_before: today,
+        has_profiles: around.has_profiles,
     };
     let is_late = |it: &Inline| matches!(it, Inline::Date(date) if Some(*date) < today);
     let words = Words::new(named.as_deref().unwrap_or(&task.text), &extra, cx);

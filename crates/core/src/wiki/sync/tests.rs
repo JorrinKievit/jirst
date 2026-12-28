@@ -206,6 +206,20 @@ fn trash(wiki: &FakeWiki, id: u64) {
 /// In every request for texts.
 const TEXTS: &str = "body-format=atlas_doc_format";
 
+/// Also in a copy from before Jirst kept that.
+#[test]
+fn apps_are_known() {
+    let mut it = setup();
+    it.settle();
+    let app = crate::fake_wiki::APP;
+    let old = [(app.to_string(), "Chat".to_string())];
+    it.syncer.store.put_people(&old).unwrap();
+    assert!(it.store().apps().unwrap().is_empty());
+    it.reopen();
+    it.settle();
+    assert!(it.store().apps().unwrap().contains(app));
+}
+
 #[test]
 fn first_copy() {
     let mut it = setup();

@@ -32,6 +32,7 @@ use crate::{
     ui::{self, clamped, person},
     wiki::{
         links::{How, look_of},
+        profile::{Tab, named},
         tree::letters,
     },
 };
@@ -388,7 +389,7 @@ impl MacroView {
             };
             let by = row.by.as_ref().map(|it| {
                 let icon = person(it.name.clone().map(Into::into), cx).of(Some(it.id.clone()));
-                icon.tiny()
+                named("by", Some(&it.id), it.words(), Tab::Not, icon.tiny(), cx)
             });
             let about = h_flex()
                 .gap_1p5()
@@ -427,7 +428,19 @@ impl MacroView {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(name))
+                        .child(
+                            h_flex().child(named(
+                                ("person", at),
+                                row.by.as_ref().map(|it| &*it.id),
+                                &name,
+                                Tab::Not,
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(name.clone()),
+                                cx,
+                            )),
+                        )
                         .child(self.bullets(&own, false, at, cx)),
                 ),
             );
