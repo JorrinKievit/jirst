@@ -1088,6 +1088,7 @@ impl<'a> On<'a> {
             page: 20,
             more,
             search: self.search_of(&filter, order),
+            files: None,
             gaps: (!is_whole).then_some(COPYING),
             empty: none_in(&filter.spaces, NO_LABEL),
         }))

@@ -487,6 +487,11 @@ fn plain_of_every_macro() {
                 work_out(&read(&node), &copy.around(HOST)).unwrap()
             }
             "jira" => copy.out(HOST, "jira", &[("key", "BELV-1")]),
+            "space-attachments" => copy.out(HOST, "space-attachments", &[]),
+            "viewpdf" | "viewdoc" | "viewxls" | "viewppt" | "view-file" | "multimedia" => {
+                let params = [("name", "c19-notes.txt")];
+                copy.out(264872, about.key, &params)
+            }
             // Of a page with one version.
             "contributors" => copy.out(67576, "contributors", &[]),
             _ => work_out(&read(&node), &copy.around(HOST)).unwrap(),
@@ -500,7 +505,7 @@ fn plain_of_every_macro() {
             about.key
         );
     }
-    assert_eq!(seen.len(), 47);
+    assert_eq!(seen.len(), 58);
 }
 
 /// A table with a mark that has this id, which is how a chart finds it.
@@ -2159,3 +2164,4 @@ fn database_in_a_page() {
 }
 
 mod elsewhere;
+mod files;

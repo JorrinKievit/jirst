@@ -575,6 +575,7 @@ impl PageView {
         self.opens_live = true;
         // It heard nothing while it wasn't on the screen.
         self.media.update(cx, |media, _| media.forget_lists(None));
+        self.macros.shown(cx);
         self.views = self.common_details.views(self.id);
         self.talks_since();
         self.read(cx);
@@ -1572,6 +1573,14 @@ fn around(
         }
         if let Open::Person(id) = open {
             return super::profile::open(id, window, cx);
+        }
+        if let Open::InGallery(pressed, all) = open {
+            if let Some(page) = page.upgrade() {
+                let media = page.read(cx).media.clone();
+                let all = all.to_vec();
+                media.update(cx, |media, cx| media.open(pressed, all, window, cx));
+            }
+            return;
         }
         if let Open::Comments(marks) = open {
             let _ = page.update(cx, |page, cx| page.open_marks(marks, cx));

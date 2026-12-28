@@ -37,8 +37,8 @@ pub trait Macros {
         false
     }
 
-    /// A card that shows more than a link, such as a database.
-    fn card(&self, _: &str) -> Option<Macro> {
+    /// A card that shows more than a link, such as a database. `embed` shows the page itself.
+    fn card(&self, _url: &str, _embed: bool) -> Option<Macro> {
         None
     }
 }

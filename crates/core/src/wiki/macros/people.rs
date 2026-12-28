@@ -287,6 +287,7 @@ fn spaces(on: &On) -> Result<Out, StoreError> {
         page: 30,
         more: false,
         search: Filters::default(),
+        files: None,
         gaps: (!is_whole).then_some(COPYING),
         empty,
     }))

@@ -160,7 +160,7 @@ fn work_out(it: &Macro, params: &Params, around: &Around) -> Result<Out, StoreEr
         (None, false) => format!("This page has no excerpt called “{}”.", params.get("name")),
     };
     if around.taken.len() == 1 {
-        around.left.set(MOST);
+        around.may_take(MOST);
     }
     let blocks = take(&content, &address, nodes.unwrap_or_default(), what, around)?;
     let reused = Reused {
@@ -170,7 +170,7 @@ fn work_out(it: &Macro, params: &Params, around: &Around) -> Result<Out, StoreEr
         is_excerpt,
         framed: is_excerpt && !params.is_on("nopanel"),
         blocks,
-        is_cut: around.left.get() == 0,
+        is_cut: around.is_cut.get(),
         empty,
     };
     let name = match is_excerpt {
@@ -197,6 +197,44 @@ fn work_out(it: &Macro, params: &Params, around: &Around) -> Result<Out, StoreEr
         plain,
         value: Arc::new(reused),
     })
+}
+
+/// So many blocks of a page show in an embed, which is a look at it.
+const IN_EMBED: usize = 60;
+
+/// A page in a frame, for a smart link that shows it. `None` in another page or in itself, and
+/// without its text.
+pub(super) fn embed(
+    content: &Content,
+    address: &str,
+    around: &Around,
+) -> Result<Option<Out>, StoreError> {
+    let what = Taken::Page(content.id);
+    if around.taken.len() > 1 || around.taken.contains(&what) {
+        return Ok(None);
+    }
+    let Some(text) = around.store.text(content.id)? else {
+        return Ok(None);
+    };
+    around.may_take(IN_EMBED);
+    let blocks = take(content, address, adf::content(&text.doc), what, around)?;
+    let reused = Reused {
+        page: content.id,
+        title: content.title.clone(),
+        address: address.into(),
+        is_excerpt: false,
+        framed: true,
+        blocks,
+        is_cut: around.is_cut.get(),
+        empty: "This page is empty.".into(),
+    };
+    // Whoever copies or exports the page gets the link that is in it.
+    let plain = vec![Block::paragraph(vec![linked(&content.title, address)])];
+    Ok(Some(Out::Own {
+        name: "Page",
+        plain,
+        value: Arc::new(reused),
+    }))
 }
 
 pub const CUT: &str = "This is only the first part. The rest is on the page itself.";
@@ -291,6 +329,7 @@ impl Page<'_> {
         for block in all {
             let left = self.around.left.get();
             if left == 0 {
+                self.around.is_cut.set(true);
                 break;
             }
             self.around.left.set(left - 1);
@@ -374,10 +413,18 @@ impl Page<'_> {
                     id,
                     blocks: blocks.map(inside).transpose()?,
                 },
+                // A page in a page in a page would never end.
+                Block::Card {
+                    url, source, look, ..
+                } => Block::Card {
+                    url,
+                    embed: false,
+                    source,
+                    look,
+                },
                 // Named, so that a new kind with something in it can't be forgotten.
                 it @ (Block::Code { .. }
                 | Block::Media(_)
-                | Block::Card { .. }
                 | Block::Rule
                 | Block::Unknown { .. }) => it,
             });

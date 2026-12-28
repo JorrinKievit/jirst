@@ -16,6 +16,33 @@ use crate::{
     store::{DbKey, StoreError, keep_a_log},
 };
 
+/// Such as "1.2 MB".
+pub fn size_text(bytes: u64) -> String {
+    let (size, unit) = match bytes {
+        ..1_000 => return format!("{bytes} B"),
+        1_000..1_000_000 => (bytes as f64 / 1e3, "KB"),
+        1_000_000..1_000_000_000 => (bytes as f64 / 1e6, "MB"),
+        _ => (bytes as f64 / 1e9, "GB"),
+    };
+    match size {
+        ..10. => format!("{size:.1} {unit}"),
+        _ => format!("{size:.0} {unit}"),
+    }
+}
+
+/// By its name, because nobody else says what a new file is.
+pub fn is_picture(name: &str) -> bool {
+    const ENDINGS: [&str; 9] = [
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico",
+    ];
+    has_ending(name, &ENDINGS)
+}
+
+pub fn has_ending(name: &str, endings: &[&str]) -> bool {
+    let ending = Path::new(name).extension().and_then(|it| it.to_str());
+    ending.is_some_and(|it| endings.iter().any(|one| it.eq_ignore_ascii_case(one)))
+}
+
 /// How many bytes are kept together.
 const LIMIT: u64 = 200 * 1024 * 1024;
 /// A larger file isn't kept.

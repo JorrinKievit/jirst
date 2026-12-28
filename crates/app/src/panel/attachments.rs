@@ -50,6 +50,8 @@ use crate::{
     ui::{Hint, chosen, clamped, name},
 };
 
+pub(crate) use jirst_core::files::size_text;
+
 pub(crate) struct Attachment {
     pub id: String,
     pub name: SharedString,
@@ -316,19 +318,6 @@ impl To {
         let written = self.reader.read(write);
         let written = written.ok_or(("Jirst is closing".to_string(), false))?;
         written.map_err(|error| failed("Can't open this file", &error))
-    }
-}
-
-pub(crate) fn size_text(bytes: u64) -> String {
-    let (size, unit) = match bytes {
-        ..1_000 => return format!("{bytes} B"),
-        1_000..1_000_000 => (bytes as f64 / 1e3, "KB"),
-        1_000_000..1_000_000_000 => (bytes as f64 / 1e6, "MB"),
-        _ => (bytes as f64 / 1e9, "GB"),
-    };
-    match size {
-        ..10. => format!("{size:.1} {unit}"),
-        _ => format!("{size:.0} {unit}"),
     }
 }
 

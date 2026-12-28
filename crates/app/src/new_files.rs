@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     fs, io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -36,6 +36,8 @@ use crate::{
     theme::ActiveRoles,
 };
 
+pub use jirst_core::files::{has_ending, is_picture};
+
 const NO_FOLDERS: &str = "Jira doesn't take folders";
 /// What the id of an attachment starts with while its file is still on its way.
 const WAITING: &str = "edit-";
@@ -43,19 +45,6 @@ const WAITING: &str = "edit-";
 /// Whether this attachment isn't in Jira yet.
 pub fn is_waiting(attachment: &str) -> bool {
     attachment.starts_with(WAITING)
-}
-
-/// By its name, because nobody else says what a new file is.
-pub fn is_picture(name: &str) -> bool {
-    const ENDINGS: [&str; 9] = [
-        "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico",
-    ];
-    has_ending(name, &ENDINGS)
-}
-
-pub fn has_ending(name: &str, endings: &[&str]) -> bool {
-    let ending = Path::new(name).extension().and_then(|it| it.to_str());
-    ending.is_some_and(|it| endings.iter().any(|one| it.eq_ignore_ascii_case(one)))
 }
 
 /// Set by the main window, for every text on it.

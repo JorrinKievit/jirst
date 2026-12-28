@@ -9,10 +9,12 @@ pub mod conditions;
 mod contents;
 mod convert;
 mod database;
+mod files;
 mod formatting;
 pub mod forms;
 mod jira;
 mod labels;
+mod links;
 mod lists;
 mod out;
 mod params;
@@ -40,7 +42,9 @@ pub use self::{
     contents::{Bullet, Contents, Flat, Heading, Place},
     convert::{Converter, Kept, NoResult, Reach, keep, kept},
     database::{Inside, Part as DatabasePart, database_of, is_database},
+    files::{Gallery, Picture, Web, is_about_files},
     jira::{Work, WorkAsked, is_about_work, is_work_list, list_of},
+    links::{LinkTo, Linked, link_of},
     lists::{SearchBox, Shows, Within, of_starred_spaces, search, with_more},
     out::{
         Cell, Entry, Happened, Key, Label, LabelList, Listing, Out, Pages, People, Person, Row,
@@ -50,7 +54,7 @@ pub use self::{
     reuse::{CUT, Reused},
 };
 use self::{reuse::Taken, site::Site};
-use super::{Content, Store, Text, cql};
+use super::{Content, FilesOf, Store, Text, cql};
 use crate::{adf::Macro, site::SiteUrl, store::StoreError};
 
 /// The macros that Jirst works out, one line per file.
@@ -64,6 +68,7 @@ const FILES: &[File] = &[
     report::FILE,
     people::FILE,
     labels::FILE,
+    files::FILE,
 ];
 
 struct File {
@@ -192,6 +197,10 @@ pub struct Around<'a> {
     titles: Rc<RefCell<Titles>>,
     /// How many blocks can still come from other pages.
     left: Rc<StdCell<usize>>,
+    /// Whether there were more than that.
+    is_cut: Rc<StdCell<bool>>,
+    /// Whose files have labels that a macro is about, and whether the copy lacks some.
+    labels: Rc<RefCell<HashMap<FilesOf, bool>>>,
 }
 
 impl<'a> Around<'a> {
@@ -215,7 +224,21 @@ impl<'a> Around<'a> {
             taken: vec![Taken::Page(page)],
             titles: Rc::default(),
             left: Rc::default(),
+            is_cut: Rc::default(),
+            labels: Rc::default(),
         }
+    }
+
+    /// Whose labels of files mattered to [`work_out`], and whether the copy lacks some. Sync never
+    /// hears that one changed, so someone has to ask Confluence.
+    pub fn labels_of(&self) -> HashMap<FilesOf, bool> {
+        self.labels.borrow().clone()
+    }
+
+    /// So many blocks can come from other pages now.
+    fn may_take(&self, blocks: usize) {
+        self.left.set(blocks);
+        self.is_cut.set(false);
     }
 
     /// For the macros in what is taken from another page.
@@ -228,6 +251,8 @@ impl<'a> Around<'a> {
             texts: self.texts.clone(),
             titles: self.titles.clone(),
             left: self.left.clone(),
+            is_cut: self.is_cut.clone(),
+            labels: self.labels.clone(),
             taken,
             ..Around::new(page, None, self.store, self.now, self.site)
         }
@@ -289,6 +314,12 @@ pub fn work_out(it: &Macro, around: &Around) -> Result<Out, StoreError> {
     }
     if is_database(it) {
         return database::of_card(it, around);
+    }
+    if links::is_link(it) {
+        return links::of_card(it, around);
+    }
+    if let Some(out) = files::of_drive(it, around) {
+        return Ok(out);
     }
     // An app can have a macro with the same name.
     if it.app != CORE {

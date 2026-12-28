@@ -573,7 +573,7 @@ Tests: `drop_is_what_the_line_showed`, `opens_under_the_pointer`, `sync_during_a
 - Fields: text, number, switch, choice, page, space, label, person, date, query with conditions as in the help, columns. Required ones first, with the default of Confluence in grey.
 - What the form writes is what Confluence writes for the same choices: this block records each macro from the browser and compares.
 - An existing macro opens the same form. Parameters that the form doesn't know stay. For a macro of an app: its body can be edited, its settings in the browser.
-- **With C55 and C56:** the forms of their macros, which are in `known()` once those land.
+- `attachments`, `iframe` and `widget` can be inserted (C55). **With C56:** the forms of its macros, which are in `known()` once that lands.
 - Excerpt, content properties and expand go around what is selected, or make an empty one.
 - Paste an address of YouTube or another known one: it becomes a widget macro after asking. The choice is remembered.
 - Copy, delete, take out of its frame.
@@ -591,7 +591,7 @@ Tests: `drop_is_what_the_line_showed`, `opens_under_the_pointer`, `sync_during_a
 - "Filter by label" from before CQL has labels, spaces and types of its own. The form shows them as a query and only writes that query after a change. When CQL can't say the same, such as starred spaces, there is no form and "Set up in browser" is what is left.
 - What nobody touched stays as it is in the page, also a 0 that Confluence stores for an empty number. One choice can take out another, such as "Show all levels" and a number of levels, and the field of that other one is empty then.
 - What a macro shows in the editor is only to look at. Tab passes it, and a press selects the macro. Tab goes to the buttons of a macro and to the question about an address when those are open.
-- The addresses of YouTube, Vimeo and Flickr ask the first time, on a line of their own. The answer counts per site. "Show in the page" on the link and "Show as a link" on the macro change it. Confluence draws the video. In Jirst it is the box of `widget`, until C55.
+- The addresses of YouTube, Vimeo and Flickr ask the first time, on a line of their own. The answer counts per site. "Show in the page" on the link and "Show as a link" on the macro change it. Confluence draws the video. Jirst shows a box with its address, and never loads it.
 - `forms.json` has what Confluence's own editor wrote for 15 macros, recorded on 2026-12-27 in the space C36. `writes_what_confluence_writes` compares. `jirachart` isn't in there, because its dialog in the browser didn't take choices from a script. Published pages showed what it needs instead: Confluence draws nothing without `chartType` and the fields of that chart, so Jirst always writes those.
 - Tried on the test site from the Windows app: a table of contents, a Jira chart, an excerpt and a video, published and read back with every setting.
 - `include_yourself` is tested on the function in the core. The form of `include` and `excerpt-include` shows the warning (C50).

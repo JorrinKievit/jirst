@@ -8,7 +8,7 @@ use gpui_kit::{
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use jirst_core::wiki::{
-    Comment, Content, Extras, WikiEvent,
+    Comment, Content, Extras, FileOf, WikiEvent,
     macros::{Reach, keep, kept},
 };
 use serde_json::{Value, json};
@@ -19,7 +19,10 @@ use crate::{
     testing::TestApp,
     wiki::{
         links::{How, Link},
+        media::AskFiles,
+        media_tests::{Fake, file, png},
         page::{PageView, Where},
+        page_files::FilesPage,
         page_tests::{
             at, click_id, content, follow, go, heading, line, long, main, on_page, open, resize,
             says, scroll_to, settle, text, top, version, wiki, with,
@@ -1717,4 +1720,247 @@ fn people_and_excerpts_alone_in_a_line(cx: &mut TestAppContext) {
     show(&mut app, blocks);
     assert!(is_on_screen(&mut app, "macro-people"));
     assert!(has_label(&mut app, "Excerpt from Rules"));
+}
+
+fn picture(number: u64, name: &str) -> FileOf {
+    FileOf {
+        page: PAGE,
+        ..file(number, name, "image/png")
+    }
+}
+
+/// Page 9 with these files, and what is asked about them.
+fn show_files(app: &mut TestApp, files: Vec<FileOf>, blocks: Vec<Value>) -> Arc<Fake> {
+    let fake = Arc::new(Fake::default());
+    files.iter().for_each(|it| fake.has(&it.id, png()));
+    show(app, vec![line("Before")]);
+    let ask = fake.clone() as Arc<dyn AskFiles>;
+    on_page(app, |page, cx| {
+        let ask = ask.clone();
+        page.media.update(cx, |media, _| media.ask = Some(ask));
+    });
+    with(app, |shell, _, _| {
+        *shell.wiki.macros.files.borrow_mut() = Some(ask);
+    });
+    wiki(app, |store| {
+        store.put_files(&files).unwrap();
+        store
+            .put_text(PAGE, &text("With macros", blocks, 1))
+            .unwrap();
+    });
+    tells(app, WikiEvent::Changed(vec![PAGE]));
+    fake
+}
+
+/// One stop for Tab, the arrows go through it, and a press opens the picture with the others.
+#[gpui_kit::test]
+fn a_gallery_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let mut files: Vec<_> = (0..30)
+        .map(|at| picture(at, &format!("p{at:02}.png")))
+        .collect();
+    files[1].about.comment = "The roof".into();
+    let blocks = vec![makro("gallery", &[("title", "Holiday")]), line("After")];
+    show_files(&mut app, files, blocks);
+    assert!(has_label(&mut app, "Holiday, 30 pictures"));
+    assert!(has_label(&mut app, "p01.png, The roof"));
+    assert!(!is_on_screen(&mut app, ("gallery-picture", 24_usize)));
+    tab_to(&mut app, ("gallery-picture", 0_usize));
+    press(&mut app, "right");
+    let has_focus = |app: &mut TestApp, at: usize| {
+        app.window(|window, _| window.find(("gallery-picture", at)).focused() == Some(true))
+    };
+    assert!(has_focus(&mut app, 1));
+    press(&mut app, "left");
+    press(&mut app, "end");
+    assert!(has_focus(&mut app, 23));
+    press(&mut app, "tab");
+    press(&mut app, "enter");
+    settle(&mut app);
+    assert!(is_on_screen(&mut app, ("gallery-picture", 29_usize)));
+    assert!(has_focus(&mut app, 24), "the first new one");
+    // Someone deletes it.
+    wiki(&mut app, |store| {
+        store.remove_files(&["att24".into()]).unwrap()
+    });
+    tells(&mut app, WikiEvent::Changed(vec![PAGE]));
+    assert!(has_label(&mut app, "Holiday, 29 pictures"));
+    assert!(has_focus(&mut app, 24), "the next one");
+    app.window(|window, cx| window.click(("gallery-picture", 1_usize), cx));
+    settle(&mut app);
+    assert!(is_on_screen(&mut app, "large-picture"));
+    assert!(has_label(&mut app, "2 of 29"));
+}
+
+/// Labels are asked for once, and then the list is worked out again.
+#[gpui_kit::test]
+fn files_of_a_page(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let files = vec![picture(1, "a.png"), picture(2, "b.png")];
+    show(&mut app, vec![line("Before")]);
+    let fake = Arc::new(Fake::default());
+    let label = |id: &str, all: &[&str]| (id.into(), all.iter().map(|it| it.to_string()).collect());
+    *fake.labels.lock().unwrap() = vec![label("att1", &["red"]), label("att2", &[])];
+    with(&mut app, |shell, _, _| {
+        *shell.wiki.macros.files.borrow_mut() = Some(fake.clone());
+    });
+    let blocks = vec![makro("attachments", &[("labels", "red")])];
+    wiki(&mut app, |store| {
+        store.put_files(&files).unwrap();
+        store
+            .put_text(PAGE, &text("With macros", blocks, 1))
+            .unwrap();
+    });
+    tells(&mut app, WikiEvent::Changed(vec![PAGE]));
+    settle(&mut app);
+    assert!(has_label(&mut app, "Files on this page, 1 item"));
+    app.click("macro-all-files");
+    settle(&mut app);
+    let page = with(&mut app, |shell, _, cx| {
+        let list = shell.screens.view().unwrap().downcast::<FilesPage>();
+        list.ok().unwrap().read(cx).page()
+    });
+    assert_eq!(page, Some(PAGE));
+}
+
+/// Sync never hears that a label changed, and an answer can fail. Also for an included page.
+#[gpui_kit::test]
+fn labels_from_elsewhere(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let fake = show_files(&mut app, vec![picture(1, "a.png")], vec![line("Before")]);
+    let label = |all: &[&str]| -> (String, Vec<String>) {
+        ("att1".into(), all.iter().map(|it| it.to_string()).collect())
+    };
+    wiki(&mut app, |store| {
+        let red = [label(&["red"])];
+        store.put_file_labels(&red, chrono::Utc::now()).unwrap();
+        let list = makro("attachments", &[("labels", "red")]);
+        let others = [content(50, "Rules"), content(51, "Another")];
+        store.put_content(&others).unwrap();
+        let there = FileOf {
+            page: 50,
+            ..file(2, "b.png", "image/png")
+        };
+        store.put_files(&[there]).unwrap();
+        let rules = text("Rules", vec![list.clone()], 1);
+        store.put_text(50, &rules).unwrap();
+        let blocks = vec![list, makro("include", &[("", "Rules")])];
+        let own = text("With macros", blocks, 1);
+        store.put_text(PAGE, &own).unwrap();
+    });
+    let wait = Duration::from_secs(60);
+    fake.fails(Some(Asked::SlowDown { wait }));
+    tells(&mut app, WikiEvent::Changed(vec![PAGE]));
+    assert!(has_label(&mut app, "Files on this page, 1 item"));
+    let unknown = "Jirst doesn't know the labels of all these files yet.";
+    assert!(is_heard(&mut app, unknown));
+    *fake.labels.lock().unwrap() = vec![label(&[]), ("att2".into(), vec!["red".into()])];
+    fake.fails(None);
+    // Working them out again doesn't ask before that.
+    let asks = || *fake.label_asks.lock().unwrap();
+    for _ in 0..3 {
+        tells(&mut app, WikiEvent::People);
+    }
+    app.wait(wait / 2);
+    settle(&mut app);
+    assert_eq!(asks(), 2, "one for each page");
+    app.wait(wait);
+    settle(&mut app);
+    assert_eq!(asks(), 4);
+    assert!(!has_label(&mut app, "Files on this page, 1 item"));
+    assert!(!is_heard(&mut app, unknown));
+    // They change while another page is open.
+    go(&mut app, 51);
+    settle(&mut app);
+    *fake.labels.lock().unwrap() = vec![label(&["red"]), ("att2".into(), Vec::new())];
+    go(&mut app, PAGE);
+    settle(&mut app);
+    assert!(has_label(&mut app, "Files on this page, 1 item"));
+    let nothing = "There are no files here.";
+    assert!(is_heard(&mut app, nothing), "in the included page");
+}
+
+/// Cards say what they go to, and nothing of a page that is gone stays.
+#[gpui_kit::test]
+fn cards(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let site = "https://example.atlassian.net/wiki";
+    let url = format!("{site}/spaces/HR/pages/20/Plan");
+    let card = |kind: &str, url: &str| json!({"type": kind, "attrs": {"url": url}});
+    put(&mut app, &[below(20, "Plan", PAGE)]);
+    wiki(&mut app, |store| {
+        let doc = vec![line("Words of the plan")];
+        store.put_text(20, &text("Plan", doc, 1)).unwrap();
+    });
+    show(
+        &mut app,
+        vec![
+            card("blockCard", &url),
+            card("embedCard", &url),
+            card("embedCard", "https://www.youtube.com/watch?v=abc"),
+        ],
+    );
+    assert!(is_on_screen(&mut app, "macro-link"));
+    assert!(has_label(&mut app, "Included page Plan"));
+    let video = "Web page, YouTube, https://www.youtube.com/watch?v=abc";
+    assert!(has_label(&mut app, video));
+    click_first(&mut app, "Plan");
+    settle(&mut app);
+    assert_eq!(main(&mut app), Some(20));
+    go(&mut app, PAGE);
+    settle(&mut app);
+    wiki(&mut app, |store| store.remove(&[20]).unwrap());
+    says(&mut app, WikiEvent::Gone(vec![20]));
+    settle(&mut app);
+    assert!(!has_label(&mut app, "Included page Plan"));
+    assert!(!has_label(&mut app, "Plan"));
+    assert!(has_label(&mut app, LinkTo::MISSING));
+}
+
+/// A comment shows them as the page does.
+#[gpui_kit::test]
+fn cards_in_a_comment(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let url = |id: u64| format!("https://example.atlassian.net/wiki/spaces/HR/pages/{id}/Plan");
+    let card = |kind: &str, id: u64| json!({"type": kind, "attrs": {"url": url(id)}});
+    put(
+        &mut app,
+        &[below(20, "Plan", PAGE), below(21, "Notes", PAGE)],
+    );
+    let comment = Comment {
+        id: 200,
+        page: PAGE,
+        parent: None,
+        by: Some("kim".into()),
+        at: at(9),
+        version: version(1),
+        doc: json!({"type": "doc", "version": 1,
+            "content": [card("blockCard", 21), card("embedCard", 20)]}),
+        likes: None,
+        liked: None,
+        about: None,
+    };
+    wiki(&mut app, |store| {
+        let plan = text("Plan", vec![line("Words of the plan")], 1);
+        store.put_text(20, &plan).unwrap();
+        store.comments_are_read(PAGE).unwrap();
+        store.put_comments(&[comment]).unwrap();
+    });
+    show(&mut app, vec![line("Before")]);
+    assert!(is_on_screen(&mut app, "macro-link"));
+    assert!(has_label(&mut app, "Included page Plan"));
+}
+
+/// A card is one line of the text, so what comes after it in the same block keeps its own words.
+#[gpui_kit::test]
+fn a_card_in_columns(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let card = json!({"type": "blockCard", "attrs": {"url": "https://example.com/a"}});
+    let column = |content: Value| json!({"type": "layoutColumn", "attrs": {"width": 50}, "content": content});
+    let columns = json!({"type": "layoutSection", "content": [
+        column(json!([card, line("Below the card")])), column(json!([line("Beside")]))]});
+    show(&mut app, vec![columns]);
+    assert!(is_on_screen(&mut app, "macro-web"));
+    assert!(reads(&mut app, "Below the card"));
+    assert!(reads(&mut app, "Beside"));
 }

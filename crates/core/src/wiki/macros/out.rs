@@ -5,10 +5,10 @@ use std::{any::Any, cmp::Ordering, sync::Arc};
 use chrono::{DateTime, NaiveDate, Utc};
 
 pub(super) use super::preview::text;
-use super::{Chart, Contents, Reused, SearchBox, WorkAsked, written};
+use super::{Chart, Contents, Gallery, LinkTo, Linked, Reused, SearchBox, Web, WorkAsked, written};
 use crate::{
     adf::{self, Block, Cell as BlockCell, Inline, Look, Marks},
-    wiki::{Kind, find::Filters},
+    wiki::{FilesOf, Kind, find::Filters},
 };
 
 /// What a macro shows.
@@ -24,6 +24,11 @@ pub enum Out {
     Contents(Contents),
     Search(SearchBox),
     Chart(Chart),
+    Gallery(Gallery),
+    /// A page of another site, which only the browser opens.
+    Web(Web),
+    /// A smart link as a card.
+    Link(Linked),
     /// About work items, which are in another copy: see [`WorkAsked::answer`].
     Work(WorkAsked),
     /// A gadget of before, by its name. Nothing can work these out any more.
@@ -218,6 +223,8 @@ pub struct Table {
     pub more: bool,
     /// What finds all of it on the page "Search".
     pub search: Filters,
+    /// The list where someone can add, change and delete the files that this is about.
+    pub files: Option<FilesOf>,
     pub gaps: Option<&'static str>,
     pub empty: &'static str,
 }
@@ -413,6 +420,11 @@ impl Out {
             Out::Contents(it) => it.plain(),
             Out::Search(it) => vec![paragraph(&it.words())],
             Out::Chart(it) => it.table().plain(),
+            Out::Gallery(it) => it.plain(),
+            Out::Web(it) => vec![Block::paragraph(vec![Inline::Link {
+                url: it.url.clone(),
+            }])],
+            Out::Link(it) => it.plain(),
             Out::Work(it) => vec![it.plain()],
             Out::Gadget(name) => vec![paragraph(name)],
             Out::Own { plain, .. } => plain.clone(),
@@ -443,6 +455,16 @@ impl Out {
             Out::Contents(it) => items("Table of contents", it.headings.len()),
             Out::Search(it) => it.words(),
             Out::Chart(it) => it.name(),
+            Out::Gallery(it) => items(&it.name(), it.pictures.len()),
+            Out::Web(it) => format!("Web page, {}", it.name),
+            Out::Link(it) => match &it.to {
+                LinkTo::Content { title, .. } => format!("Link to {title}"),
+                LinkTo::Space(name) => format!("Link to the space {name}"),
+                LinkTo::Blog(name) => format!("Link to the blog of {name}"),
+                LinkTo::Person(name) => format!("Link to {name}"),
+                LinkTo::Item(key) => format!("Link to {key}"),
+                LinkTo::Missing => LinkTo::MISSING.into(),
+            },
             Out::Work(it) => it.name().into(),
             Out::Gadget(name) => name.clone(),
             Out::Own { name, value, .. } => match value.downcast_ref::<Reused>() {

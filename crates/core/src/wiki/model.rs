@@ -5,6 +5,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::{
+    adf::{Media, MediaFile},
+    files::is_picture,
+};
+
 /// The number and the moment together. Only the moment tells which of two is newer: when someone
 /// deletes a version, the numbers of the later ones go down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,6 +394,31 @@ pub struct FileOf {
     pub media: String,
     pub version: Version,
     pub about: AboutFile,
+}
+
+impl FileOf {
+    pub fn is_picture(&self) -> bool {
+        match &*self.kind {
+            // Confluence doesn't always know.
+            "" | "application/octet-stream" => is_picture(&self.name),
+            kind => kind.starts_with("image/"),
+        }
+    }
+
+    /// As a text has it.
+    pub fn as_media(&self) -> Media {
+        Media {
+            media_id: Some(self.media.clone()),
+            name: Some(self.name.clone()),
+            file: Some(MediaFile {
+                name: Some(self.name.clone()),
+                size: self.about.size,
+                kind: Some(self.kind.clone()),
+                page: Some(self.page),
+            }),
+            ..Media::default()
+        }
+    }
 }
 
 /// What only a list of files shows.

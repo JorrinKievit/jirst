@@ -16,7 +16,7 @@ use gpui_kit::{
     component::{WindowExt, button::Button},
 };
 use jirst_core::{
-    adf::{Media, MediaFile},
+    adf::Media,
     api::MAX_FILE,
     edits::mark_in,
     files::{self, Files},
@@ -1172,14 +1172,7 @@ fn new_file(page: u64, id: &str, file: &NewFile) -> FileOf {
 pub(super) fn media_of(id: String, file: &FileOf) -> Media {
     Media {
         media_id: Some(id),
-        name: Some(file.name.clone()),
-        file: Some(MediaFile {
-            name: Some(file.name.clone()),
-            size: file.about.size,
-            kind: Some(file.kind.clone()),
-            page: Some(file.page),
-        }),
-        ..Media::default()
+        ..file.as_media()
     }
 }
 

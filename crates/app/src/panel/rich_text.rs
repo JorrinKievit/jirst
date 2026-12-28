@@ -97,6 +97,8 @@ pub enum Open {
     FalseLink(SharedString),
     /// A picture or file.
     Media(Box<Media>),
+    /// A picture of a gallery, with all pictures of that.
+    InGallery(Box<Media>, Rc<[Media]>),
     /// Something Jirst can't show or change, in the browser: this address, or the work item itself.
     Browser(Option<SharedString>),
     /// Words or a picture with comments, by the ids of those.
@@ -1225,14 +1227,22 @@ impl<'a> Draw<'a> {
                 && !self.still
                 && let Some(list) = list_of(url.as_deref(), source) =>
             {
-                self.a_macro(&list, depth)
+                let shown = self.a_macro(&list, depth);
+                self.skip(std::slice::from_ref(block));
+                shown
             }
-            Block::Card { url: Some(url), .. }
-                if !self.still
-                    && let Some(macros) = self.around.macros.clone()
-                    && let Some(one) = macros.card(url) =>
+            Block::Card {
+                url: Some(url),
+                embed,
+                ..
+            } if !self.still
+                && let Some(macros) = self.around.macros.clone()
+                && let Some(one) = macros.card(url, *embed) =>
             {
-                self.a_macro(&one, depth)
+                let shown = self.a_macro(&one, depth);
+                // Its address is a line for who counts them.
+                self.skip(std::slice::from_ref(block));
+                shown
             }
             Block::Card { url: Some(url), .. } => self
                 .text(&[Inline::Link { url: url.clone() }])

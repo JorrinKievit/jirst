@@ -5,7 +5,9 @@ mod chart;
 mod contents;
 mod database;
 mod fallback;
+mod files;
 mod jira;
+mod links;
 mod lists;
 mod maker;
 mod people;
@@ -40,15 +42,16 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::{self, Block, Inline, Macro},
+    edits::is_new,
     site::SiteUrl,
     store::StoreError,
     wiki::{
-        Asked, WikiAsk, WikiEvent, cql,
+        Asked, FilesOf, Store, WikiAsk, WikiEvent, cql,
         jira::{macros_in, work_of},
         links::link_to,
         macros::{
-            self, Contents, Converter, Kept, LabelList, NoResult, Out, Pages, People, Reused,
-            SearchBox, Table,
+            self, Contents, Converter, Gallery, Kept, LabelList, LinkTo, Linked, NoResult, Out,
+            Pages, People, Reused, SearchBox, Table, Web,
         },
     },
 };
@@ -59,6 +62,7 @@ pub(crate) use self::chart::{ChartPart, chart_in_editor};
 use super::{
     copy::{Away, WikiCopy},
     jira_work::{self, Found},
+    media::AskFiles,
     rows::Rows,
 };
 use crate::{
@@ -70,6 +74,10 @@ use crate::{
 
 /// What sync tells comes in bursts. The macros are worked out again at most once in this time.
 const REST: Duration = Duration::from_secs(1);
+/// Until it asks for labels of files again, and twice as long each time after that.
+const LABEL_REST: Duration = Duration::from_secs(30);
+/// After so many it waits until someone opens the page again, or the connection is back.
+const LABEL_TRIES: u32 = 6;
 /// How many macros of a page wait for Confluence at once. It also has a limit for all pages.
 const AT_ONCE: usize = 4;
 
@@ -85,11 +93,15 @@ pub struct Common {
     /// How high each macro was, by its page and place, so that the text below it stays where it is
     /// when it comes back.
     heights: Rc<RefCell<HashMap<(u64, SharedString), Pixels>>>,
+    /// Gets the labels of files, which don't come with those.
+    files: Rc<RefCell<Option<Arc<dyn AskFiles>>>>,
 }
 
 impl Common {
     /// All pages use one [`Converter`], because it keeps two of the same macro apart.
     pub fn asks(&self, ask: WikiAsk) {
+        let files = || Arc::new(ask.clone()) as Arc<dyn AskFiles>;
+        self.files.borrow_mut().get_or_insert_with(files);
         self.converter.borrow_mut().get_or_insert_with(|| {
             let converter = Converter::new(ask);
             Arc::new(move |it, page, doc, copy, now| converter.convert(it, page, doc, copy, now))
@@ -108,6 +120,10 @@ enum Ready {
     Reused(Arc<Reused>, Rc<[Block]>),
     Contents(Contents),
     Search(SearchBox),
+    Gallery(Gallery),
+    Web(Web),
+    /// With what a work item says about itself, when it goes to one that is in the copy.
+    Link(Linked, Option<SharedString>),
     Chart(Box<chart::Drawn>),
     /// Work items of Jira.
     Work(Box<jira::Drawn>),
@@ -134,6 +150,9 @@ impl Ready {
             Out::Labels(it) => Ready::Labels(it),
             Out::Contents(it) => Ready::Contents(it),
             Out::Search(it) => Ready::Search(it),
+            Out::Gallery(it) => Ready::Gallery(it),
+            Out::Web(it) => Ready::Web(it),
+            Out::Link(it) => Ready::Link(it, None),
             Out::Chart(it) => Ready::Chart(Box::new(chart::Drawn::new(it))),
             Out::Gadget(name) => Ready::Gadget(name.into()),
             Out::Problem(why) => Ready::Problem(why.into()),
@@ -216,6 +235,22 @@ pub struct Works {
     is_signed_out: bool,
     /// How often the connection came back. What didn't come then is asked for again.
     returns: usize,
+    /// How far asking for the labels of files is.
+    labels: HashMap<FilesOf, Labels>,
+}
+
+/// Asking for the labels of the files of one page or space.
+#[derive(Default)]
+struct Labels {
+    is_busy: bool,
+    /// Asked for since the last change that Jirst knows of.
+    is_fresh: bool,
+    /// So many times in a row there was no answer, or one without all files.
+    tries: u32,
+    /// Until it may ask again.
+    rests: Option<Task<()>>,
+    /// Something needs them after that.
+    is_wanted: bool,
 }
 
 /// What another thread needs to work out macros.
@@ -244,8 +279,9 @@ struct Answer {
 
 /// `None` waits for the work items of Jira.
 type Done = Result<Option<Answer>, StoreError>;
-/// Of several macros, with the address of the page. `None` when there is no copy.
-type AllDone = Result<Option<(Vec<Done>, Option<Url>)>, StoreError>;
+/// Of several macros, with the address of the page, and [`macros::Around::labels_of`]. `None` when
+/// there is no copy.
+type AllDone = Result<Option<(Vec<Done>, Option<Url>, HashMap<FilesOf, bool>)>, StoreError>;
 /// A place in the text: the block, and the id in it.
 type Place = (Option<u64>, ElementId);
 
@@ -301,7 +337,7 @@ impl Job {
             let here = content.zip(space);
             let here =
                 here.and_then(|(it, space)| link_to(&self.site, &space.key, &it, None, None));
-            Ok((done, here))
+            Ok((done, here, around.labels_of()))
         })
     }
 
@@ -512,8 +548,11 @@ impl Works {
             return cx.notify();
         }
         let done = match done {
-            Ok(Some((done, here))) => {
+            Ok(Some((done, here, labels))) => {
                 self.here = here;
+                for (of, lacks_some) in labels {
+                    self.ask_labels(of, lacks_some, cx);
+                }
                 done
             }
             Ok(None) => return,
@@ -557,6 +596,13 @@ impl Works {
                             Ready::Card(url(), false)
                         }
                         (Out::Work(_), None) => Ready::Ask,
+                        (Out::Link(it), _) => {
+                            let about = match &it.to {
+                                LinkTo::Item(key) => links::about_item(&self.jira, key),
+                                _ => None,
+                            };
+                            Ready::Link(it, about)
+                        }
                         (out, _) => Ready::of(out),
                     };
                     let has_to_ask = matches!(ready, Ready::Ask)
@@ -575,6 +621,103 @@ impl Works {
         }
         self.ask_next(cx);
         cx.notify();
+    }
+
+    /// Gets the labels of these files, and works out what shows them again. `lacks_some` when the
+    /// copy doesn't have those of all files.
+    fn ask_labels(&mut self, of: FilesOf, lacks_some: bool, cx: &mut Context<Self>) {
+        let state = self.labels.entry(of).or_default();
+        if state.is_fresh && !lacks_some {
+            if !state.is_busy {
+                (state.tries, state.rests) = (0, None);
+            }
+            return;
+        }
+        if state.is_busy || state.rests.is_some() || state.tries >= LABEL_TRIES {
+            state.is_wanted = true;
+            return;
+        }
+        let whose = match of {
+            FilesOf::Page(page) if is_new(page) => return,
+            FilesOf::Page(page) => Ok(page),
+            FilesOf::Space(space) => {
+                let space = self.copy.read(|store| store.space(space));
+                let Some(space) = space.ok().flatten().flatten() else {
+                    return;
+                };
+                Err(space.key)
+            }
+        };
+        let Some(ask) = self.common.files.borrow().clone() else {
+            return;
+        };
+        (state.is_busy, state.is_fresh, state.is_wanted) = (true, true, false);
+        let asking = cx.background_spawn(async move {
+            let whose = whose.as_ref().map(|it| *it).map_err(|it| &**it);
+            ask.labels(whose)
+        });
+        cx.spawn(async move |this, cx| {
+            let done = match asking.await {
+                Ok(labels) => {
+                    let writing = this.update(cx, |this, cx| {
+                        let act =
+                            move |store: &mut Store| store.put_file_labels(&labels, Utc::now());
+                        this.copy.write(act, cx)
+                    });
+                    let Ok(writing) = writing else { return };
+                    match writing.await {
+                        Some(Ok(())) => Ok(()),
+                        _ => Err(Duration::ZERO),
+                    }
+                }
+                Err(Asked::SlowDown { wait }) => Err(wait),
+                Err(_) => Err(Duration::ZERO),
+            };
+            let _ = this.update(cx, |this, cx| this.labels_came(of, done, cx));
+        })
+        .detach();
+    }
+
+    /// `Err` has how long Confluence wants to rest at least.
+    fn labels_came(&mut self, of: FilesOf, done: Result<(), Duration>, cx: &mut Context<Self>) {
+        let state = self.labels.entry(of).or_default();
+        state.is_busy = false;
+        // Something changed while it was asked, so that is asked right away.
+        let is_old = done.is_ok() && !state.is_fresh;
+        if !is_old {
+            // An answer can lack a new file too, because the search of Confluence is behind.
+            state.tries += 1;
+            (state.is_fresh, state.is_wanted) = (done.is_ok(), done.is_err());
+            let least = done.err().unwrap_or_default();
+            let wait = (LABEL_REST * 2_u32.pow(state.tries.min(LABEL_TRIES) - 1)).max(least);
+            state.rests = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    let state = this.labels.entry(of).or_default();
+                    state.rests = None;
+                    if std::mem::take(&mut state.is_wanted) {
+                        this.renew(cx);
+                    }
+                });
+            }));
+        }
+        if done.is_ok() {
+            self.renew(cx);
+        }
+    }
+
+    /// Labels can be different by now, and nobody said so.
+    fn labels_again(&mut self, cx: &mut Context<Self>) {
+        for state in self.labels.values_mut() {
+            (state.is_fresh, state.tries, state.rests) = (false, 0, None);
+        }
+        if self.has_files() {
+            self.renew(cx);
+        }
+    }
+
+    fn has_files(&self) -> bool {
+        self.all.iter().any(|it| macros::is_about_files(&it.it))
     }
 
     /// Has Confluence work out the next ones that are near the view.
@@ -672,6 +815,15 @@ impl Works {
     fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
         if let WikiEvent::Changed(ids) = event {
             self.cant_open.retain(|id, _| !ids.contains(id));
+            // It can have new files. One in a space shows by itself that its labels aren't known.
+            for id in ids {
+                if let Some(state) = self.labels.get_mut(&FilesOf::Page(*id)) {
+                    if state.is_fresh {
+                        (state.tries, state.rests) = (0, None);
+                    }
+                    state.is_fresh = false;
+                }
+            }
         }
         match event {
             // Nothing of it stays on the screen.
@@ -692,7 +844,10 @@ impl Works {
                 self.cant_open.insert(*id, why.clone());
                 cx.notify();
             }
-            WikiEvent::Tree(_)
+            // Such as a new file of this person, or another name for one.
+            WikiEvent::Edits if !self.has_files() => {}
+            WikiEvent::Edits
+            | WikiEvent::Tree(_)
             | WikiEvent::Changed(_)
             | WikiEvent::Spaces
             | WikiEvent::People
@@ -708,6 +863,7 @@ impl Works {
             WikiEvent::Problem(None) => {
                 self.cant_open.clear();
                 self.returns += 1;
+                self.labels_again(cx);
                 for one in &mut self.all {
                     if matches!(one.asking, Asking::Failed(_, true)) {
                         one.asking = Asking::Waits;
@@ -753,6 +909,7 @@ impl PageMacros {
             cant_open: HashMap::new(),
             is_signed_out: shell.wiki.is_signed_out,
             returns: 0,
+            labels: HashMap::new(),
             resting: None,
             shell: weak.clone(),
             area: area.clone(),
@@ -770,6 +927,11 @@ impl PageMacros {
             }),
             seats: RefCell::default(),
         }
+    }
+
+    /// The page is on the screen again. Nothing told it about labels of files in the meantime.
+    pub fn shown(&self, cx: &mut App) {
+        self.works.update(cx, |works, cx| works.labels_again(cx));
     }
 
     /// There is another text on the screen. Without one, nothing of it stays.
@@ -899,8 +1061,9 @@ impl Macros for PageMacros {
         }
     }
 
-    fn card(&self, url: &str) -> Option<Macro> {
-        macros::database_of(url, &self.site)
+    fn card(&self, url: &str, embed: bool) -> Option<Macro> {
+        let database = macros::database_of(url, &self.site);
+        database.or_else(|| macros::link_of(url, embed, &self.site))
     }
 
     fn is_block(&self, one: &Macro, cx: &App) -> bool {
@@ -961,6 +1124,7 @@ pub struct MacroView {
     tree: tree::TreePart,
     table: table::TablePart,
     labels: Rows,
+    gallery: files::GalleryPart,
     search: Option<search::SearchPart>,
     chart: chart::ChartPart,
     work: Option<jira::WorkPart>,
@@ -998,6 +1162,7 @@ impl MacroView {
             tree: tree::TreePart::new(cx),
             table: table::TablePart::default(),
             labels: Rows::default(),
+            gallery: files::GalleryPart::default(),
             search: None,
             chart: chart::ChartPart::new(cx),
             work: None,
@@ -1021,7 +1186,7 @@ impl MacroView {
         self.search = None;
         self.chart.as_table = false;
         self.work = None;
-        (self.list, self.table) = Default::default();
+        (self.list, self.table, self.gallery) = Default::default();
         self.tree.start_again();
     }
 
@@ -1133,6 +1298,9 @@ impl Render for MacroView {
                 Ready::Reused(it, blocks) => self.draw_reused(it, blocks, cx),
                 Ready::Contents(contents) => self.draw_contents(contents, cx),
                 Ready::Search(it) => self.draw_search(it, window, cx),
+                Ready::Gallery(it) => self.draw_gallery(it, window, cx),
+                Ready::Web(it) => self.draw_web(it, cx),
+                Ready::Link(it, about) => self.draw_link(it, about.as_ref(), cx),
                 Ready::Chart(it) => self.draw_chart(&ready, it, cx),
                 Ready::Work(it) => self.draw_work(&ready, it, window, cx),
                 Ready::Card(url, needs_jira) => self.draw_card(url.as_ref(), *needs_jira, cx),

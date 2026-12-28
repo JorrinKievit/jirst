@@ -174,10 +174,9 @@ fn work_out(_: &Macro, params: &Params, around: &Around) -> Result<Out, StoreErr
     sort(&mut found.all, order.unwrap_or(Order::Changed), is_down);
 
     let id = params.chosen("id");
-    around.left.set(match around.taken.len() {
-        1 => BLOCKS,
-        _ => around.left.get(),
-    });
+    if around.taken.len() == 1 {
+        around.may_take(BLOCKS);
+    }
     let is_few = found.all.len() > PAGES;
     found.all.truncate(PAGES);
     let mut has_all_texts = true;
@@ -272,7 +271,7 @@ fn work_out(_: &Macro, params: &Params, around: &Around) -> Result<Out, StoreErr
             row.cells.push(Cell::Text(names.into_iter().collect()));
         }
     }
-    let is_cut = around.left.get() == 0;
+    let is_cut = around.is_cut.get();
     let more = [(comments, "Comments"), (likes, "Likes"), (labels, "Labels")];
     columns.extend(more.iter().filter(|it| it.0).map(|it| it.1.to_string()));
     let counted = columns.len() - more.iter().filter(|it| it.0).count();
@@ -298,6 +297,7 @@ fn work_out(_: &Macro, params: &Params, around: &Around) -> Result<Out, StoreErr
         page: params.number("pageSize").unwrap_or(30).min(30),
         more: false,
         search: Filters::default(),
+        files: None,
         gaps: match (is_whole, is_few) {
             (false, _) => Some(COPYING),
             (true, true) => Some(FEW),

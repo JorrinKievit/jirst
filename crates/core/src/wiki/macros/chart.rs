@@ -183,6 +183,7 @@ impl Chart {
             page: 20,
             more: false,
             search: Default::default(),
+            files: None,
             gaps: self.more.then_some("Only the first 500 rows are here."),
             empty: "This chart has no numbers.",
         }

@@ -87,7 +87,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
 - States: gone or not allowed, in the trash, archived (with the bar of Confluence), draft, offline with the time of the copy, a restricted parent.
 - Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
-- Comments are in plan 42, task 6 (C31). The card on a name came with C54. **With C55:** smart links and embeds.
+- Comments are in plan 42, task 6 (C31). The card on a name came with C54. Smart links and embeds are in task 14.
 
 **Decided**
 - "Behind" is a queue: what someone opened first comes first when the side panel closes. A page that a work item takes the place of comes back too. "Next (2)" says how many wait: in the side panel, in the panel of a work item, and on the page itself when nothing is at the side. "Open as main screen" shows the next one.
@@ -535,10 +535,10 @@ A page of the test site shows its pictures: tried in the Windows app with "C23 p
 | `insert-the-chart-macro` | pie, bar, line, area, scatter; direction for bars, stacked, shapes, height, data before or after, titles, labels, legend, orientation of the data, language, colours | xy, time series and gantt, chosen tables or columns: Confluence draws them. 3D, opacity, exploded parts, width, picture format, background, border, bounds, ticks, angles and the label of a part: how Confluence paints its picture, and Jirst has its own way. `country` and `forgive`: the table itself tells. Attachments: they save that picture |
 | `insert-the-jira-issues-macro` | lists of today and of before, by query or filter, columns, one work item with or without its summary, a count with a link | inserting, choosing columns and a new work item from the editor: C36. The count view of today shows as a list |
 | `insert-the-jira-chart-macro` | the three charts with their fields, period, days, adding up, open work items, versions and rows | width, border and the text below the chart: a chart is as wide as the page, and its numbers are in it |
-| `insert-the-jira-timeline-macro` | the link that it is | the timeline in the page: C55 |
+| `insert-the-jira-timeline-macro` | the link that it is | the timeline in the page: see task 14 |
 | `use-gadgets-to-add-dynamic-content`, `add-the-activity-stream-gadget` | the name of the gadget and "Open in browser" | what it showed: Confluence gives an error since 2022, and dashboards have them |
 | `insert-the-junit-report-macro` | "The app that this is from isn't on this site any more" (C20) | the report: the macro is gone |
-| `use-macros-to-add-development-info-on-confluence-pages` | a list of the pages above | Assets: C55 |
+| `use-macros-to-add-development-info-on-confluence-pages` | a list of the pages above | Assets: see task 14 |
 
 Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in_two_languages`, `jql_with_current_user`, `lists_of_today`, `charts_of_work`, `goes_to_confluence`, `jira_space_you_cant_see` (nothing about it, not even a count; also in the window: `a_lost_space_of_jira`), `spoken` (a chart gives its values as a table; also in the window: `a_chart_as_table`), `queries_from_an_address`, `jira_that_is_unreadable`, `an_old_result_about_jira`, `a_search_behind_the_page`, `a_high_chart_with_the_keyboard`, `large_numbers_next_to_bars`, `a_wide_list_shows_that_it_scrolls`, `one_failed_read_of_jira`, `legend_beside_a_chart`.
 
@@ -721,18 +721,45 @@ Tests: `person_with_their_work`, `person_without_email`, `group_you_may_not_see`
 
 ### Task 14: Smart links, embeds and macros with files (C55)
 
-**Files:** Create `crates/app/src/wiki/{embeds.rs,macros/files.rs}`, `crates/core/src/wiki/{smart_links.rs,macros/files.rs}`.
+**Files:** Create `crates/core/src/wiki/macros/{files,links}.rs`, `crates/app/src/wiki/macros/{files,links}.rs`. An embed of a page is in `reuse.rs`, because it is an include in a frame.
 
 **Behaviour**
-- **Smart links:** a link to a page, work item, space, database or file shows its title and icon from the copy, as text, card or embed. An embed of a page shows its text in a frame, a work item its card. To elsewhere: the title that is in the document, else the address.
-- **Web pages, YouTube and others:** a box with the address and "Open in browser". Nothing loads by itself.
-- The macros `attachments`, `gallery`, `viewpdf`, `viewxls`, `viewdoc`, `viewppt`, `multimedia`, `space-attachments`, `widget`, `iframe`, `google-drive-…`: a list or grid of files, or the box.
+- **Smart links:** a link in a line shows the title from the copy, as before. A card has the icon, title, kind, space, last change and first words. For a work item it has its key, name, status, type and who does it.
+- An embed of a page or blog post shows its text in a frame, at most 60 blocks. An embed of anything else, of an older version, of the page itself, or in another page is a card. So nothing draws without an end.
+- What isn't in the copy says "Jirst doesn't have what this link goes to, or you can't see it", without the address, because that can have the title in it.
+- **Web pages, YouTube and others:** a box with the name of the site, the address and "Open in browser". Nothing loads by itself. Cards to elsewhere, `widget`, `iframe` and the macros of Google Drive all use it. Only `http` and `https` open.
+- `attachments` and `space-attachments` are a table that sorts by its headings, 20 rows to a page. Pressing a name opens the file. The button below it goes to the list of files (C32), where someone adds, renames, labels, deletes and saves them, and filters those of a space.
+- `gallery` is a grid with the comments below the pictures. It is one Tab stop with arrows, and a picture opens large with the others around it. It shows 24 at first, because Confluence only gives whole pictures, and an icon for one of more than 10 MB.
+- `viewpdf`, `viewdoc`, `viewxls`, `viewppt`, `view-file` and `multimedia` show their file as a file in the text does: a film with a frame of it, the others with their name and "Open".
+- What waits to be sent counts: a new file, another name, a deleted one.
+- Labels of files don't come with sync, and sync doesn't hear that one changed. A macro that shows them or filters by them asks each time the page comes on the screen, and again after that page changed. Without an answer, or with one that lacks a new file, it asks again after 30 seconds and then twice as long each time, six times in all. It starts over when the connection is back. Until then it says what it doesn't know.
 
-- **With C17:** the page shows smart links and embeds.
+**Public:** `Out::{Gallery, Web, Link}`, `Table::files`, `Around::labels_of`, `Open::InGallery`. `Macros::card` gets whether it is an embed.
 
-**Help** (`get-started-with-smart-link-embeds`, `what-data-is-sent-and-received-when-pasting-a-smart-link`, and the pages of these macros).
+**Measured** on 2026-12-28 in the space C55, one macro of a kind at a time: see `confluence.md`. `files_macro_with_patterns`, `files_of_a_space` and `galleries` have the same files and answers. The order of the files is Confluence's, also where the help says something else.
 
-Tests: `embed_of_a_restricted_page`, `embed_in_an_embed` (one deep), `title_from_the_copy`, `nothing_loads_by_itself` (no request to another host), `files_macro_with_patterns`, `keyboard`, `spoken`.
+**Help**, read on 2026-12-28.
+
+| Page | Built | Left out, and why |
+|---|---|---|
+| `get-started-with-smart-link-embeds` | a smart link in the content tree: making one (C29), its page with the address and "Open link" (C17) | playing or previewing what it goes to: it would load another site |
+| `what-data-is-sent-and-received-when-pasting-a-smart-link` | the title when the link goes to this site | everything about other sites: Jirst sends them nothing. A card with its own title can't be saved, so the address is all that a page has |
+| `insert-the-attachments-macro` | patterns, labels, order, another page, and the form | uploading, labels, deleting, previews and "download all" in the macro itself: the button goes to the list that has them. Older versions are there too, and a line says so. The number of rows: its name in the page isn't documented |
+| `insert-the-gallery-macro` | all choices | inserting: Confluence is removing it |
+| `insert-the-space-attachments-macro` | the space and the list | the filters in the page: they are behind the button. Inserting: as for the gallery |
+| `insert-the-pdf-macro`, `insert-microsoft-office-macros` | the file and its page | what is in the file: it opens in the program for it. Inserting: Confluence is removing them, except Excel, and a file goes in the text itself (C38) |
+| `insert-the-multimedia-macro` | the film with its size in pixels | starting by itself, sizes in percent |
+| `insert-the-widget-connector-macro`, `insert-the-iframe-macro` | the box and the forms | the page itself, so its size, border and scrolling do nothing here |
+| `insert-the-google-drive-macro` | the box | the document, and signing in to Google |
+| `use-macros-to-add-visuals-and-images-to-confluence-pages` | a list of pages | carousel, cards and roadmap planner: their parameters aren't documented |
+| `use-macros-to-include-media-on-confluence-pages`, `use-macros-to-add-development-info-on-confluence-pages` | lists of pages | Assets: the test site has none, so its list is a link |
+| `insert-the-jira-timeline-macro` | the box with its address | the timeline in the page: that screen needs its board, filters and keys around it |
+
+An icon in front of a link in a line is left out: a line of text can't have a picture in it.
+
+Comments show smart links, cards and embeds in the same way. The name in "changed on 3 Dec by Kim" of a card is only words, without the card of C54.
+
+Tests, in the core: `embed_of_a_restricted_page`, `embed_in_an_embed`, `title_from_the_copy`, `nothing_loads_by_itself`, `files_macro_with_patterns`, `files_of_a_space`, `labels_that_nobody_asked_for`, `a_file_that_waits`, `galleries`, `one_file`. In the window: `a_gallery_with_the_keyboard`, `files_of_a_page`, `labels_from_elsewhere`, `cards`, `cards_in_a_comment`, `a_card_in_columns`. What a screen reader hears is in all of these.
 
 ### Task 15: Task and decision reports, and synced blocks (C56)
 

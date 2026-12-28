@@ -79,6 +79,7 @@ impl MacroView {
                 .gap_1()
                 .child(self.note("nothing", table.empty, cx))
                 .children(table.gaps.map(|it| self.note("gaps", it, cx)))
+                .children(table.files.map(|of| self.all_files(of, cx)))
                 .into_any_element();
         }
         let roles = cx.roles();
@@ -245,6 +246,7 @@ impl MacroView {
             .children(pager)
             .children(table.more.then(|| self.find_more(table, cx)))
             .children(table.gaps.map(|it| self.note("gaps", it, cx)))
+            .children(table.files.map(|of| self.all_files(of, cx)))
             .into_any_element()
     }
 

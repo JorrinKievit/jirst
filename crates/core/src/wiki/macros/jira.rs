@@ -174,7 +174,9 @@ pub enum Work {
 
 /// Whether a macro is about work items, so that news from Jira changes it.
 pub fn is_about_work(it: &Macro) -> bool {
-    it.app == LIST || it.app == super::CORE && matches!(&*it.key, "jira" | "jirachart")
+    it.app == LIST
+        || super::links::is_item(it)
+        || it.app == super::CORE && matches!(&*it.key, "jira" | "jirachart")
 }
 
 /// Whether it is a list of today. Confluence can't say what is in one, only its own page can.

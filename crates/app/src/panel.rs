@@ -1132,7 +1132,9 @@ impl Panel {
             // Only a page has these.
             rich_text::Open::Comments(_) | rich_text::Open::Person(_) => {}
             rich_text::Open::Browser(url) => cx.open_url(url.as_ref().unwrap_or(&self.url())),
-            rich_text::Open::Media(media) => self.open_media(media, window, cx),
+            rich_text::Open::Media(media) | rich_text::Open::InGallery(media, _) => {
+                self.open_media(media, window, cx)
+            }
             rich_text::Open::Link(url) | rich_text::Open::FalseLink(url) => {
                 match search::read(url, &self.session.credentials.site) {
                     Typed::Key(key, part) => self.open_key(key, part, url.clone(), cx),

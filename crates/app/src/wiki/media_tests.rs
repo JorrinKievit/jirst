@@ -47,6 +47,8 @@ pub(super) struct Fake {
     /// By the id of the file.
     pub versions: Mutex<HashMap<String, Vec<FileVersion>>>,
     pub labels: Mutex<FileLabels>,
+    /// How often someone asked for those.
+    pub label_asks: Mutex<usize>,
 }
 
 impl Fake {
@@ -98,6 +100,7 @@ impl AskFiles for Fake {
     }
 
     fn labels(&self, _: Result<u64, &str>) -> Result<FileLabels, Asked> {
+        *self.label_asks.lock().unwrap() += 1;
         match self.trouble.lock().unwrap().clone() {
             Some(why) => Err(why),
             None => Ok(self.labels.lock().unwrap().clone()),

@@ -100,6 +100,12 @@ impl Rows {
         self.all.get(at).map(|it| &it.1)
     }
 
+    /// Tab goes to this one from now on, or to the last. Gives what to focus for that.
+    pub fn go_to(&mut self, at: usize) -> Option<FocusHandle> {
+        self.at = at.min(self.all.len().checked_sub(1)?);
+        self.focus(self.at).cloned()
+    }
+
     /// Whether the key was for this list.
     pub fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
         let now = self.all.iter().position(|it| it.1.is_focused(window));

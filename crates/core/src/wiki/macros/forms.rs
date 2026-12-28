@@ -4,7 +4,10 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{About, CORE, Group, Param, ParamKind as Is, conditions, known, param, params::since};
+use super::{
+    About, CORE, Group, Param, ParamKind as Is, conditions, files::WIDGET, known, param,
+    params::since,
+};
 use crate::adf::Macro;
 use crate::wiki::links::named;
 
@@ -105,11 +108,11 @@ const OFFERS: &[(&str, &str, &str, bool)] = &[
         "1",
         false,
     ),
+    ("iframe", "Shows a web page in this one", "1", false),
+    ("attachments", "The files of a page as a table", "1", false),
 ];
 
 /// These have a form, but Jirst has Confluence work them out.
-// ponytail: C55 can put `widget` in `known()`. Then it goes from here, because `about` looks
-// there first.
 const MORE: &[About] = &[
     About {
         key: "contributors-summary",
@@ -177,20 +180,8 @@ const MORE: &[About] = &[
         params: &[param("groups", "Groups, or * for all", Is::Text).required()],
         can_insert: true,
     },
-    About {
-        key: WIDGET,
-        name: "Video or post",
-        group: Group::Content,
-        params: &[
-            param("url", "Address", Is::Text).required(),
-            param("width", "Width in pixels", Is::Text).or("400"),
-            param("height", "Height in pixels", Is::Text).or("300"),
-        ],
-        can_insert: true,
-    },
 ];
 
-const WIDGET: &str = "widget";
 const BY_LABEL: &str = "contentbylabel";
 const REPORT: &str = "detailssummary";
 /// These find their content with CQL.

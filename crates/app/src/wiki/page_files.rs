@@ -73,7 +73,7 @@ use crate::{
 const ROW: Pixels = px(56.);
 const VERSION: Pixels = px(36.);
 /// Confluence gives a picture only as a whole, so a larger one has no small picture in the list.
-const MOST_FOR_PREVIEW: u64 = 10 * 1024 * 1024;
+pub(super) const MOST_FOR_PREVIEW: u64 = 10 * 1024 * 1024;
 pub(super) const NOT_ALLOWED: &str = "Confluence doesn't allow you to add files here";
 const NO_PAGE: &str = "Open a page first to add this";
 pub(super) const DROP: &str = "Drop to add to this page";
