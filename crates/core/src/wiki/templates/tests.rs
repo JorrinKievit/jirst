@@ -36,6 +36,7 @@ const DECLARED: &str = r#"<at:declarations><at:string at:name="who" /><at:textar
 
 #[test]
 fn recorded_blueprints() {
+    // The markup is what came. The words are made up.
     let json: Value = serde_json::from_str(include_str!("recorded.json")).unwrap();
     let listed = read(&json).unwrap();
     assert_eq!(listed.unreadable, 0);

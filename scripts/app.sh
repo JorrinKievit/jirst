@@ -87,7 +87,7 @@ login) # the token stays out of command lines, output and pictures
       { echo "$1 can't be filled in: is this the sign-in screen?" >&2; exit 1; }
     { echo 'key ctrl-a'; echo "type $2"; } | "$here/scripts/app.sh" do "$name" >/dev/null || { echo "typing in $1 failed" >&2; exit 1; }
   }
-  field site example.atlassian.net
+  field site "$(t test-site)"
   field email "$(t test-email)"
   field token "$(t test-token)"
   "$here/scripts/app.sh" do "$name" <<<$'click id:sign-in\nwait 8000' ;;

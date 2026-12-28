@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Calls the Jira test site, and only that one. The token can open other sites too.
+# Calls the Jira test site, and only that one. Its address, email and token are in ~/.config/jirst. The token can open other sites too.
 # Usage: scripts/test-jira.sh GET '/rest/api/3/myself'
 #        scripts/test-jira.sh POST '/rest/api/3/issue' '{"fields":{}}'
 #        scripts/test-jira.sh POST '/rest/api/3/issue/AB-1/attachments' @photo.png
@@ -28,6 +28,7 @@ dead)
   trap 'rm -rf "$temp"' EXIT
   echo nobody@example.com >"$temp/test-email"
   echo wrong >"$temp/test-token"
+  cp "${JIRST_TEST_DIR:-$HOME/.config/jirst}/test-site" "$temp/"
   JIRST_TEST_HEADERS=1 JIRST_TEST_DIR=$temp "$0" "${@:2}"
   exit ;;
 esac
@@ -46,7 +47,7 @@ answer=$(mktemp)
 trap 'rm -f "$answer"' EXIT
 # The login goes in through stdin, so it never shows up in the process list.
 printf 'user = "%s:%s"\n' "$(tr -d '\r\n' <"$dir/test-email")" "$(tr -d '\r\n' <"$dir/test-token")" |
-  curl --config - "${args[@]}" "https://example.atlassian.net$path" >"$answer" || code=$?
+  curl --config - "${args[@]}" "https://$(tr -d '\r\n' <"$dir/test-site")$path" >"$answer" || code=$?
 if [[ $filter && ! ${code-} ]]; then jq -r "$filter" "$answer"
 elif [[ $filter ]]; then cat "$answer" >&2
 else cat "$answer"; fi

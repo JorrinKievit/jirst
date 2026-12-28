@@ -15,7 +15,7 @@ The owner wants Jirst to be pretty, built with Emil Kowalski's design skills. Ji
 
 ## Which design skill
 
-They are in `.agents/skills`. Read one at the moment you need it. Some can only be started by a person: read their `SKILL.md`. They are written for the web, so apply the idea: theme values for CSS variables, `Animation` and `SpringAnimation` for transitions, `virtual_list` for virtualization. Where a skill says to ask the user, decide yourself and write the choice and reason in DESIGN.md. When the owner corrects something, `emil-learn-taste` records it there. They are paid course material: before this repo goes public they have to go, from its history too.
+They are paid course material, so they are in your own skills folder and never in this repo. Without them, DESIGN.md and this page are enough. Read one at the moment you need it. Some can only be started by a person: read their `SKILL.md`. They are written for the web, so apply the idea: theme values for CSS variables, `Animation` and `SpringAnimation` for transitions, `virtual_list` for virtualization. Where a skill says to ask the user, decide yourself and write the choice and reason in DESIGN.md. When the owner corrects something, `emil-learn-taste` records it there.
 
 | When | Skills |
 |---|---|

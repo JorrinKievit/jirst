@@ -19,7 +19,7 @@ steps, such as "C09 ". What starts with that is removed afterwards.
 import base64, json, os, pathlib, re, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(__file__).parent.parent
-SITE = "https://example.atlassian.net"
+SITE = "https://" + pathlib.Path("~/.config/jirst/test-site").expanduser().read_text().strip()
 BORING = {"_expandable", "ncsStepVersion", "editui", "edituiv2", "tinyui", "self", "ari", "context",
           "base64EncodedAri", "macroRenderedOutput", "friendlyWhen", "by", "elapsedTime", "history", "extensions",
           "friendlyLastModified", "_parentId",

@@ -313,7 +313,7 @@ impl Client {
 
 - [x] **Step 6: Compare with Jira.** `compare_jql.rs` makes a copy in a temporary folder, as `copy_site.rs` does, and only reads from Jira. For every query of `answers_like_jira`, every saved filter, sub-filter and custom filter on the site, it asks `jql/match` about up to 200 work items: 50 ids and 10 queries per request, waiting when Jira says so. It puts the signed-in account in place of the made-up person. It prints per query "same", "goes to Jira", or the number of differences, never keys or text from Jira. It exits with an error if there is a difference, or if a query of `answers_like_jira` that we answer in the test goes to Jira here.
 
-Run: `JIRST_SITE=example JIRST_EMAIL="$(cat ~/.config/jirst/test-email)" JIRST_TOKEN_FILE=~/.config/jirst/test-token cargo run -p jirst-core --example compare_jql`. Expected: no differences.
+Run: `JIRST_SITE="$(cat ~/.config/jirst/test-site)" JIRST_EMAIL="$(cat ~/.config/jirst/test-email)" JIRST_TOKEN_FILE=~/.config/jirst/test-token cargo run -p jirst-core --example compare_jql`. Expected: no differences.
 
 - [x] **Step 7: Measure.** `cargo bench` isn't set up and isn't needed: an ignored test `ten_thousand_in_time` matches and sorts 10,000 generated work items with a query of five clauses. Run with `--release -- --ignored`. Expected: under 5 ms.
 

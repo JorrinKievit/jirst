@@ -2,7 +2,7 @@
 
 Agents build this without the owner. An **orchestrator** thread hands out **blocks** from its queue, and each **worker** thread builds one. On 2026-12-24 the owner asked to be asked as little as possible, so launching worker threads, merging to `main` and approving designs need no permission.
 
-If `~/jirst/STOP` exists, stop here: that is the owner's brake.
+If `STOP` in the main checkout exists, stop here: that is the owner's brake.
 
 ## Your role
 
@@ -20,10 +20,10 @@ They say how a swarm works in any project. This page has what is only true here.
 
 ## Orchestrators
 
-| Queue | Blocks | Thread |
-|---|---|---|
-| [blocks.md](blocks.md) | B, for Jira |  |
-| [confluence-blocks.md](confluence-blocks.md) | C, for Confluence |  |
+| Queue | Blocks |
+|---|---|
+| [blocks.md](blocks.md) | B, for Jira |
+| [confluence-blocks.md](confluence-blocks.md) | C, for Confluence |
 
 Each looks after its own queue. Together they have at most five blocks `busy` or in `review`, because they share this computer and two accounts. The owner chose five on 2026-12-27: with eight, checks were slow and finished blocks waited hours to land.
 
@@ -43,7 +43,7 @@ What each queue works towards: every row of the [feature map](feature-map.md) ou
 
 - **Jira and Confluence:** only the test site, only through `scripts/test-jira.sh` or Jirst itself signed in there. The owner's work site is for the owner. Make your own test data, label it with your block id, and change or delete only what carries your label. Don't invite anyone.
 - **The test login** is in `~/.config/jirst`. It stays out of the repo, logs, screenshots, task texts and command lines.
-- **Accounts and publishing:** the GitHub repo stays private. No releases, no paid services, no posts anywhere.
+- **Accounts and publishing:** the repo is open source, so nothing about the owner, their work or their computer goes in, and no paid material. Only the owner publishes a release. No paid services, no posts anywhere.
 - **The computer:** stay in your worktree, `%USERPROFILE%\jirst-build` and `%USERPROFILE%\Jirst`. New system software is for the owner. The owner is using this computer: open test windows without taking focus and close them.
 - **Mac builds** run on GitHub once a week, because they use up free minutes ten times as fast.
 
