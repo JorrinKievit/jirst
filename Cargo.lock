@@ -4209,6 +4209,7 @@ dependencies = [
  "qrcode",
  "quick-xml",
  "regex",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

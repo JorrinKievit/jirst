@@ -719,6 +719,13 @@ fn steps_by_name() {
             update(&mut db, &NEW).unwrap();
             assert_eq!(columns(&db), 4);
         }
+        // What it was before the last change, with what was written until then.
+        let old = key.connect(&dir.path().join("a.db-before-update")).unwrap();
+        assert_eq!(columns(&old), if first.is_some() { 3 } else { 2 });
+        let kept: i64 = old
+            .query_row("SELECT x FROM a", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
         let kept: i64 = db
             .query_row("SELECT x FROM a", [], |row| row.get(0))
             .unwrap();

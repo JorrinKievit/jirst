@@ -269,7 +269,7 @@ pub fn sign_out(dir: &Path, secrets: &dyn Secrets, session: Session) -> Result<(
 
 /// Deletes one encrypted file, so it can be made again.
 pub fn delete_copy(db_path: &Path) -> io::Result<()> {
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm", crate::store::OLD_LAYOUT] {
         let mut path = db_path.as_os_str().to_owned();
         path.push(suffix);
         delete_file(Path::new(&path))?;

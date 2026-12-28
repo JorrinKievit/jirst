@@ -384,6 +384,28 @@ pub(crate) fn wait_for_others(db: &mut Connection) -> rusqlite::Result<()> {
     }))
 }
 
+/// What a file with an older layout is called, next to the one that has the new layout.
+pub(crate) const OLD_LAYOUT: &str = "-before-update";
+
+/// Copies the file before its layout changes, because an older Jirst can't open it after that.
+/// `change` is what holds others off, and has done nothing yet. [`empty_the_log`] comes first.
+///
+/// Without room on the disk there is no copy, and Jirst goes on: the change happens as a whole or
+/// not at all.
+pub(crate) fn keep_old(change: &Connection) {
+    if let Some(path) = change.path().filter(|it| !it.is_empty()) {
+        let old = format!("{path}{OLD_LAYOUT}");
+        if std::fs::copy(path, &old).is_err() {
+            let _ = std::fs::remove_file(&old);
+        }
+    }
+}
+
+/// Puts everything that was written in the file itself.
+pub(crate) fn empty_the_log(db: &Connection) -> rusqlite::Result<()> {
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+}
+
 /// Has readers go on while someone writes.
 pub(crate) fn keep_a_log(db: &Connection) -> rusqlite::Result<()> {
     // SQLite doesn't ask the busy handler here when two connections open a new file at once.
@@ -448,9 +470,13 @@ impl Store {
         keep_a_log(&db)?;
         db.execute_batch(EVERY_COMMIT)?;
         if found < LAYOUT {
+            empty_the_log(&db)?;
             let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Read again, because another connection can have done it in the meantime.
             let found = layout(&change)?;
+            if (1..LAYOUT).contains(&found) {
+                keep_old(&change);
+            }
             if found < 1 {
                 change.execute_batch(LAYOUT_1)?;
             }
@@ -1958,6 +1984,24 @@ mod tests {
             .db
             .pragma_query_value(None, "user_version", |row| row.get(0));
         assert_eq!(layout, Ok(LAYOUT));
+
+        // The old one is still there, and goes when someone signs out.
+        let kept = dir.path().join("copy.db-before-update");
+        let old = key.connect(&kept).unwrap();
+        let layout = |db: &Connection| -> i64 {
+            db.pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(layout(&old), 3);
+        let mut same = everything(&old);
+        same.retain(|(name, _)| name != "facts");
+        assert_eq!(same, before);
+        drop((old, store));
+        // Opening it again changes nothing, so the copy stays the old one.
+        drop(Store::open(&path, &key).unwrap());
+        assert_eq!(layout(&key.connect(&kept).unwrap()), 3);
+        crate::session::delete_copy(&path).unwrap();
+        assert!(!kept.exists());
     }
 
     /// Every table with its rows.

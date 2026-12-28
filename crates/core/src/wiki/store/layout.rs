@@ -9,7 +9,7 @@ use super::{
     batch, comments, content, databases, drafts, edits, files, links, macros, new, notices, parts,
     people, progress, settings, spaces, tasks, templates, tree_edits,
 };
-use crate::store::{EVERY_COMMIT, StoreError, begin, keep_a_log};
+use crate::store::{EVERY_COMMIT, StoreError, begin, empty_the_log, keep_a_log, keep_old};
 
 /// The tables of one feature, and what happens to them.
 #[derive(Clone, Copy)]
@@ -65,10 +65,14 @@ pub(super) fn update(db: &mut Connection, features: &[Feature]) -> Result<(), St
     if done.len() == known.len() {
         return Ok(());
     }
+    empty_the_log(db)?;
     let change = begin(db)?;
     change.execute_batch("CREATE TABLE IF NOT EXISTS layout (name TEXT PRIMARY KEY)")?;
     // Read again, because another connection can have done it in the meantime.
     let done = steps_done(&change)?;
+    if !done.is_empty() && done.len() < known.len() {
+        keep_old(&change);
+    }
     for (name, sql) in steps().filter(|(name, _)| !done.contains(*name)) {
         change.execute_batch(sql)?;
         change.execute("INSERT INTO layout VALUES (?1)", [name])?;
