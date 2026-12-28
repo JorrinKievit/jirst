@@ -816,6 +816,12 @@ impl SpacesView {
                 false,
             ))
             .child(view("spaces-as-list", IconName::List, "Show as list", true));
+        let create = Button::new("create-space")
+            .icon(IconName::Plus)
+            .label("Create space")
+            .on_click(cx.listener(|this, _, window, cx| {
+                with_shell(&this.shell, Shell::create_space, window, cx);
+            }));
         h_flex()
             .flex_shrink_0()
             .px_4()
@@ -826,6 +832,7 @@ impl SpacesView {
             // Gives way in a small window, so the spaces stay in their place.
             .child(div().min_w_0().max_w(px(240.)).child(categories))
             .child(views)
+            .child(div().flex_shrink_0().child(create))
     }
 
     /// What a screen reader says after a filter.

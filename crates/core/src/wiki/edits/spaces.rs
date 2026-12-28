@@ -41,6 +41,27 @@ pub struct NewSpace {
     pub private: bool,
 }
 
+impl NewSpace {
+    fn making(&self) -> Result<Making, NotNow> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(NotNow::NoName);
+        }
+        let key = self.key.as_deref().map(str::trim).unwrap_or_default();
+        if let Some(sign) = key.chars().find(|it| !it.is_ascii_alphanumeric()) {
+            return Err(NotNow::InKey(sign));
+        }
+        Ok(Making {
+            name: name.into(),
+            description: self.description.trim().into(),
+            private: self.private,
+            key: Some(key.to_string()).filter(|it| !it.is_empty()),
+            picked: false,
+            taken: Vec::new(),
+        })
+    }
+}
+
 /// What of a space gets another value.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SpaceChange {
@@ -59,26 +80,37 @@ impl Store {
         new: &NewSpace,
         now: DateTime<Utc>,
     ) -> Result<Result<u64, NotNow>, StoreError> {
-        let name = new.name.trim();
-        if name.is_empty() {
-            return Ok(Err(NotNow::NoName));
-        }
-        let key = new.key.as_deref().map(str::trim).unwrap_or_default();
-        if let Some(sign) = key.chars().find(|it| !it.is_ascii_alphanumeric()) {
-            return Ok(Err(NotNow::InKey(sign)));
-        }
-        let data = json!(Making {
-            name: name.into(),
-            description: new.description.trim().into(),
-            private: new.private,
-            key: Some(key.to_string()).filter(|it| !it.is_empty()),
-            picked: false,
-            taken: Vec::new(),
-        });
+        let data = match new.making() {
+            Ok(making) => json!(making),
+            Err(why) => return Ok(Err(why)),
+        };
         let (id, change) = (new_id(), self.change()?);
         rows::insert(&change, id, (MAKE_SPACE, ""), &data, now)?;
         change.commit()?;
         Ok(Ok(id))
+    }
+
+    /// Tries a space that Confluence refused again, with this in it. It stays the same edit, so there
+    /// is never a second space, and what waits for it stays. Only while it is refused.
+    pub fn make_space_again(
+        &mut self,
+        edit: i64,
+        new: &NewSpace,
+    ) -> Result<Result<u64, NotNow>, StoreError> {
+        let making = match new.making() {
+            Ok(making) => making,
+            Err(why) => return Ok(Err(why)),
+        };
+        let change = self.change()?;
+        let old = rows::edit(&change, edit)?
+            .filter(|it| it.step == MAKE_SPACE && matches!(it.state, super::WikiState::Refused(_)));
+        let Some(old) = old else {
+            return Ok(Err(NotNow::NotRefused));
+        };
+        rows::set_data(&change, edit, &json!(making))?;
+        rows::set_state(&change, edit, &super::WikiState::Waiting)?;
+        change.commit()?;
+        Ok(Ok(old.content))
     }
 
     pub fn change_space(

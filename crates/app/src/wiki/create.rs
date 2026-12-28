@@ -153,7 +153,7 @@ fn menu(menu: PopupMenu, below: &Below, has_all: bool, shell: &WeakEntity<Shell>
     let all = all.filter(|it| has_all || !it.in_browser() && *it != What::BlogPost);
     let all = all.filter(|it| below.space.may_make(it.kind()));
     let mut had_browser = false;
-    all.fold(menu, |menu, what| {
+    let menu = all.fold(menu, |menu, what| {
         let menu = match what.in_browser() && !std::mem::replace(&mut had_browser, true) {
             true => menu.separator(),
             false => menu,
@@ -173,7 +173,15 @@ fn menu(menu: PopupMenu, below: &Below, has_all: bool, shell: &WeakEntity<Shell>
                 cx,
             );
         }))
-    })
+    });
+    if !has_all {
+        return menu;
+    }
+    let shell = shell.clone();
+    let space = PopupMenuItem::new("Space…").icon(IconName::LayoutGrid);
+    menu.separator().item(space.on_click(move |_, window, cx| {
+        with_shell(&shell, Shell::create_space, window, cx);
+    }))
 }
 
 /// A plus that opens that menu. For the head of the tree.
@@ -634,9 +642,17 @@ impl Shell {
 }
 
 pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
-    let is_here = shell.screens.side() == Side::Confluence;
-    let Some(below) = shell.below_here(cx).filter(|_| is_here) else {
+    if shell.screens.side() != Side::Confluence {
         return Vec::new();
+    }
+    let space = Command {
+        name: "Create space".into(),
+        icon: IconName::LayoutGrid,
+        keys: None,
+        run: Shell::create_space,
+    };
+    let Some(below) = shell.below_here(cx) else {
+        return vec![space];
     };
     type Run = fn(&mut Shell, &mut Window, &mut Context<Shell>);
     let run = |what: What| -> Run {
@@ -674,5 +690,5 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
         },
         run: run(what),
     });
-    all.collect()
+    all.chain([space]).collect()
 }

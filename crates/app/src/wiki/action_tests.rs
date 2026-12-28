@@ -11,7 +11,7 @@ use jirst_core::adf::Width;
 use jirst_core::wiki::{
     Access, Allowed, Asked, Content, Extras, Kind, Limits, PageStatus, Principal, Restrictions,
     Text, Watched, WikiEvent,
-    calls::{classification::Level, states::Choices},
+    calls::{classification::Level, space_people::SpacePeople, spaces::Theme, states::Choices},
     edits::{Audience, Weighing, Why, WikiEdit, WikiState},
 };
 
@@ -35,14 +35,17 @@ const ME: &str = "70121:sam";
 /// What Confluence would say.
 #[derive(Default)]
 pub(super) struct Made {
-    watchers: Vec<String>,
-    restrictions: Restrictions,
-    level: Option<Level>,
-    asked: Mutex<Vec<String>>,
+    pub watchers: Vec<String>,
+    pub restrictions: Restrictions,
+    pub level: Option<Level>,
+    pub asked: Mutex<Vec<String>>,
     /// Who can see something after any change in the tree.
     pub audience: Mutex<Vec<Audience>>,
     /// Without it there is no connection.
     pub trash: Mutex<Option<Vec<Content>>>,
+    /// Without it there is no connection.
+    pub people: Mutex<Option<SpacePeople>>,
+    pub themes: Vec<Theme>,
 }
 
 fn status(name: &str) -> PageStatus {
@@ -113,6 +116,22 @@ impl AskAround for Made {
 
     fn trash(&self, _: u64) -> Result<Vec<Content>, Asked> {
         self.trash.lock().unwrap().clone().ok_or(Asked::Offline)
+    }
+
+    fn space_people(&self, _: u64) -> Result<SpacePeople, Asked> {
+        self.people.lock().unwrap().clone().ok_or(Asked::Offline)
+    }
+
+    fn space_level(&self, _: u64) -> Result<Level, Asked> {
+        self.level.clone().ok_or(Asked::Gone)
+    }
+
+    fn themes(&self) -> Result<Vec<Theme>, Asked> {
+        Ok(self.themes.clone())
+    }
+
+    fn theme(&self, _: &str) -> Result<Option<String>, Asked> {
+        Ok(None)
     }
 }
 

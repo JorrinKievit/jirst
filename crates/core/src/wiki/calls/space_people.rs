@@ -49,7 +49,7 @@ impl Member {
         format!("{kind}:{id}")
     }
 
-    pub(crate) fn read(key: &str) -> Option<Member> {
+    pub fn read(key: &str) -> Option<Member> {
         let (kind, id) = key.split_once(':')?;
         Member::from_parts(kind, id.into())
     }
@@ -115,7 +115,8 @@ impl SpacePeople {
         all.any(|it| it.is_someone && self.is_administrator(Some(&it.role)))
     }
 
-    pub(crate) fn set(&mut self, who: &Member, role: Option<&str>) {
+    /// As it is after someone got this role, or lost theirs.
+    pub fn set(&mut self, who: &Member, role: Option<&str>) {
         let Some(role) = role else {
             return self.all.retain(|it| it.who != *who);
         };

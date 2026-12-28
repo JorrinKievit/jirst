@@ -38,6 +38,7 @@ use super::{
     links::{How, Link, with_shell},
     page::Where,
     space::{self, COPYING, GONE, Part, SpaceView, message, top_row},
+    space_settings::SettingsView,
     spaces::SpacesView,
     trash::TrashView,
     tree::{letters, lock},
@@ -843,6 +844,9 @@ impl Shell {
         for trash in self.screens.all::<TrashView>() {
             trash.update(cx, |it, cx| it.hear(event, cx));
         }
+        for settings in self.screens.all::<SettingsView>() {
+            settings.update(cx, |it, cx| it.hear(event, cx));
+        }
         if let Some(space) = shown.and_then(|it| it.clone().downcast::<SpaceView>().ok()) {
             space.update(cx, |it, cx| it.hear(event, cx));
         }
@@ -860,6 +864,9 @@ impl Shell {
         }
         if let Ok(trash) = view.clone().downcast::<TrashView>() {
             return Some(trash.read(cx).focus());
+        }
+        if let Ok(settings) = view.clone().downcast::<SettingsView>() {
+            return Some(settings.read(cx).focus());
         }
         let list = view.downcast::<SpacesView>().ok()?;
         let list = list.read(cx);

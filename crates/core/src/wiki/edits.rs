@@ -621,6 +621,9 @@ pub enum NotNow {
     NotALink,
     #[error("Give this space a name first")]
     NoName,
+    /// Confluence has the new space by now, is making it, or someone took it back.
+    #[error("This new space isn't waiting for another try any more. Look in the list of spaces")]
+    NotRefused,
     #[error("A key has only letters without accents and digits, and not {0}")]
     InKey(char),
     #[error("Publish this page first")]

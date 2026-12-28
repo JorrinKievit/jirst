@@ -133,6 +133,35 @@ fn space_that_cannot_be() {
     assert_eq!(p.states(), [WikiState::Refused(Why::NoSpaces)]);
 }
 
+/// Another key makes one space, also when the refused one went on by itself meanwhile.
+#[test]
+fn make_a_refused_space_again() {
+    let mut p = page(&["a"]);
+    let count = p.spaces_there().len();
+    let with = |key: &str| NewSpace {
+        key: Some(key.into()),
+        ..named("Plans")
+    };
+    let was = p.make(&with("ab"));
+    p.send();
+    assert_eq!(p.states(), [WikiState::Refused(Why::KeyTaken)]);
+    let edit = p.store().edits().unwrap()[0].id;
+    let again = p.store().make_space_again(edit, &with("a-b")).unwrap();
+    assert_eq!(again, Err(NotNow::InKey('-')));
+    let again = p.store().make_space_again(edit, &with("PLN")).unwrap();
+    assert_eq!(again, Ok(was));
+    // It waits now, and nobody can change it a second time.
+    let again = p.store().make_space_again(edit, &with("PLX")).unwrap();
+    assert_eq!(again, Err(NotNow::NotRefused));
+    p.send();
+    assert_eq!(p.states(), []);
+    let again = p.store().make_space_again(edit, &with("PLX")).unwrap();
+    assert_eq!(again, Err(NotNow::NotRefused));
+    assert_eq!(p.spaces_there().len(), count + 1);
+    let id = p.store().real_id(was).unwrap();
+    assert_eq!(p.store().space(id).unwrap().unwrap().key, "PLN");
+}
+
 /// A space that this person can't see has the key.
 #[test]
 fn key_of_a_hidden_space() {

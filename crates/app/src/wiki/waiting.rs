@@ -79,6 +79,10 @@ pub fn read(store: &Store) -> Result<Vec<Row>, StoreError> {
             Some(page) => untitled(&page.title),
             None => match store.space(edit.content)? {
                 Some(space) => space.name.into(),
+                None if edit.step == "make space" => {
+                    let name = edit.data["name"].as_str().unwrap_or("Confluence");
+                    name.to_string().into()
+                }
                 None => "Confluence".into(),
             },
         };
@@ -295,13 +299,20 @@ impl Shell {
         let is_text = ["publish", "create"].contains(&&*edit.step);
         let comment = (edit.step == "comment").then(|| edit.about.parse().ok());
         let (comment, me) = (comment.flatten(), self.session().account.account_id.clone());
+        let dropped = self.wiki.dropped.clone();
         let act = move |store: &mut Store| {
+            let was_there = store.edit(id).ok().flatten().is_some();
             plainly(match comment {
                 // With what still waits behind it.
                 Some(comment) => store.delete_comment(comment, &me, Utc::now()),
                 None if is_text => store.back_to_draft(id),
                 None => store.drop_edit(id),
-            })
+            })?;
+            // Before any screen looks again. One that arrived just now wasn't taken back.
+            if was_there && let Ok(mut dropped) = dropped.lock() {
+                dropped.insert(id);
+            }
+            Ok(())
         };
         self.change_waiting(content, act, window, cx);
     }
@@ -340,6 +351,14 @@ impl Shell {
         if row.is_asked_there() {
             all.push(button("see-wiki-edit", "See what to do").on_click(on(Shell::open_waiting)));
             return all;
+        }
+        if edit.step == "make space" && matches!(edit.state, WikiState::Refused(_)) {
+            all.push(button("change-wiki-edit", "Change…").on_click(on(
+                |shell, row, window, cx| {
+                    shell.close_floating(window, cx);
+                    shell.change_new_space(row.edit.id, window, cx);
+                },
+            )));
         }
         let is_asking = edit.state == WikiState::Asks;
         let is_lockout = edit.state == WikiState::Refused(Why::LocksYouOut);

@@ -25,7 +25,10 @@ use jirst_core::{
     wiki::{Space, Store, WikiEvent},
 };
 
-use super::{copy::WikiCopy, links::with_shell, page::PageView, screens::WikiScreen};
+use super::{
+    copy::WikiCopy, links::with_shell, page::PageView, screens::WikiScreen,
+    space_settings::settings,
+};
 use crate::{
     palette::Command,
     screens::{Screen, Spot},
@@ -153,6 +156,11 @@ pub fn menu(menu: PopupMenu, about: &About, shell: &WeakEntity<Shell>) -> PopupM
     let menu = menu.item(item("Trash", IconName::Trash, |shell, id, window, cx| {
         shell.go(trash(id), window, cx);
     }));
+    let menu = menu.item(item(
+        "Space settings",
+        IconName::Settings,
+        |shell, id, window, cx| shell.go(settings(id), window, cx),
+    ));
     let Some(url) = about.url.clone() else {
         return menu;
     };
@@ -274,6 +282,8 @@ enum Why {
     Gone,
     NoOverview,
     Hidden,
+    /// Confluence made the space a moment ago.
+    Fresh,
     Unread,
 }
 
@@ -285,6 +295,7 @@ pub struct SpaceView {
     site: SiteUrl,
     space: Option<Space>,
     why: Why,
+    is_fresh: bool,
     /// Of the button, whichever it is.
     act: FocusHandle,
 }
@@ -294,6 +305,7 @@ impl SpaceView {
         let this = cx.weak_entity();
         let copy = shell.wiki.copy.clone();
         let site = shell.session().credentials.site.clone();
+        let is_fresh = shell.wiki.fresh.contains(&id);
         cx.new(|cx| {
             let mut view = SpaceView {
                 id,
@@ -302,6 +314,7 @@ impl SpaceView {
                 site,
                 space: None,
                 why: Why::Copying,
+                is_fresh,
                 act: cx.focus_handle(),
             };
             view.read(cx);
@@ -317,6 +330,7 @@ impl SpaceView {
             Ok(Some((space, is_copied))) => {
                 let home = space.as_ref().map(|it| it.home);
                 self.why = match home {
+                    Some(Some(_)) if self.is_fresh => Why::Fresh,
                     Some(None) => Why::NoOverview,
                     _ if !is_copied => Why::Copying,
                     None => Why::Gone,
@@ -352,8 +366,12 @@ impl Render for SpaceView {
             Why::Gone => GONE,
             Why::NoOverview => (
                 "This space has no overview",
-                "What is in it is in the sidebar. An admin of the space can choose a page as its \
-                 overview, in the space settings of Confluence.",
+                "What is in it is in the sidebar. An administrator of the space can choose a page \
+                 as its overview, in the space settings.",
+            ),
+            Why::Fresh => (
+                "The overview isn't here yet",
+                "Confluence just made this space. Its overview comes in a moment.",
             ),
             Why::Hidden => (
                 "You can't see the overview of this space",
@@ -518,6 +536,14 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
                 icon: IconName::Trash,
                 keys: None,
                 run: |shell, window, cx| shell.open_part(trash, window, cx),
+            });
+        }
+        if !is_here(settings(id)) {
+            all.push(Command {
+                name: "Open the settings of this space".into(),
+                icon: IconName::Settings,
+                keys: None,
+                run: |shell, window, cx| shell.open_part(settings, window, cx),
             });
         }
     }

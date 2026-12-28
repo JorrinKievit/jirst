@@ -140,7 +140,7 @@ Tests: `templates_of_a_lost_space` (nothing of them stays, also not offline), `t
 
 ### Task 5: Making and setting up a space (C44)
 
-**Files:** Create `crates/app/src/wiki/{space_create,space_settings,space_people}.rs`. The steps come from C52.
+**Files:** Create `crates/app/src/wiki/{space_create,space_settings,space_people,space_settings_tests}.rs`. The steps come from C52.
 
 **Behaviour**
 - Make a space: name, key, description, private or for everyone. It opens when it is there, which can take a minute.
@@ -149,9 +149,38 @@ Tests: `templates_of_a_lost_space` (nothing of them stays, also not offline), `t
 - You can't take away the last administrator, and taking away your own role asks first.
 - Content of the space that is restricted, archived or in the trash, for who may see that.
 
-**Help** (`create-a-space`, `change-the-space-name-and-logo`, `use-labels-to-categorize-spaces`, `archive-a-space`, `delete-a-space`, `add-change-or-remove-peoples-access-from-your-space`, `what-are-confluences-roles`). Left out: icon, features, rights for analytics, requests for access (no API). Opening a space to everyone on the internet stays in the browser on purpose, because one wrong click there shows a whole space.
+**Help**, sentence by sentence. What isn't here is built.
 
-Tests: `key_exists`, `made_but_answer_lost`, `last_administrator`, `free_plan`, `old_permissions`, `delete_needs_the_key`, `keyboard`.
+| Page | Left out, and why |
+|---|---|
+| `create-a-space` | Icon, choosing another scheme of permissions than "as usual" or "only you", files from Google Drive and Microsoft, the owner of a space, another key for a space that is there: no API. Confluence asks for a unique name but doesn't check it, so Jirst doesn't either |
+| `change-the-space-name-and-logo` | The icon: no API |
+| `use-labels-to-categorize-spaces` | None. The list per category is "Spaces" (C21) |
+| `archive-a-space`, `remove-a-space` | None. There is no question before archiving, because "Undo" and "Bring back" do that |
+| `delete-a-space` | The trash of spaces, and bringing one back from it: the API deletes for good at once, so the dialog says that. A backup as CSV: the browser |
+| `add-change-or-remove-peoples-access-from-your-space` | Adding an app or a team: Jirst can't search those. They show when they have a role, and can change and go |
+| `what-are-confluences-roles`, `manage-user-roles` | The table with every permission of a role, own roles, copying the access of another space, default access for new spaces: for administrators, in the browser. The description of each role is in the list to choose from |
+| `what-are-user-classes` | Classes with people from outside the site can be taken away and not given: one wrong click would show the whole space |
+| `troubleshoot-access-problems-at-the-space-level` | Searching for a person to see every group and class that gives them access: who is in a group isn't known. The list of roles says that someone in a group has what the group may do too |
+| `custom-access-and-how-to-transition-to-roles`, `faq-role-based-access-in-confluence`, `manage-permissions-on-the-space-level` | Separate permissions ("Custom access") only show, because an app can't change them. "Add people" gives someone who has them a role. Taking them away is for the browser, and so are bulk changes, the fallback role and Roles central, which are for administrators of the site |
+| `what-is-a-confluence-group` | Making groups: for the administrator of the site |
+| `apply-a-theme-to-a-space` | Making and installing themes: the browser. The row is only there when the site has a theme |
+| `set-a-default-classification-level-for-content` | Making levels: for the administrator of the organisation. The row is only there when there are levels |
+
+Also left out: turning features of a space on and off, rights for analytics, requests for access (no API). Opening a space to everyone on the internet stays in the browser on purpose.
+
+**Decided while building:**
+- The form of a new space is also the one for name and description. It goes out when someone presses "Save", and only what they changed. Leaving it with something typed asks.
+- A new space opens by itself only when its maker is still on the same screen, without a dialog, an open editor or a comment on the page that isn't sent. Otherwise a message has "Open". After a restart it is just in the list.
+- A new space that Confluence refused has "Change…" in the message and in the pending edits. That opens the form again, and what comes out of it goes into the same pending edit, only while that is refused. So there is never a second space.
+- The overview of a new space comes a moment after the space, so until then the screen says that and not that someone limited it.
+- When a change of a role, theme or level arrived, what someone chose stays on the screen until Confluence answered again, and nothing about it can change meanwhile. It would start from an old value. "Undo", another choice and "Discard" of what still waits don't count as arrived. A list that was open meanwhile changes nothing and says why.
+- Each part goes by its own right of this person: `administer`, `manage_users`, `manage_look_and_feel`, `archive` and `delete` in the operations of the space (measured on the test site). So a "Manager" changes who may use the space and not its name.
+- Refused changes of a space are lines on top of its settings, not above each of its pages.
+- "Restricted" and "Archived" come from the tree in the copy, so they have what this person can see. Restricted blog posts are with them, and archived ones don't exist in Confluence.
+- Someone without a known name shows with the end of their id, so nobody takes away the wrong one.
+
+Tests: `key_exists`, `made_after_a_while` (a lost answer is `space_answers_late` of C52), `refused_space_goes_on_meanwhile`, `leaving_asks`, `details`, `roles_of_people`, `role_list_open_while_one_arrives`, `undo_and_choose_again_offline`, `second_choice_is_refused`, `theirs_in_pending_edits`, `discard_offline`, `last_administrator`, `own_role_asks`, `undo_of_own_role_asks`, `not_an_administrator`, `free_plan`, `old_permissions`, `no_connection`, `delete_needs_the_key`, `hidden_content`, `restricted_blog_post`, `keyboard`. In the core: `make_a_refused_space_again`.
 
 ### Task 6: Many pages at once (C45)
 

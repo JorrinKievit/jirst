@@ -29,6 +29,8 @@ use jirst_core::{
         calls::{
             classification::{self, Level},
             people, restrictions,
+            space_people::{self, SpacePeople},
+            spaces::{self, Theme},
             states::{self, Choices},
             tree, watch,
         },
@@ -43,7 +45,9 @@ use super::{
     links::{How, with_shell},
     owner,
     page::{PageView, Where, has_text},
-    page_labels, restrict, share, space, status, title_look,
+    page_labels, restrict, share, space,
+    space_settings::{SettingsView, settings},
+    status, title_look,
     trash::{TrashView, is_of_trash},
     tree_menu, watching,
 };
@@ -71,6 +75,12 @@ pub trait AskAround: Send + Sync {
     fn audience(&self, of: &Weighing) -> Result<Vec<Audience>, Asked>;
     /// The pages and blog posts in the trash of a space.
     fn trash(&self, space: u64) -> Result<Vec<Content>, Asked>;
+    fn space_people(&self, space: u64) -> Result<SpacePeople, Asked>;
+    /// The level that a space gives new pages. `Gone` without one.
+    fn space_level(&self, space: u64) -> Result<Level, Asked>;
+    fn themes(&self) -> Result<Vec<Theme>, Asked>;
+    /// The key of the theme of a space, by the key of that space.
+    fn theme(&self, space: &str) -> Result<Option<String>, Asked>;
 }
 
 impl AskAround for WikiAsk {
@@ -129,6 +139,22 @@ impl AskAround for WikiAsk {
             all.extend(self.ask(|it| tree::trash(it, kind, space))?);
         }
         Ok(all)
+    }
+
+    fn space_people(&self, space: u64) -> Result<SpacePeople, Asked> {
+        self.ask(|it| space_people::of(it, space))
+    }
+
+    fn space_level(&self, space: u64) -> Result<Level, Asked> {
+        self.ask(|it| classification::default_of(it, space))
+    }
+
+    fn themes(&self) -> Result<Vec<Theme>, Asked> {
+        self.ask(spaces::themes)
+    }
+
+    fn theme(&self, space: &str) -> Result<Option<String>, Asked> {
+        self.ask(|it| spaces::theme(it, space))
     }
 }
 
@@ -649,6 +675,9 @@ impl Shell {
                     Some(content) => Some(content.title),
                     None => store.space(it.content)?.map(|it| it.name),
                 };
+                // The settings of a space say what happened to those.
+                let is_setting = SETTING_STEPS.contains(&&*it.step) && title.is_some();
+                let trash = trash.or(is_setting.then(|| settings(it.content)));
                 all.push((it, title, trash));
             }
             Ok(all)
@@ -680,6 +709,11 @@ impl Shell {
             // The trash itself says it, with what to do, right where this would be.
             let view = self.screens.view();
             let view = view.and_then(|it| it.downcast::<TrashView>().ok());
+            if view.is_some_and(|it| it.update(cx, |it, cx| it.says(edit.id, cx))) {
+                continue;
+            }
+            let view = self.screens.view();
+            let view = view.and_then(|it| it.downcast::<SettingsView>().ok());
             if view.is_some_and(|it| it.update(cx, |it, cx| it.says(edit.id, cx))) {
                 continue;
             }
@@ -718,8 +752,30 @@ impl Shell {
                 self.notify(said, cx);
                 continue;
             }
+            // When nobody knows whether it was made, another one could be the second.
+            if edit.step == "make space" && matches!(edit.state, WikiState::Refused(_)) {
+                let (shell, id) = (cx.weak_entity(), edit.id);
+                let said = said.action(move |_, _, cx| {
+                    let shell = shell.clone();
+                    Button::new("change-new-space")
+                        .label("Change…")
+                        .on_click(cx.listener(move |note, _, window, cx| {
+                            note.dismiss(window, cx);
+                            let change =
+                                move |shell: &mut Shell,
+                                      window: &mut Window,
+                                      cx: &mut Context<Shell>| {
+                                    shell.change_new_space(id, window, cx);
+                                };
+                            with_shell(&shell, change, window, cx);
+                        }))
+                });
+                self.notify(said, cx);
+                continue;
+            }
             let is_nowhere = matches!(&*edit.step, "restore" | "purge") && trash.is_none();
-            let is_space = SPACE_STEPS.contains(&&*edit.step);
+            let is_space = SPACE_STEPS.contains(&&*edit.step)
+                || SETTING_STEPS.contains(&&*edit.step) && trash.is_none();
             if is_shown || is_new(edit.content) || is_space || is_nowhere {
                 self.notify(said, cx);
                 continue;
@@ -967,6 +1023,23 @@ pub fn what(edit: &WikiEdit) -> Option<String> {
         "file" if edit.data["cover"] == true => "The new header picture".into(),
         "restrict" => "The change of who can see and edit this".into(),
         "classification" => "The new classification".into(),
+        "make space" => match edit.data["name"].as_str() {
+            Some(name) => format!("The new space “{name}”"),
+            None => "The new space".into(),
+        },
+        "space" => match &*edit.about {
+            "name" => "The new name of this space".into(),
+            "description" => "The new description of this space".into(),
+            "home" => "The new overview of this space".into(),
+            _ if edit.is_on() => "Archiving this space".into(),
+            _ => "Bringing this space back".into(),
+        },
+        "category" if *to == true => format!("The category “{}”", edit.about),
+        "category" => format!("Removing the category “{}”", edit.about),
+        "delete space" => "Deleting this space".into(),
+        "role" => "The change of who can use this space".into(),
+        "theme" => "The new theme of this space".into(),
+        "new level" => "The new classification of new pages".into(),
         _ => return tree_menu::what(edit).map(String::from),
     })
 }
@@ -983,6 +1056,16 @@ pub fn refused(all: &[WikiEdit], content: u64, space: u64) -> Vec<WikiEdit> {
 /// Those that are about a space, and show on its pages.
 const SPACE_STEPS: [&str; 3] = ["watch space", "watcher", "star space"];
 
+/// Those that the settings of a space have a line for.
+pub const SETTING_STEPS: [&str; 6] = [
+    "space",
+    "category",
+    "delete space",
+    "role",
+    "theme",
+    "new level",
+];
+
 /// Whether one line can be about both: the same went wrong for the same reason, and there is nothing
 /// to choose for each.
 pub fn is_same_trouble(a: &WikiEdit, b: &WikiEdit) -> bool {
@@ -994,11 +1077,11 @@ pub fn is_same_trouble(a: &WikiEdit, b: &WikiEdit) -> bool {
     a.id == b.id || is_alike && !is_single
 }
 
-fn needs_someone(it: &WikiEdit) -> bool {
+pub fn needs_someone(it: &WikiEdit) -> bool {
     let is_stopped = match &it.state {
         WikiState::Refused(_) | WikiState::Unsure => true,
         // A publish that asks, or that is in conflict, has a place of its own.
-        WikiState::Asks | WikiState::Conflict => tree_menu::what(it).is_some(),
+        WikiState::Asks | WikiState::Conflict => tree_menu::what(it).is_some() || it.step == "role",
         _ => false,
     };
     is_stopped && what(it).is_some()
@@ -1015,8 +1098,11 @@ pub fn words_of(edit: &WikiEdit) -> String {
         WikiState::Refused(why) => format!("{what} didn't arrive: {why}"),
         WikiState::Asks => format!("{what} waits for you, because more people could see it"),
         WikiState::Conflict => match edit.data["theirs"].as_str() {
-            Some(title) => format!("{what} waits for you. Someone else renamed this to {title}"),
-            None => format!("{what} waits for you, because someone else changed it too"),
+            // That one has the id of a role.
+            Some(title) if edit.step != "role" => {
+                format!("{what} waits for you. Someone else renamed this to {title}")
+            }
+            _ => format!("{what} waits for you, because someone else changed it too"),
         },
         _ => format!("Confluence didn't say whether it got this: {what}"),
     }

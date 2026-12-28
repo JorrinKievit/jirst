@@ -57,6 +57,7 @@ use crate::{
         screens::WikiScreen,
         side::{Left, Side},
         space::SpaceView,
+        space_settings::SettingsView,
         spaces::SpacesView,
     },
 };
@@ -967,6 +968,9 @@ impl Shell {
                     }
                     if let Ok(space) = view.clone().downcast::<SpaceView>() {
                         space.update(cx, |space, cx| space.read(cx));
+                    }
+                    if let Ok(settings) = view.clone().downcast::<SettingsView>() {
+                        settings.update(cx, |it, cx| it.show(cx));
                     }
                     if let Ok(page) = view.clone().downcast::<FilesPage>() {
                         page.update(cx, |page, cx| page.show(cx));

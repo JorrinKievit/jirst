@@ -24,6 +24,7 @@ use crate::{
         page_files::FilesPage,
         search::SearchPage,
         space::SpaceView,
+        space_settings::SettingsView,
         spaces::SpacesView,
         trash::TrashView,
     },
@@ -205,6 +206,9 @@ pub fn make(
         WikiScreen::Spaces => return SpacesView::new(shell, window, cx).into(),
         WikiScreen::Space { space } if let Ok(id) = space.parse() => {
             return SpaceView::new(id, shell, cx).into();
+        }
+        WikiScreen::SpaceSettings { space } if let Ok(id) = space.parse() => {
+            return SettingsView::new(id, shell, cx).into();
         }
         WikiScreen::Trash { space } if let Ok(id) = space.parse() => {
             return TrashView::new(id, shell, cx).into();

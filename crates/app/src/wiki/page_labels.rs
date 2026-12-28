@@ -21,12 +21,32 @@ fn labels_of(copy: &WikiCopy, id: u64) -> Option<Vec<String>> {
     Some(content.extras?.labels)
 }
 
+/// The words for a list of labels.
+pub struct Words {
+    unknown: &'static str,
+    new: &'static str,
+    empty: &'static str,
+}
+
+const OF_PAGE: Words = Words {
+    unknown: "Jirst doesn't know the labels of this page yet",
+    new: "New label",
+    empty: "Type a label to add it",
+};
+
+/// On a space a label is a category.
+pub const OF_SPACE: Words = Words {
+    unknown: "Jirst doesn't know the categories of this space yet",
+    new: "New category",
+    empty: "Type a category to add it",
+};
+
 /// Those of the page first, then a new one, then what this space uses most, then the site.
-fn found(typed: &str, own: Option<Vec<String>>, used: &[String]) -> Found {
+pub fn found(typed: &str, own: Option<Vec<String>>, used: &[String], words: &Words) -> Found {
     let Some(own) = own else {
         return Found {
             all: Vec::new(),
-            note: Some("Jirst doesn't know the labels of this page yet".into()),
+            note: Some(words.unknown.into()),
         };
     };
     let (typed, mut note) = match label(typed) {
@@ -56,11 +76,11 @@ fn found(typed: &str, own: Option<Vec<String>>, used: &[String]) -> Found {
     // Exactly what someone typed comes first.
     others.sort_by_key(|it| it.id != typed);
     if !typed.is_empty() && !is_there {
-        all.push(choice(&typed, false, Some("New label")));
+        all.push(choice(&typed, false, Some(words.new)));
     }
     all.extend(others);
     if all.is_empty() && note.is_none() {
-        note = Some("Type a label to add it".into());
+        note = Some(words.empty.into());
     }
     Found { all, note }
 }
@@ -95,7 +115,9 @@ pub fn open(shell: &mut Shell, id: u64, window: &mut Window, cx: &mut Context<Sh
     let source = Source {
         hint: "Search, or type a new label",
         label: "Labels".into(),
-        known: Rc::new(move |typed, _| found(typed, labels_of(&copy, id), &used.borrow())),
+        known: Rc::new(move |typed, _| {
+            found(typed, labels_of(&copy, id), &used.borrow(), &OF_PAGE)
+        }),
         ask: None,
         stays: true,
         choose: Rc::new(move |it, _, cx| {
@@ -149,7 +171,7 @@ mod tests {
         let names = |typed: &str| {
             let own = Some(vec!["vat".to_string()]);
             let used = ["vat", "rates", "old-rates"].map(String::from);
-            let found = found(typed, own, &used);
+            let found = found(typed, own, &used, &OF_PAGE);
             let all = found.all.into_iter();
             let all: Vec<_> = all.map(|it| (it.id, it.is_on, it.hint.is_some())).collect();
             (all, found.note.map(|it| it.to_string()))
@@ -171,7 +193,7 @@ mod tests {
             "a new one first"
         );
         assert!(names("a,b").1.unwrap().contains(','));
-        let unknown = found("x", None, &[]);
+        let unknown = found("x", None, &[], &OF_PAGE);
         assert!(unknown.all.is_empty() && unknown.note.is_some());
     }
 }

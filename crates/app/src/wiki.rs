@@ -56,6 +56,9 @@ mod share;
 pub mod side;
 pub mod side_panel;
 pub mod space;
+mod space_create;
+mod space_people;
+pub mod space_settings;
 mod space_shortcuts;
 pub mod spaces;
 mod status;
@@ -98,6 +101,8 @@ mod page_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
+mod space_settings_tests;
+#[cfg(test)]
 mod space_tests;
 #[cfg(test)]
 mod tests;
@@ -110,7 +115,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub(crate) use self::macros::{ChartPart, chart_in_editor};
@@ -182,6 +187,12 @@ pub(crate) struct Wiki {
     pub only_read: Rc<RefCell<HashSet<u64>>>,
     /// What Confluence doesn't have yet, for the list and the number in the status bar.
     pub waiting: Vec<waiting::Row>,
+    /// New spaces that Confluence doesn't have yet, by their temporary id.
+    pub coming: HashMap<u64, space_create::Coming>,
+    /// Waiting edits that someone took back, to tell those from what arrived.
+    pub dropped: Arc<Mutex<HashSet<i64>>>,
+    /// Spaces that were made since the start. Their overview can come later than they do.
+    pub fresh: HashSet<u64>,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -214,6 +225,9 @@ impl Wiki {
             undos: HashMap::new(),
             only_read: Rc::default(),
             waiting: Vec::new(),
+            coming: HashMap::new(),
+            dropped: Arc::default(),
+            fresh: HashSet::new(),
         }
     }
 }

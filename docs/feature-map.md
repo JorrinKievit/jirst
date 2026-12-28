@@ -329,8 +329,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F268 | Archive | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/archive-pages/) |
 | F269 | Folders and smart links in the tree | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-folders-to-organize-your-work/) |
 | F270 | Change many pages at once | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/manage-your-content-tree/) |
-| F271 | Create and set up a space | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-a-space/) |
-| F272 | People and roles of a space | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-change-or-remove-peoples-access-from-your-space/) |
+| F271 | Create and set up a space | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-a-space/) |
+| F272 | People and roles of a space | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-change-or-remove-peoples-access-from-your-space/) |
 
 ## Confluence: databases, templates and the rest
 
@@ -374,4 +374,4 @@ Most of these have no API that Atlassian documents. Public spaces, custom roles,
 | F301 | RSS feeds, email settings and following people | - | Browser | - | [page](https://support.atlassian.com/confluence-cloud/docs/build-an-rss-feed/) |
 | F302 | Slack, Teams, Trello and Loom | - | Browser | - | [page](https://support.atlassian.com/confluence-cloud/docs/use-confluence-with-other-applications/) |
 | F303 | Site administration, custom roles, admin key, audit log and your account | - | Browser | - | [page](https://support.atlassian.com/confluence-cloud/docs/administer-confluence-cloud-sites/) |
-| F304 | Theme and default classification of a space | 8 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/apply-a-theme-to-a-space/) |
+| F304 | Theme and default classification of a space | 8 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/apply-a-theme-to-a-space/) |
