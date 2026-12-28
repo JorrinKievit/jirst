@@ -41,6 +41,8 @@ pub(crate) type Answer<T> = Result<T, ApiError>;
 type Page = (Vec<u64>, Option<String>);
 /// A work type with its fields and statuses.
 type Creatable = (Named, Vec<FormField>, Vec<StatusRef>);
+/// The agents of each column.
+type ByColumn = Vec<(String, Vec<Person>)>;
 
 /// Jira, as far as questions go.
 #[derive(Default)]
@@ -60,7 +62,7 @@ pub(crate) struct Fake {
     /// Per filter, or for the account. Without one, Jira is offline.
     pub columns: Mutex<HashMap<Option<String>, Columns>>,
     /// The agents of every board, by column. Without them, Jira is offline.
-    pub agents: Mutex<Option<Vec<(String, Vec<Person>)>>>,
+    pub agents: Mutex<Option<ByColumn>>,
     /// The next answers to changes, the first one first. Without one, Jira is offline.
     pub changing: Mutex<VecDeque<Result<Option<String>, ChangeError>>>,
     /// What was sent.

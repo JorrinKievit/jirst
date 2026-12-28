@@ -56,7 +56,7 @@ pub(super) fn read(
         .map(|it| (it.id, it.name.into()))
         .collect();
     let authors = comments.iter();
-    people.extend(authors.filter_map(|it| Some((it.author_id.clone()?.into(), it.author.clone()))));
+    people.extend(authors.filter_map(|it| Some((it.author_id.clone()?, it.author.clone()))));
     let on_it = ["assignee", "reporter", "creator"].map(|field| Person::of(&item.fields[field]));
     people.extend(
         on_it

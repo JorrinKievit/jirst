@@ -373,7 +373,7 @@ fn between_rounds_looks_when_it_is_due() {
     assert_eq!(s.state(1), Some(State::Finished));
 }
 
-fn is_bulk(line: &String) -> bool {
+fn is_bulk(line: &str) -> bool {
     line.contains("/user/bulk")
 }
 
@@ -386,7 +386,12 @@ fn agents_have_names() {
     s.fake.set_sessions(1, working());
     s.syncer.round().unwrap();
     s.syncer.round().unwrap();
-    let asked: Vec<_> = s.fake.requests().into_iter().filter(is_bulk).collect();
+    let asked: Vec<_> = s
+        .fake
+        .requests()
+        .into_iter()
+        .filter(|it| is_bulk(it))
+        .collect();
     assert_eq!(asked.len(), 1);
     assert!(asked[0].contains("accountId=robin"));
     assert_eq!(s.syncer.store.agents().unwrap(), [robin()]);

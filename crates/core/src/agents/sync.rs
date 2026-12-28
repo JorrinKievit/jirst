@@ -37,7 +37,6 @@ const STALE: TimeDelta = TimeDelta::hours(24);
 /// The sessions that an older Jirst didn't notice are in, or the site had none.
 pub(crate) const CAUGHT_UP: &str = "sync.sessions_caught_up";
 
-/// What sync knows about agents.
 /// How long the name of an agent counts.
 const NAMES_EVERY: TimeDelta = TimeDelta::days(1);
 /// How many names Jira gives at once.
@@ -74,6 +73,7 @@ pub(crate) fn known_agents(db: &Connection) -> Result<Known, StoreError> {
 /// Where sync leaves the agents that it knows, for questions to Jira.
 pub(crate) type AgentsSlot = Arc<Mutex<Vec<Person>>>;
 
+/// What sync knows about agents.
 #[derive(Default)]
 pub(crate) struct Agents {
     pub(crate) people: AgentsSlot,
