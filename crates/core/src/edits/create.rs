@@ -35,7 +35,7 @@ pub const NOT_IN_JIRA: u64 = 1 << 62;
 /// The work items that Jirst made: their ids in Jira, with the time and the marker.
 const MADE: &str = "sync.made";
 /// The temporary ids of the last ones with their real ids, for what someone began before that came.
-const REAL_IDS: &str = "sync.real_ids";
+pub(super) const REAL_IDS: &str = "sync.real_ids";
 const KEEP_REAL_IDS: usize = 500;
 /// How long Jira's search may not know a work item that it just made.
 const SEARCH_IS_BEHIND: TimeDelta = TimeDelta::minutes(5);

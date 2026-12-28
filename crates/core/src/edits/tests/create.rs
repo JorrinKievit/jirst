@@ -2,6 +2,7 @@
 
 use serde_json::Map;
 
+use super::super::create::REAL_IDS;
 use super::*;
 use crate::{
     ask::{FieldKind, FormField, Questions},
@@ -180,6 +181,10 @@ impl Setup {
             let columns = query.column_count();
             let mut rows = query.query([]).unwrap();
             while let Some(row) = rows.next().unwrap() {
+                // The only place that keeps a temporary id, next to the real one.
+                if name == "setting" && row.get_ref(0).unwrap().as_str() == Ok(REAL_IDS) {
+                    continue;
+                }
                 for column in 0..columns {
                     all += &format!("{name} {:?}\n", row.get_ref(column).unwrap());
                     if let Ok(text) = row.get_ref(column).unwrap().as_str() {
