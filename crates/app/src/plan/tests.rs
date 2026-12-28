@@ -1445,6 +1445,30 @@ fn typed_before_leaving(cx: &mut TestAppContext) {
     assert_eq!(all, ["Fix the roof and the gutter", "Barn"]);
 }
 
+/// Nothing starts until the plan is saved, and that shows each change first.
+#[gpui_kit::test]
+fn several_to_an_agent_only_ask_outside(cx: &mut TestAppContext) {
+    let mut app = begin(cx);
+    crate::edit::tests::know_robin(&mut app);
+    let step = |item| jirst_core::edits::Step {
+        item,
+        change: Change::Assignee {
+            from: None,
+            to: Some(crate::edit::tests::robin()),
+        },
+        after: Vec::new(),
+    };
+    let asks = |app: &mut TestApp| {
+        with(app, |shell, _, cx| {
+            shell.asks_about_agents(&[step(1), step(2)], cx).is_some()
+        })
+    };
+    open(&mut app, Screen::AllWork);
+    assert!(asks(&mut app));
+    go(&mut app);
+    assert!(!asks(&mut app));
+}
+
 /// Jira can answer what someone did elsewhere when a plan is open already.
 #[gpui_kit::test]
 fn late_answers_stay_outside(cx: &mut TestAppContext) {

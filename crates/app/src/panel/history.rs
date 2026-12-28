@@ -1,6 +1,11 @@
 //! What changed on the work item, in words.
 
-use std::{cell::OnceCell, collections::HashSet, ops::Range, rc::Rc};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    rc::Rc,
+};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use gpui_kit::{
@@ -23,6 +28,7 @@ use jirst_core::{
     history::{Event, Piece, difference, rename},
     model::{RefKind, Reference},
 };
+use serde_json::Value;
 
 use super::{
     Content, Open, Panel,
@@ -31,6 +37,7 @@ use super::{
     time_text, when,
 };
 use crate::{
+    agents::{AGENT, name_of},
     edit::why,
     theme::ActiveRoles,
     ui::{Lozenge, READING, StatusCategory, name, person, problem},
@@ -162,10 +169,41 @@ struct Site<'a> {
     fields: &'a [Reference],
     statuses: &'a [Reference],
     time: &'a WorkTime,
+    /// By session, the account and name of its agent.
+    agents: HashMap<&'a str, (&'a str, SharedString)>,
 }
 
 impl Site<'_> {
+    /// What an agent did. Jira has the id of the session as the field, and JSON as the value.
+    fn of_agent(&self, event: &Event) -> Happened {
+        let value = event.to_id.as_deref().unwrap_or_default();
+        let value: Value = serde_json::from_str(value).unwrap_or_default();
+        let did = match value["eventType"].as_str() {
+            Some("STARTED") => Some("started working"),
+            Some("COMPLETED") => Some("finished"),
+            Some("FAILED") => Some("failed"),
+            _ => None,
+        };
+        let agent = self.agents.get(&*event.field);
+        let (who, did) = match did {
+            Some(did) => (agent.map_or("An agent".into(), |it| it.1.clone()), did),
+            None => ("Agent session".into(), "changed"),
+        };
+        Happened {
+            at: event.at,
+            logged: None,
+            entry: None,
+            who,
+            who_id: agent.map(|it| it.0.to_string().into()),
+            did: did.into(),
+            what: What::Nothing,
+        }
+    }
+
     fn read(&self, event: Event) -> Happened {
+        if event.name == "AgentSession" {
+            return self.of_agent(&event);
+        }
         let field = &*event.field;
         let known = self.fields.iter().find(|it| it.id == field);
         let schema = known.map(|it| &it.json["schema"]);
@@ -363,7 +401,10 @@ impl Panel {
         }
         let Some(open) = &self.open else { return };
         let Some(content) = &open.content else { return };
-        let (id, version) = (open.view.id, content.item.updated);
+        // Jira doesn't count what an agent does as a change.
+        let last = content.agents.first().map(|it| it.session.changed);
+        let version = content.item.updated.max(last.unwrap_or_default());
+        let id = open.view.id;
         if is_new(id) {
             // Jira doesn't have it yet.
             return;
@@ -378,7 +419,7 @@ impl Panel {
                 })
             };
             if let Some((events, at)) = stored {
-                self.keep_history(events, at);
+                self.keep_history(events, at, cx);
             }
         }
         let Some(open) = &mut self.open else { return };
@@ -397,7 +438,7 @@ impl Panel {
                 }
                 match answer {
                     Ok(events) => {
-                        this.keep_history(events, Utc::now());
+                        this.keep_history(events, Utc::now(), cx);
                         if let Some(open) = &mut this.open {
                             open.asked_history = Asked::Told(version);
                         }
@@ -452,7 +493,7 @@ impl Panel {
         Some(line.into_any_element())
     }
 
-    fn keep_history(&mut self, mut events: Vec<Event>, at: DateTime<Utc>) {
+    fn keep_history(&mut self, mut events: Vec<Event>, at: DateTime<Utc>, cx: &App) {
         let fields = self.fields.as_deref().unwrap_or_default();
         rename(&mut events, fields);
         // Jira writes changing an entry of the work log down as adding it once more.
@@ -470,10 +511,17 @@ impl Panel {
             let time = store.as_ref().and_then(|it| it.work_time().ok());
             (statuses.unwrap_or_default(), time.unwrap_or_default())
         };
+        let agents = self.content().into_iter().flat_map(|it| &it.agents);
+        let agents = agents.map(|it| {
+            let agent = &*it.session.agent;
+            let name = name_of(agent, cx).unwrap_or(AGENT.into());
+            (&*it.session.id, (agent, name))
+        });
         let site = Site {
             fields,
             statuses: &statuses,
             time: &time,
+            agents: agents.collect(),
         };
         let events = events.into_iter().map(|it| site.read(it)).collect();
         if let Some(open) = &mut self.open {

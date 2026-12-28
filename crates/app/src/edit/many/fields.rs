@@ -9,7 +9,7 @@ use gpui_kit::{
     base::{TestSupportExt, actions::Cancel},
     component::{
         Disableable, Icon, Sizable, WindowExt,
-        button::Button,
+        button::{Button, ButtonVariant},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
@@ -28,7 +28,7 @@ use jirst_core::{
 };
 use serde_json::Value;
 
-use super::{super::ask, super::why, buttons, show_dialog, work_items};
+use super::{super::ask, super::comment::question, super::why, buttons, show_dialog, work_items};
 use crate::{
     fields::{
         FieldEditor, FieldEvent, FieldPlace, FormOf, Help, How, Known, can_edit, takes_more,
@@ -402,7 +402,7 @@ impl FieldsDialog {
         if changes.is_empty() {
             return;
         }
-        let saved = self.shell.update(cx, |shell, cx| {
+        let found = self.shell.update(cx, |shell, cx| {
             // As they are now, and not when this was opened.
             let items = shell.items(&self.items, cx);
             let area = shell.board_area.read(cx);
@@ -418,8 +418,27 @@ impl FieldsDialog {
                 .iter()
                 .flat_map(|item| changes.iter().filter_map(move |change| step(item, change)));
             let steps: Vec<Step> = steps.collect();
-            shell.save_steps(steps, cx)
+            (shell.asks_about_agents(&steps, cx), steps)
         });
+        match found {
+            Ok((None, steps)) => self.save(steps, window, cx),
+            Ok((Some(title), steps)) => {
+                let view = cx.weak_entity();
+                let act = move |window: &mut Window, cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| this.save(steps.clone(), window, cx));
+                };
+                let buttons = ("Save", "Cancel", ButtonVariant::Primary);
+                question(title, buttons, act, window, cx);
+            }
+            // The main window is closed.
+            Err(_) => {}
+        }
+    }
+
+    fn save(&mut self, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self
+            .shell
+            .update(cx, |shell, cx| shell.save_steps(steps, cx));
         match saved {
             Ok(Ok(())) => window.close_dialog(cx),
             Ok(Err(reason)) => {

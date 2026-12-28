@@ -59,8 +59,8 @@ pub(super) enum Goal {
 
 pub(super) struct Comment {
     pub id: String,
-    author_id: Option<String>,
-    author: SharedString,
+    pub(super) author_id: Option<String>,
+    pub(super) author: SharedString,
     pub created: Option<DateTime<Utc>>,
     /// When it is another moment.
     edited: Option<DateTime<Utc>>,

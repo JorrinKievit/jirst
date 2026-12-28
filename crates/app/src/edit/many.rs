@@ -19,7 +19,7 @@ use gpui_kit::{
     base::{ElementExt, TestSupportExt},
     component::{
         Sizable, WindowExt,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonVariant, ButtonVariants},
         dialog::DialogEntrance,
         h_flex,
         menu::{PopupMenu, PopupMenuItem},
@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 use super::{
     What,
     assignee::People,
-    comment::{DISCARD, confirm},
+    comment::{DISCARD, confirm, question},
     drop,
     form::Asked,
     status,
@@ -47,6 +47,7 @@ use super::{
     why,
 };
 use crate::{
+    agents::is_agent,
     board::cannot_go,
     shell::{Shell, thousands},
     theme::ActiveRoles,
@@ -713,7 +714,16 @@ impl Shell {
             move |who: Option<Person>, window: &mut Window, cx: &mut App| {
                 let _ = shell.update(cx, |shell, cx| {
                     shell.close_floating(window, cx);
-                    shell.assign_all(items.clone(), who, cx);
+                    let steps = shell.assignments(&items, who.clone(), cx);
+                    let Some(title) = shell.asks_about_agents(&steps, cx) else {
+                        return shell.save_all(steps, cx);
+                    };
+                    let weak = cx.weak_entity();
+                    let act = move |_: &mut Window, cx: &mut App| {
+                        let _ = weak.update(cx, |shell, cx| shell.save_all(steps.clone(), cx));
+                    };
+                    let buttons = ("Assign", "Cancel", ButtonVariant::Primary);
+                    question(title, buttons, act, window, cx);
                 });
             },
         );
@@ -723,14 +733,28 @@ impl Shell {
         self.float(What::Assignee(list), window, cx);
     }
 
+    /// What to ask before this gives several to an agent: each one starts a session, and those
+    /// aren't free. In a plan nothing starts yet, and its review shows each change first.
+    pub(crate) fn asks_about_agents(&self, steps: &[Step], cx: &App) -> Option<String> {
+        let is_for_agent = |step: &&Step| matches!(&step.change, Change::Assignee { to: Some(to), .. } if is_agent(&to.id, cx));
+        let count = steps.iter().filter(is_for_agent).count();
+        (count > 1 && !self.in_plan()).then(|| format!("This can start {count} agent sessions"))
+    }
+
     pub(crate) fn assign_all(
         &mut self,
         items: Vec<u64>,
         to: Option<Person>,
         cx: &mut Context<Self>,
     ) {
+        let steps = self.assignments(&items, to, cx);
+        self.save_all(steps, cx);
+    }
+
+    /// What changes when these go to someone.
+    fn assignments(&self, items: &[u64], to: Option<Person>, cx: &mut Context<Self>) -> Vec<Step> {
         let id = |person: &Option<Person>| person.as_ref().map(|it| it.id.clone());
-        let steps = self.allowed(&items, |may| may.assign, cx);
+        let steps = self.allowed(items, |may| may.assign, cx);
         let steps = steps.into_iter().filter_map(|item| {
             let from = Person::of(&item.fields["assignee"]);
             let to = to.clone();
@@ -740,7 +764,7 @@ impl Shell {
                 after: Vec::new(),
             })
         });
-        self.save_all(steps.collect(), cx);
+        steps.collect()
     }
 
     /// Starts or stops watching.

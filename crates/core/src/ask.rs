@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use crate::{
+    agents::sync::AgentsSlot,
     api::{ApiError, BATCH, Client, list, text, work_item_id},
     editor::attachments,
     edits::{Person, StatusRef, Transition, WebLink, is_new},
@@ -136,6 +137,11 @@ pub trait Questions: Send + Sync {
     }
     /// The active and future sprints of the boards of a space, also the ones without work items.
     fn sprints(&self, _space: &str) -> Result<Vec<SprintChoice>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// The agents that start on a work item that moves to a column of this board, by the name of
+    /// the column.
+    fn column_agents(&self, _board: &str) -> Result<Vec<(String, Vec<Person>)>, ApiError> {
         Err(ApiError::Offline)
     }
     /// The classification levels of the site. None when it doesn't have any.
@@ -450,6 +456,8 @@ pub struct Ask {
     learned: LearnedSlot,
     levels: Arc<Mutex<Option<Levels>>>,
     goal_types: Arc<OnceLock<Vec<Named>>>,
+    /// The agents that sync knows.
+    agents: AgentsSlot,
     pub(crate) changing: Changing,
 }
 
@@ -461,6 +469,7 @@ impl Ask {
             learned: LearnedSlot::default(),
             levels: Arc::default(),
             goal_types: Arc::default(),
+            agents: AgentsSlot::default(),
             changing: Changing::default(),
         }
     }
@@ -469,6 +478,11 @@ impl Ask {
     pub(crate) fn leaving(mut self, learned: LearnedSlot, levels: Option<Levels>) -> Ask {
         self.learned = learned;
         self.levels = Arc::new(Mutex::new(levels));
+        self
+    }
+
+    pub(crate) fn knowing(mut self, agents: AgentsSlot) -> Ask {
+        self.agents = agents;
         self
     }
 
@@ -484,6 +498,7 @@ impl Ask {
             learned: LearnedSlot::default(),
             levels: Arc::default(),
             goal_types: Arc::default(),
+            agents: AgentsSlot::default(),
             changing: Changing::default(),
         }
     }
@@ -612,9 +627,19 @@ impl Questions for Ask {
             Among::Space(key) => ("projectKey", key),
         };
         let mut all = self.people("/rest/api/3/user/viewissue/search", place, text)?;
-        // Apps such as Automation can see everything, and nobody reads there.
-        all.retain(|person| person["accountType"] != "app");
-        Ok(all.iter().filter_map(Person::of).collect())
+        // Apps such as Automation can see everything, and nobody reads there. An agent does.
+        all.retain(|it| it["accountType"] != "app");
+        let mut all: Vec<Person> = all.iter().filter_map(Person::of).collect();
+        let agents = self.agents.lock();
+        let agents = agents.unwrap_or_else(PoisonError::into_inner).clone();
+        let typed = text.trim().to_lowercase();
+        for agent in agents {
+            if agent.name.to_lowercase().contains(&typed) && all.iter().all(|it| it.id != agent.id)
+            {
+                all.push(agent);
+            }
+        }
+        Ok(all)
     }
 
     fn query(&self, jql: &str, max: u32) -> Result<Vec<u64>, ApiError> {
@@ -886,6 +911,10 @@ impl Questions for Ask {
         let mut all = self.sure(answer.and_then(whole))?;
         all.retain(|it| it["accountType"] == "atlassian" && it["active"] != false);
         Ok(all.iter().filter_map(Person::of).collect())
+    }
+
+    fn column_agents(&self, board: &str) -> Result<Vec<(String, Vec<Person>)>, ApiError> {
+        self.client()?.column_agents(board)
     }
 
     fn shares_new_ones(&self) -> Result<bool, ApiError> {

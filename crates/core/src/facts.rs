@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::{
     adf,
+    agents::{self, Session},
     board::{Cover, StatusChange, time_in_column::History},
     details::name_of,
     development::{self, Development},
@@ -71,6 +72,8 @@ pub enum Fact {
     Items(Arc<[Named]>),
     #[serde(rename = "v")]
     Development(Development),
+    #[serde(rename = "a")]
+    Agents(Arc<[Session]>),
 }
 
 /// Without what is in it, so Jira content can't end up in a log.
@@ -84,6 +87,7 @@ impl fmt::Debug for Fact {
             Fact::Date(_) => "Date",
             Fact::Items(_) => "Items",
             Fact::Development(_) => "Development",
+            Fact::Agents(_) => "Agents",
         })
     }
 }
@@ -112,6 +116,9 @@ impl Fact {
                 }
             }
             Value::Array(list) if list.is_empty() => return None,
+            Value::Array(list) if agents::is_field(list) => {
+                Fact::Agents(agents::read(value)?.into())
+            }
             Value::Array(list) => {
                 let items: Option<_> = list.iter().map(|value| Named::of(field, value)).collect();
                 items.map_or_else(unknown, Fact::Items)

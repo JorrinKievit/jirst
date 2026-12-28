@@ -5,6 +5,9 @@ Whoever changes something that people notice adds a line under "Next". `scripts/
 
 ## Next
 
+### New
+- **Agents.** See them work on boards and work items, assign and mention them, and hear when they need you
+
 ### Fixed
 - A work item that you made just before completing a sprint or releasing a version now goes along with the rest
 

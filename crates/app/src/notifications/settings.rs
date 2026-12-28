@@ -100,7 +100,7 @@ const PAGE_KINDS: [Kind<PageWishes>; 8] = [
     },
 ];
 
-const KINDS: [Kind<Wishes>; 7] = [
+const KINDS: [Kind<Wishes>; 8] = [
     Kind {
         name: "Work assigned to you",
         is_direct: true,
@@ -115,6 +115,11 @@ const KINDS: [Kind<Wishes>; 7] = [
         name: "Comments",
         is_direct: true,
         of: |wishes| &mut wishes.commented,
+    },
+    Kind {
+        name: "Agents you started",
+        is_direct: true,
+        of: |wishes| &mut wishes.agents,
     },
     Kind {
         name: "Status changes",

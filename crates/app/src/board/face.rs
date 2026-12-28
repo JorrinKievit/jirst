@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, Hsla, IntoElement, MouseButton, Role, SharedString,
+    AnyElement, App, Bounds, Context, Div, Hsla, IntoElement, MouseButton, Pixels, Role,
+    SharedString,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     canvas,
@@ -20,6 +21,7 @@ use gpui_kit::{
     relative, rems, size,
 };
 use jirst_core::{
+    agents::{Session, State},
     board::{Cover, Face, dots},
     details::Shown,
     development::{Development, PullRequestState},
@@ -33,6 +35,7 @@ use super::{
     card::{Act, browse_url, shown_key, summary, work_type},
 };
 use crate::{
+    agents::{AGENT, name_of},
     panel::{date_text, day_text, due_text, links},
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, WorkType, card_colour, name, section},
@@ -152,6 +155,7 @@ fn development(it: &Development) -> Words {
 /// The same for who can't see it.
 pub fn in_words(face: &Face, cx: &App) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
+    all.extend(face.agent.as_ref().map(|it| agent_words(it, cx)));
     all.extend(face.flagged.then(|| "Flagged".into()));
     let fields = face.fields.iter();
     all.extend(fields.map(|(name, it)| format!("{name}: {}", value(it).2)));
@@ -223,6 +227,74 @@ fn own_click(it: impl IntoElement) -> Div {
     div()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(it)
+}
+
+/// What an agent does, such as "Robin: Needs input".
+pub fn agent_words(session: &Session, cx: &App) -> String {
+    let name = name_of(&session.agent, cx).unwrap_or(AGENT.into());
+    format!("{name}: {}", session.state.words())
+}
+
+/// The text and what is behind it.
+fn agent_colours(state: State, cx: &App) -> (Hsla, Hsla) {
+    let roles = cx.roles();
+    match state {
+        State::Working => (roles.accent_text, roles.info_tint),
+        State::NeedsInput => (roles.warning, roles.warning_tint),
+        State::Failed => (roles.danger, roles.danger_tint),
+        State::Finished => (roles.text_muted, roles.sunken),
+    }
+}
+
+/// What an agent does, along the bottom edge of a card with this padding: "Robin needs input".
+pub fn agent_row(session: &Session, padding: Pixels, cx: &App) -> Div {
+    let (colour, behind) = agent_colours(session.state, cx);
+    let does = match session.state {
+        State::Working => "is working",
+        State::NeedsInput => "needs input",
+        State::Finished => "finished",
+        State::Failed => "failed",
+    };
+    let agent = name_of(&session.agent, cx).unwrap_or(AGENT.into());
+    let row = h_flex()
+        .px(padding)
+        .py_1()
+        .gap_1()
+        .rounded_b(cx.theme().radius)
+        .bg(behind)
+        .text_xs()
+        .text_color(colour)
+        .child(Icon::new(IconName::Bot).size_3p5().flex_shrink_0())
+        .child(div().min_w_0().truncate().child(agent))
+        .child(div().flex_shrink_0().child(does));
+    let edge = div().mx(-padding).mb(-padding).mt_0p5();
+    edge.child(told("agent", agent_words(session, cx), row))
+}
+
+/// The state of an agent on a row or in the panel. It stands still, because something that
+/// moves draws the whole window again for every frame.
+pub fn agent_sign(session: &Session, cx: &App) -> AnyElement {
+    let (colour, _) = agent_colours(session.state, cx);
+    let pill = h_flex().gap_1().text_xs().text_color(colour);
+    let pill = pill.child(Icon::new(IconName::Bot).size_3().flex_shrink_0());
+    let words = session.state.words();
+    told("agent", agent_words(session, cx), pill.child(words))
+}
+
+/// The agents that start on what comes into a column.
+pub fn column_sign(agents: &[SharedString], cx: &App) -> Option<AnyElement> {
+    let words = match agents.len() {
+        0 => return None,
+        1 => "Agent",
+        _ => "Agents",
+    };
+    let icon = Icon::new(IconName::Bot).size_3();
+    let icon = icon.text_color(cx.roles().text_muted);
+    Some(told(
+        "agents",
+        format!("{words}: {}", agents.join(", ")),
+        icon,
+    ))
 }
 
 /// Days, estimate, links, development and flag, in that order. `is_current` says whether Tab

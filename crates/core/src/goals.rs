@@ -374,14 +374,18 @@ impl Client {
 
     /// How goals and projects call this site.
     fn home_site(&self) -> Result<String, ApiError> {
+        Ok(format!("{OURS}:site/{}", self.cloud()?))
+    }
+
+    /// The id of the site.
+    pub(crate) fn cloud(&self) -> Result<&str, ApiError> {
         if let Some(known) = self.cloud_id().get() {
-            return Ok(format!("{OURS}:site/{known}"));
+            return Ok(known);
         }
         let query = "query Site($h: [String!]!) { tenantContexts(hostNames: $h) { cloudId } }";
         let answer = self.graphql("Site", query, &json!({"h": [self.host()]}))?;
         let found = text(&answer["tenantContexts"][0], "cloudId")?;
-        let known = self.cloud_id().get_or_init(|| found);
-        Ok(format!("{OURS}:site/{known}"))
+        Ok(self.cloud_id().get_or_init(|| found))
     }
 
     pub(crate) fn goals(&self, kind: HomeKind, typed: &str) -> Result<Vec<Goal>, ApiError> {

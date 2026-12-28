@@ -930,6 +930,7 @@ pub struct ColumnHeader {
     /// Of how many, while a filter hides some.
     total: Option<usize>,
     broken: Option<String>,
+    sign: Option<AnyElement>,
     action: Option<AnyElement>,
 }
 
@@ -947,8 +948,15 @@ impl ColumnHeader {
             count,
             total: None,
             broken: None,
+            sign: None,
             action: None,
         }
+    }
+
+    /// Something small after the count.
+    pub fn sign(mut self, sign: Option<impl IntoElement>) -> ColumnHeader {
+        self.sign = sign.map(IntoElement::into_any_element);
+        self
     }
 
     pub fn total(mut self, total: Option<usize>) -> ColumnHeader {
@@ -1023,6 +1031,7 @@ impl RenderOnce for ColumnHeader {
                     })
                     .child(count),
             )
+            .children(self.sign)
             .children(self.action.map(|action| div().ml_auto().child(action)))
             .test_support()
     }

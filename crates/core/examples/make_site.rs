@@ -43,6 +43,10 @@ const FILTERS: u64 = 2_000;
 const LINKS: u64 = 300;
 const VERSIONS: u64 = 4;
 
+const AGENTS: [(&str, &str); 2] = [
+    ("made-up-agent-0", "Robin"),
+    ("made-up-agent-1", "Release notes and changelog writer"),
+];
 const START: &str = "customfield_10015";
 /// The account that is signed in.
 const ME: &str = "made-up";
@@ -97,7 +101,7 @@ const LABELS: [&str; 6] = [
     "tiny",
 ];
 /// Id, name in JQL and type of the fields that the work items have.
-const FIELDS: [(&str, &str, &str); 20] = [
+const FIELDS: [(&str, &str, &str); 21] = [
     ("summary", "summary", "string"),
     ("project", "project", "project"),
     ("status", "status", "status"),
@@ -118,10 +122,12 @@ const FIELDS: [(&str, &str, &str); 20] = [
     ("fixVersions", "fixVersion", "array"),
     (START, "Start date", "date"),
     (TEAM, "Team", "team"),
+    (SESSIONS, "Agent sessions", "array"),
 ];
 const SPRINT: &str = "customfield_10020";
 const POINTS: &str = "customfield_10041";
 const TEAM: &str = "customfield_10001";
+const SESSIONS: &str = "customfield_10300";
 /// The id and name of each team, its space and the board with its sprints.
 const TEAMS: [(&str, &str, u64, u64); 2] = [
     // This one first, because board 1 finds the work of both.
@@ -412,6 +418,9 @@ fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
     } else if id.is_multiple_of(37) && id < 2_000 {
         ask_me(&mut fields, id, now);
     }
+    if id.is_multiple_of(7) && id < 3_000 {
+        add_agents(&mut fields, id, now);
+    }
     if at == STATUSES.len() - 1 {
         fields["resolution"] = json!({"id": "1", "name": "Done"});
         fields["resolutiondate"] = json!(time(updated));
@@ -452,6 +461,29 @@ fn ask_me(fields: &mut Value, id: u64, now: DateTime<Utc>) {
         "updateAuthor": by, "created": said, "updated": said, "body": body}]});
     if at.is_multiple_of(2) {
         fields["creator"] = me;
+    }
+}
+
+/// Agents that work, wait, failed or finished on it, and one in three is assigned to one.
+fn add_agents(fields: &mut Value, id: u64, now: DateTime<Utc>) {
+    let at = id / 7;
+    let session = |nth: u64| {
+        let state = ["WORKING", "INPUT_REQUIRED", "FAILED", "COMPLETED"][((at + nth) % 4) as usize];
+        let start = [
+            "ISSUE_ASSIGNMENT",
+            "ISSUE_WORKFLOW_ASSIGNMENT",
+            "ISSUE_COMMENT_MENTION",
+        ][(nth % 3) as usize];
+        let changed = now - Duration::minutes((1 + at % 50 + nth * 700) as i64);
+        json!({"sessionId": format!("made-up-{id}-{nth}"), "state": state, "invocationType": start,
+            "agentAccountId": format!("made-up-agent-{}", (at + nth) % 2),
+            "authorAccountId": if at.is_multiple_of(3) { "made-up-2" } else { ME },
+            "startTime": time(changed - Duration::minutes(4)), "lastStateChangeAt": time(changed)})
+    };
+    fields[SESSIONS] = (0..=at % 5).map(session).collect();
+    if at.is_multiple_of(3) {
+        let (id, name) = AGENTS[(at % 2) as usize];
+        fields["assignee"] = json!({"accountId": id, "displayName": name});
     }
 }
 
@@ -619,6 +651,11 @@ fn notices(now: DateTime<Utc>) -> Vec<Notice> {
                 (NoticeKind::Changed, words.into(), false)
             }
             5 => (NoticeKind::Attached, "attached Offer.pdf".into(), false),
+            6 if at % 16 == 6 => {
+                let session = format!("made-up-{at}");
+                let words = if at == 6 { "finished" } else { "needs input" };
+                (NoticeKind::Agent { session }, words.into(), true)
+            }
             6 => (NoticeKind::Unassigned, "assigned this to Kim".into(), false),
             _ => {
                 let words = "You were mentioned in the description";
@@ -784,6 +821,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Story Points" => "com.atlassian.jira.plugin.system.customfieldtypes:float",
             "Team" => "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team",
             "Start date" => "com.atlassian.jira.plugin.system.customfieldtypes:datepicker",
+            "Agent sessions" => "com.atlassian.jira.plugins.agents:agent-sessions",
             _ => "",
         };
         json!({"id": id, "name": name, "clauseNames": [name],
@@ -849,6 +887,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // The comments that wait for an answer depend on it.
     store.set_setting("me.id", ME)?;
+    let agents = AGENTS.map(|(id, name)| (id.to_string(), json!({"name": name, "asked": now})));
+    let agents = Value::Object(agents.into_iter().collect());
+    store.set_setting(jirst_core::agents::sync::AGENTS, &agents.to_string())?;
     let items = (1..=WORK_ITEMS).map(|id| work_item(id, now));
     let (items, entries): (Vec<_>, Vec<_>) = items.unzip();
     store.save_work_items(&items)?;

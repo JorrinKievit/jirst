@@ -534,3 +534,52 @@ fn follows_sync(cx: &mut TestAppContext) {
     assert_eq!(now.item_ix, top.item_ix + 1);
     assert_eq!(now.offset_in_item, top.offset_in_item);
 }
+
+/// Robin worked for me on work items 1 and 2.
+#[gpui_kit::test]
+fn agents_tab(cx: &mut TestAppContext) {
+    let session = |id: &str, by: &str, state: &str| {
+        let at = Utc::now().to_rfc3339();
+        json!([{"sessionId": id, "state": state, "stateCategory": state, "authorAccountId": by,
+            "agentAccountId": "robin", "startTime": at, "lastStateChangeAt": at}])
+    };
+    let with = |id, by: &str, state: &str| {
+        let sessions = json!({"customfield_8": session(&format!("s{id}"), by, state)});
+        item(id, TO_DO, sessions)
+    };
+    let items = [
+        with(1, ME, "WORKING"),
+        with(2, ME, "NEEDS_INPUT"),
+        with(3, "kim", "WORKING"),
+    ];
+    let mut app = start(cx, boards(), &items, |store| {
+        let mut all = store.references(RefKind::Field).unwrap();
+        all.push(Reference {
+            kind: RefKind::Field,
+            id: "customfield_8".into(),
+            name: "Agents".into(),
+            json: json!({"id": "customfield_8", "name": "Agents",
+                "schema": {"type": "array", "custom": "x:agent-sessions"}}),
+        });
+        store.replace_references(RefKind::Field, &all).unwrap();
+    });
+    assert!(
+        !is_on_screen(&mut app, "tab-agents"),
+        "nobody is an agent here"
+    );
+    crate::edit::tests::know_robin(&mut app);
+    frames(&mut app);
+    open_tab(&mut app, "agents");
+    assert_eq!(rows(&mut app), ["agent-s2", "agent-s1"]);
+    app.click("agent-s1");
+    assert_eq!(panel_item(&mut app), Some(1));
+
+    // The tab is still there when they are gone.
+    store(&mut app, |store| {
+        let bare = [1, 2].map(|id| item(id, TO_DO, json!({})));
+        store.save_work_items(&bare).unwrap();
+    });
+    news(&mut app, changed(&[1, 2]));
+    frames(&mut app);
+    assert!(has_label(&mut app, "No agent worked for you yet"));
+}

@@ -35,6 +35,7 @@ use super::{
     templates,
 };
 use crate::{
+    agents::{AGENT, is_agent},
     panel::{day_text, rich_text::Open},
     theme::ActiveRoles,
     ui::{LONG_NAME, enter_bar, person},
@@ -1246,10 +1247,13 @@ impl RichText {
                         matches!(other, Choice::Person(other)
                             if other.name == it.name && other.id != it.id)
                     });
-                    let email = it.email.clone().filter(|_| is_double);
+                    let hint = match is_agent(&it.id, cx) {
+                        true => Some(AGENT.into()),
+                        false => it.email.clone().filter(|_| is_double),
+                    };
                     let sign = person(Some(name.clone()), cx).of(Some(it.id.clone()));
                     let sign = sign.into_any_element();
-                    (sign, name, email.unwrap_or_default().into())
+                    (sign, name, hint.unwrap_or_default().into())
                 }
             };
             let label: SharedString = match choice {

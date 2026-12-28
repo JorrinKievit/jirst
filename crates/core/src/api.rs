@@ -1118,7 +1118,7 @@ pub(crate) fn list(value: &mut Value, name: &str) -> Result<Vec<Value>, ApiError
 }
 
 /// Removes empty fields, and every size of someone's picture but one.
-fn drop_empty(value: &mut Value) {
+pub(crate) fn drop_empty(value: &mut Value) {
     match value {
         Value::Object(fields) => {
             if let Some(Value::Object(sizes)) = fields.get_mut("avatarUrls") {

@@ -37,9 +37,10 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
+    agents::Session,
     avatars::address_of,
     facts::{Fact, Facts},
-    for_you::{LATELY, Talk, assigned, changed_by, due_soon, unanswered, worked_on},
+    for_you::{LATELY, Talk, assigned, changed_by, due_soon, my_agents, unanswered, worked_on},
     jql::parse,
     model::Reference,
     query::{AnsweredBy, Results, ask_jira},
@@ -47,10 +48,12 @@ use jirst_core::{
 };
 
 use crate::{
+    agents::agents,
     all_work::Asking,
     board::{
         BoardArea,
         card::{summary, work_type_of},
+        face::{agent_sign, agent_words},
     },
     fields::choice::{Look, Pick},
     filters,
@@ -83,24 +86,34 @@ pub(crate) const WIDEST: Pixels = px(920.);
 enum Tab {
     Recommended,
     Assigned,
+    Agents,
     Starred,
     WorkedOn,
     Viewed,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [
+    const ALL: [Tab; 6] = [
         Tab::Recommended,
         Tab::Assigned,
+        Tab::Agents,
         Tab::Starred,
         Tab::WorkedOn,
         Tab::Viewed,
     ];
 
+    /// The ones for this site. Many have no agents.
+    fn here(cx: &App) -> Vec<Tab> {
+        let mut all = Tab::ALL.to_vec();
+        all.retain(|it| *it != Tab::Agents || !agents(cx).is_empty());
+        all
+    }
+
     fn name(self) -> &'static str {
         match self {
             Tab::Recommended => "Recommended",
             Tab::Assigned => "Assigned to me",
+            Tab::Agents => "Agents",
             Tab::Starred => "Starred",
             Tab::WorkedOn => "Worked on",
             Tab::Viewed => "Viewed",
@@ -117,6 +130,10 @@ impl Tab {
             Tab::Assigned => (
                 "No open work is assigned to you",
                 "Work shows up here once someone assigns it to you.",
+            ),
+            Tab::Agents => (
+                "No agent worked for you yet",
+                "Assign a work item to an agent, or mention one in a comment.",
             ),
             Tab::Starred => (
                 "Nothing has a star yet",
@@ -185,6 +202,8 @@ enum Row {
     /// With how many are below it, when that isn't clear from the rows.
     Heading(&'static str, Option<usize>),
     Item(u64, Beside),
+    /// What an agent does on this work item.
+    Agent(u64, Rc<Session>),
     Talk(Rc<Talk>),
     Place(Place),
     /// "Show all" of the part with this name.
@@ -197,6 +216,7 @@ impl Row {
         match self {
             Row::Heading(name, _) => format!("part-{name}"),
             Row::Item(id, _) => format!("for-you-{id}"),
+            Row::Agent(_, session) => format!("agent-{}", session.id),
             Row::Talk(talk) => format!("talk-{}-{}", talk.item, talk.comment),
             Row::Place(it) => format!("for-you-{}-{}", it.kind.name(), it.id),
             Row::All(name, _) => format!("all-{name}"),
@@ -209,7 +229,7 @@ impl Row {
     }
 
     fn is_new_to(&self, old: &HashSet<SharedString>) -> bool {
-        matches!(self, Row::Item(..) | Row::Talk(_) | Row::Place(_)) && !old.contains(&self.id())
+        !matches!(self, Row::Heading(..) | Row::All(..)) && !old.contains(&self.id())
     }
 }
 
@@ -318,7 +338,7 @@ impl ForYou {
     pub fn current(&self, window: &Window) -> Option<u64> {
         let row = self.focus.is_focused(window).then(|| self.at_cursor())?;
         match &self.rows[row?] {
-            Row::Item(id, _) => Some(*id),
+            Row::Item(id, _) | Row::Agent(id, _) => Some(*id),
             Row::Talk(talk) => Some(talk.item),
             _ => None,
         }
@@ -457,6 +477,10 @@ impl ForYou {
                         rows.extend(ids.into_iter().map(|id| Row::Item(id, Beside::Status)));
                     }
                 }
+            }
+            Tab::Agents => {
+                let all = my_agents(index, names, &self.me, now).into_iter();
+                rows.extend(all.map(|(id, it)| Row::Agent(id, Rc::new(it))));
             }
             Tab::Starred => {
                 let place = |kind, id: &str, name: &str| {
@@ -701,7 +725,7 @@ impl ForYou {
         match row.clone() {
             Row::Heading(..) => {}
             Row::All(part, _) => self.unfold(part, cx),
-            Row::Item(id, _) => self.with_shell(
+            Row::Item(id, _) | Row::Agent(id, _) => self.with_shell(
                 move |shell, window, cx| shell.open_item(id, window, cx),
                 window,
                 cx,
@@ -738,6 +762,7 @@ impl ForYou {
         match row {
             Row::Item(id, _) => open == Some(*id),
             // A work item can have several of these.
+            Row::Agent(id, _) => open == Some(*id) && self.opened == Some(row.id()),
             Row::Talk(talk) => open == Some(talk.item) && self.opened == Some(row.id()),
             _ => false,
         }
@@ -818,7 +843,11 @@ impl ForYou {
                 let text = div().text_color(cx.roles().accent_text).child(label);
                 line.child(self.pressed(&row, spoken, cx).min_h_8().child(text))
             }
-            Row::Item(id, beside) => line.child(self.item(&row, *id, *beside, cx)),
+            Row::Item(id, beside) => line.child(self.item(&row, *id, *beside, None, cx)),
+            Row::Agent(id, it) => {
+                let at = Beside::At(it.changed);
+                line.child(self.item(&row, *id, at, Some(it), cx))
+            }
             Row::Talk(talk) => return self.talk(line, &row, talk, cx),
             Row::Place(place) => {
                 let when = place.at.map(|at| {
@@ -924,6 +953,7 @@ impl ForYou {
         row: &Row,
         id: u64,
         beside: Beside,
+        agent: Option<&Session>,
         cx: &mut Context<Self>,
     ) -> ObservedElement<Stateful<Div>> {
         let area = self.area.clone();
@@ -951,6 +981,9 @@ impl ForYou {
         let mut label = format!("{}, {key} {title}", kind.name());
         if let Some((text, _)) = &due {
             label += &format!(", {text}");
+        }
+        if let Some(agent) = agent {
+            label += &format!(", {}", agent_words(agent, cx));
         }
         if let Some((status, _)) = &status {
             label += &format!(", {status}");
@@ -995,6 +1028,7 @@ impl ForYou {
                 it.child(key.text_xs().text_color(muted))
             })
             .children(due)
+            .children(agent.map(|it| end(100.).child(agent_sign(it, cx))))
             .when(has_room(560.), |it| {
                 it.child(
                     h_flex()
@@ -1341,18 +1375,19 @@ impl Render for ForYou {
         self.want_histories(cx);
         self.has_ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
         self.here = self.at_cursor().map(|at| self.rows[at].id());
-        let tabs = Tab::ALL.map(|tab| {
+        let here = Tab::here(cx);
+        let on = here.iter().position(|it| *it == self.tab);
+        let tabs = here.clone().into_iter().map(|tab| {
             let count = (tab == Tab::Assigned && self.assigned > 0).then_some(self.assigned);
             (tab.name(), count)
         });
         let page = cx.weak_entity();
         let open = move |at: usize, _: &mut Window, cx: &mut App| {
-            let _ = page.update(cx, |page, cx| page.open_tab(Tab::ALL[at], cx));
+            let _ = page.update(cx, |page, cx| page.open_tab(here[at], cx));
         };
-        let on = Tab::ALL.iter().position(|it| *it == self.tab);
         let tabs = counted_tabs(
             "For you",
-            tabs.into_iter(),
+            tabs,
             on,
             open,
             &self.tabs_scroll,

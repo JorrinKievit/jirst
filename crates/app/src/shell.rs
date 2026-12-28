@@ -55,6 +55,7 @@ use jirst_core::{
 };
 
 use crate::{
+    agents,
     all_work::table::{WorkTable, WorkTableEvent},
     avatars::Avatars,
     board::{BoardArea, BoardEvent, End, Step, board_url, full_screen_button},
@@ -583,6 +584,7 @@ impl Shell {
             questions: questions.clone(),
         };
         Avatars::start(copy.clone(), pictures, cx);
+        agents::load(&copy, cx);
         new_files::init(copy.clone(), session.clone(), questions.clone(), cx);
         templates::init(copy.clone(), cx);
         let copied_at = copy.store.borrow().as_ref().and_then(changes_since);
@@ -1624,6 +1626,15 @@ impl Shell {
         });
     }
 
+    /// Opens a work item, ready to write to the agent that works on it.
+    pub(crate) fn talk_to_agent(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.comment(item, window, cx);
+        let panel = self.panel.clone();
+        window.defer(cx, move |window, cx| {
+            panel.update(cx, |panel, cx| panel.talk_to_agent(window, cx));
+        });
+    }
+
     /// Opens a work item at one of its comments, and with `reply` also the field to answer it.
     pub(crate) fn open_comment(
         &mut self,
@@ -2000,6 +2011,7 @@ impl Shell {
 
     /// Reads the lists again, for everything that shows them.
     pub(crate) fn lists_changed(&mut self, cx: &mut Context<Self>) {
+        agents::load(&self.copy, cx);
         let had_screen = self.screens.here.is_some();
         let side = self.screens.side();
         let docs = match self.screens.here.as_ref().map(|it| &it.screen) {

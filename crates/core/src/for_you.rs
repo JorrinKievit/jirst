@@ -10,6 +10,7 @@ use chrono::{DateTime, Days, NaiveDate, TimeDelta, Utc};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{
+    agents::{Session, State},
     edits::Person,
     facts::{Fact, Facts, Index, time},
     jql::{Names, quote},
@@ -105,6 +106,37 @@ pub fn assigned(index: &Index, names: &Names, me: &str) -> [Vec<u64>; 2] {
     };
     let (started, to_do): (Vec<_>, Vec<_>) = mine.into_iter().partition(is_started);
     [started, to_do].map(|all| all.into_iter().map(|item| item.id).collect())
+}
+
+/// How long ago an agent can have started.
+const AGENTS_FOR: TimeDelta = TimeDelta::days(28);
+
+/// What agents did for this person, with the work item: first what needs them, then what goes on,
+/// and then the rest. The last change first.
+pub fn my_agents(
+    index: &Index,
+    names: &Names,
+    me: &str,
+    now: DateTime<Utc>,
+) -> Vec<(u64, Session)> {
+    let Some(field) = names.sessions_field() else {
+        return Vec::new();
+    };
+    let all = index.iter().filter_map(|item| match item.get(field)? {
+        Fact::Agents(all) => Some(all.iter().map(|it| (item.id, it))),
+        _ => None,
+    });
+    let is_mine = |it: &Session| it.by.as_deref() == Some(me) && now - it.started < AGENTS_FOR;
+    let mut mine: Vec<_> = all.flatten().filter(|(_, it)| is_mine(it)).collect();
+    mine.sort_by_key(|(id, it)| {
+        let place = match it.state {
+            State::NeedsInput => 0,
+            State::Working => 1,
+            State::Finished | State::Failed => 2,
+        };
+        (place, Reverse(it.changed), *id)
+    });
+    mine.into_iter().map(|(id, it)| (id, it.clone())).collect()
 }
 
 fn updated(item: &Facts) -> Option<DateTime<Utc>> {

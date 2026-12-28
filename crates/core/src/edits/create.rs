@@ -1142,7 +1142,7 @@ impl Syncer {
 }
 
 impl Store {
-    fn is_unknown(&self, id: u64) -> Result<bool, StoreError> {
+    pub(crate) fn is_unknown(&self, id: u64) -> Result<bool, StoreError> {
         let sql = "SELECT 1 FROM work_item WHERE id = ?1";
         Ok(!self.db.prepare_cached(sql)?.exists([id as i64])?)
     }

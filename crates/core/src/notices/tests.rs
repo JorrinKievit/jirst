@@ -6,7 +6,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    fake_jira::{ACCOUNT_ID, FakeJira, history, item_in},
+    fake_jira::{ACCOUNT_ID, FakeJira, SESSIONS, history, item_in},
     log::tests::add_lists,
     model::{Account, Reference},
     store::{DbKey, Viewed},
@@ -1160,4 +1160,163 @@ fn counting_starts_at_the_notices() {
     let steps = query.query_map([], |row| row.get::<_, String>("detail"));
     let steps: Vec<String> = steps.unwrap().map(Result::unwrap).collect();
     assert_eq!(steps[0], "SCAN notice", "{steps:?}");
+}
+
+/// The same as [`setup`] on a site with agents.
+fn with_agents() -> Setup {
+    let mut s = before_the_copy();
+    let fields = s.store().references_in_order(RefKind::Field).unwrap();
+    let mut fields: Vec<Value> = fields.into_iter().map(|it| it.json).collect();
+    fields.push(
+        json!({"id": SESSIONS, "name": "Agents", "clauseNames": ["AgentSessions"],
+        "schema": {"type": "array", "custom": "x:agent-sessions"}}),
+    );
+    s.fake.set_references(RefKind::Field, fields);
+    s.sync();
+    s.count_since(TimeDelta::days(1));
+    s
+}
+
+/// What Robin does for someone, as Jira gives it. It changed this many seconds ago.
+fn session(by: &str, category: &str, state: &str, seconds: i64) -> Value {
+    let at = |ago: i64| jira_time(Utc::now() - TimeDelta::seconds(ago));
+    json!([{"sessionId": "s1", "state": state, "stateCategory": category,
+        "authorAccountId": by, "agentAccountId": "robin", "startTime": at(seconds + 300),
+        "lastStateChangeAt": at(seconds)}])
+}
+
+fn words(s: &mut Setup) -> Vec<String> {
+    let all = s.all().into_iter();
+    all.map(|it| {
+        format!(
+            "{} {}{}",
+            it.by.unwrap().name,
+            it.words,
+            if it.direct { "!" } else { "" }
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn my_agent_tells_how_it_goes() {
+    let mut s = with_agents();
+    let mut expected = Vec::new();
+    // It isn't my work: I only started it.
+    for (category, state, seconds, says) in [
+        ("WORKING", "WORKING", 60, None),
+        (
+            "NEEDS_INPUT",
+            "INPUT_REQUIRED",
+            2,
+            Some("Agent needs input!"),
+        ),
+        ("WORKING", "WORKING", 20, None),
+        ("FINISHED", "FAILED", 0, Some("Agent failed!")),
+    ] {
+        s.fake
+            .set_sessions(OTHER, session(ACCOUNT_ID, category, state, seconds));
+        s.sync();
+        expected.extend(says);
+        assert_eq!(words(&mut s), expected);
+    }
+    s.fake
+        .set_sessions(MINE, session(ACCOUNT_ID, "FINISHED", "COMPLETED", 0));
+    s.sync();
+    assert!(words(&mut s).contains(&"Agent finished!".to_string()));
+    let kind = s.all().last().unwrap().kind.clone();
+    let session = "s1".to_string();
+    assert_eq!(kind, NoticeKind::Agent { session });
+}
+
+/// Sync hears of an agent and what it did at once, and asks for its name after that.
+#[test]
+fn agent_gets_its_name_later() {
+    let mut s = with_agents();
+    let robin = json!({"accountId": "robin", "displayName": "Robin"});
+    let people = json!({"values": [robin], "isLast": true});
+    s.fake.set_answer("/rest/api/3/user/bulk", 200, people);
+    s.fake
+        .set_sessions(OTHER, session(ACCOUNT_ID, "FINISHED", "COMPLETED", 0));
+    s.sync();
+    assert_eq!(words(&mut s), ["Robin finished!"]);
+}
+
+#[test]
+fn agents_of_others_are_quiet() {
+    let mut s = with_agents();
+    s.fake
+        .set_sessions(MINE, session("kim", "NEEDS_INPUT", "INPUT_REQUIRED", 0));
+    s.sync();
+    assert_eq!(s.ids(), NOTHING);
+}
+
+#[test]
+fn agent_is_told_once() {
+    let mut s = with_agents();
+    s.fake.set_sessions(
+        MINE,
+        session(ACCOUNT_ID, "NEEDS_INPUT", "INPUT_REQUIRED", 60),
+    );
+    assert_eq!(s.sync().len(), 1);
+    assert_eq!(s.sync().len(), 0);
+    s.restart();
+    s.sync();
+    s.change(
+        MINE,
+        kim(),
+        json!({"summary": "Other"}),
+        &[("summary", "Old", "Other")],
+    );
+    s.sync();
+    let agent = |s: &mut Setup| s.ids().iter().filter(|it| it.starts_with("agent:")).count();
+    assert_eq!(agent(&mut s), 1);
+    // The next time that it needs something is news.
+    s.fake.set_sessions(
+        MINE,
+        session(ACCOUNT_ID, "NEEDS_INPUT", "INPUT_REQUIRED", 0),
+    );
+    s.sync();
+    assert_eq!(agent(&mut s), 2);
+}
+
+#[test]
+fn old_sessions_are_quiet() {
+    // In the first copy.
+    let mut s = before_the_copy();
+    s.fake
+        .set_sessions(MINE, session(ACCOUNT_ID, "FINISHED", "COMPLETED", 0));
+    s.sync();
+    assert_eq!(s.ids(), NOTHING);
+    // When an older Jirst didn't notice them.
+    let mut s = with_agents();
+    let sql = "DELETE FROM setting WHERE name = 'sync.sessions_caught_up'";
+    assert_eq!(s.store().db.execute(sql, []).unwrap(), 1);
+    s.fake
+        .set_sessions(MINE, session(ACCOUNT_ID, "FINISHED", "COMPLETED", 18_000));
+    s.sync();
+    assert!(!agents::of(&s.store().work_item_in_jira(MINE).unwrap().unwrap()).is_empty());
+    assert_eq!(s.ids(), NOTHING);
+    // From before notices count.
+    let mut s = with_agents();
+    s.count_since(TimeDelta::zero());
+    s.fake
+        .set_sessions(MINE, session(ACCOUNT_ID, "FINISHED", "COMPLETED", 60));
+    s.sync();
+    assert_eq!(s.ids(), NOTHING);
+}
+
+#[test]
+fn no_wish_for_agents() {
+    let mut s = with_agents();
+    let mut wishes = Wishes::default();
+    assert_eq!(wishes.agents, Wish::ListAndDesktop);
+    wishes.agents = Wish::Nothing;
+    s.store().set_wishes(&wishes).unwrap();
+    s.fake.set_sessions(
+        MINE,
+        session(ACCOUNT_ID, "NEEDS_INPUT", "INPUT_REQUIRED", 0),
+    );
+    s.sync();
+    assert_eq!(s.ids(), NOTHING);
 }

@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::{
+    agents,
     details::{self, Shown},
     development,
     model::{Reference, WorkItem},
@@ -71,6 +72,11 @@ pub fn cell(item: &WorkItem, field: &Reference) -> Shown {
                 None => empty(),
             }
         }
+        _ if details::type_of(&field.json["schema"]) == agents::FIELD_TYPE => {
+            let all = agents::read(value).unwrap_or_default();
+            all.first()
+                .map_or_else(empty, |it| Shown::Text(it.state.words().into()))
+        }
         _ => details::value(item, field).unwrap_or_else(empty),
     }
 }
@@ -108,7 +114,9 @@ mod tests {
                 "customfield_1": -2.5, "customfield_2": "https://example.com",
                 "customfield_3": [person], "customfield_4": {"links": {}},
                 "customfield_5": "{pullrequest={dataType=pullrequest, state=MERGED, stateCount=2}}",
-                "customfield_6": "{}", "timespent": 5400, "timetracking": {"timeSpent": "1h 30m"},
+                "customfield_6": "{}", "customfield_7": [{"sessionId": "s", "state": "WORKING",
+                    "agentAccountId": "robin", "startTime": "2026-12-24T10:00:00Z",
+                    "lastStateChangeAt": "2026-12-24T10:00:00Z"}], "timespent": 5400, "timetracking": {"timeSpent": "1h 30m"},
                 "aggregatetimespent": 108_000, "aggregatetimeestimate": 5400,
                 "aggregatetimeoriginalestimate": 1800, "workratio": -1,
                 "aggregateprogress": {"progress": 1, "total": 2, "percent": 50},
@@ -183,6 +191,8 @@ mod tests {
                 text("2 pull requests, merged"),
             ),
             ("customfield_6", "any", "devsummarycf", text("")),
+            ("customfield_7", "array", "agent-sessions", text("Working")),
+            ("customfield_8", "array", "agent-sessions", text("")),
             ("resolution", "resolution", "", text("")),
             ("customfield_9", "string", "textfield", text("")),
         ] {

@@ -966,6 +966,7 @@ impl Syncer {
         edits: &[Edit],
         now: DateTime<Utc>,
     ) -> Result<(), SyncError> {
+        self.look_at_sent(edits);
         let result = self.finish(edits);
         if or_stop(result)?.is_some() {
             self.check_sign_in()?;
