@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 
 use super::{
-    Content, Store, Task,
+    Content, Of, Store, Task,
     edits::{TICK, WikiEdit},
 };
 use crate::{
@@ -77,6 +77,15 @@ pub struct TaskRow {
 }
 
 impl TaskRow {
+    /// Whether it is one of those, as far as the copy knows.
+    pub fn is_of(&self, of: &Of) -> bool {
+        match of {
+            Of::Space(id) => self.on.as_ref().is_some_and(|it| it.space == *id),
+            Of::Page(id) => self.task.page == *id,
+            Of::Person(id) | Of::Me(id) => self.task.assigned.as_ref() == Some(id),
+        }
+    }
+
     /// Its day has passed and it isn't done.
     pub fn is_late(&self, today: NaiveDate) -> bool {
         !self.task.done && self.day.is_some_and(|it| it < today)

@@ -220,7 +220,8 @@ impl Store {
         Ok(linked)
     }
 
-    /// Whether the links of every current page and blog post are known. The texts of old ones aren't
+    /// Whether the links of every current page and blog post are known, and what else is read from
+    /// their texts, such as which have a decision. The texts of old ones aren't
     /// in the copy, and others can still be on their way, or from before a change.
     pub fn knows_all_links(&self) -> Result<bool, StoreError> {
         let sql = "SELECT NOT EXISTS (SELECT 1 FROM content

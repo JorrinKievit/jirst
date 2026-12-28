@@ -14,7 +14,9 @@ mod people;
 mod plain;
 mod reuse;
 mod search;
+mod synced;
 mod table;
+mod tasks;
 mod tree;
 
 #[cfg(test)]
@@ -22,7 +24,7 @@ mod tests;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::Arc,
@@ -52,7 +54,7 @@ use jirst_core::{
         links::link_to,
         macros::{
             self, Contents, Converter, Gallery, Kept, LabelList, LinkTo, Linked, NoResult, Out,
-            Pages, People, Reused, SearchBox, Table, Web,
+            Pages, People, Reused, SearchBox, Table, TaskNews, TaskTable, Web,
         },
     },
 };
@@ -69,7 +71,7 @@ use super::{
 };
 use crate::{
     board::BoardArea,
-    panel::rich_text::{Around, Macros, RichText, Seat, Shown},
+    panel::rich_text::{Around, Macros, RichText, Seat, Shown, Synced},
     shell::{LocalCopy, Shell},
     theme::ActiveRoles,
 };
@@ -116,6 +118,8 @@ enum Ready {
     Text(Rc<[Block]>, Option<SharedString>),
     List(Pages),
     Table(Table),
+    /// Action items.
+    Tasks(Box<TaskTable>),
     People(People),
     Labels(LabelList),
     /// Of another page.
@@ -239,6 +243,12 @@ pub struct Works {
     returns: usize,
     /// How far asking for the labels of files is.
     labels: HashMap<FilesOf, Labels>,
+    reports: tasks::Reports,
+    /// The sources of the synced blocks that show here, by the id in the copy, and whether something
+    /// changed since.
+    synced: HashMap<String, (Synced, bool)>,
+    /// These are being looked up. One at a time for each, so the last answer is the newest.
+    lookups: HashSet<String>,
 }
 
 /// Asking for the labels of the files of one page or space.
@@ -268,12 +278,15 @@ struct Job {
     has_no_work: bool,
     /// See [`Works`].
     lost_at: Option<DateTime<Utc>>,
+    /// For the reports about action items.
+    news: TaskNews,
 }
 
 /// What came out of one macro.
 struct Answer {
     out: Out,
     found: Option<jira::Found>,
+    tasks: Option<TaskTable>,
     kept: Option<Kept>,
     /// The copy of Jira couldn't be read, which says nothing about what is in it.
     is_unread: bool,
@@ -308,7 +321,13 @@ impl Job {
             let is_unread = found.is_err() || self.has_no_work;
             let mut found = found.unwrap_or_default().into_iter();
             let one = |(it, out): (&Macro, Result<Out, StoreError>)| -> Done {
-                let out = out?;
+                let mut out = out?;
+                let mut tasks = None;
+                match macros::task_report(it, &around)? {
+                    Some(Ok(report)) => tasks = Some(report.table(&self.news, &around)?),
+                    Some(Err(instead)) => out = instead,
+                    None => {}
+                }
                 let mut answer = None;
                 if matches!(out, Out::Work(_)) {
                     if !has_work && !self.has_no_work {
@@ -325,6 +344,7 @@ impl Job {
                     is_unread: is_unread && matches!(out, Out::Work(_)),
                     out,
                     found: answer,
+                    tasks,
                     // An old one can be about a space of Jira that this person lost since.
                     kept: kept.filter(|kept| {
                         let is_after = self.lost_at.is_none_or(|lost| kept.at > lost);
@@ -402,6 +422,7 @@ impl Works {
             work: None,
             has_no_work: false,
             lost_at: self.lost_at,
+            news: self.reports.news.clone(),
         }
     }
 
@@ -445,6 +466,17 @@ impl Works {
         let spaces = spaces(area);
         let lost = self.seen.1.difference(&spaces).next().is_some();
         self.seen = (version, spaces);
+        if !self.synced.is_empty() {
+            // A work item can have the source of one.
+            match lost {
+                true => {
+                    self.round += 1;
+                    self.synced.clear();
+                }
+                false => self.renew_synced(),
+            }
+            cx.notify();
+        }
         let is_ours = |it: &One| macros::is_about_work(&it.it);
         if !self.all.iter().any(is_ours) {
             return;
@@ -504,8 +536,12 @@ impl Works {
         });
         let one = &mut self.all[at];
         one.is_near = true;
+        let ready = one.ready.clone();
         if one.is_stale {
             self.work(cx);
+        }
+        if let Some(Ready::Tasks(table)) = ready.as_deref() {
+            self.ask_tasks(table, cx);
         }
         self.ask_next(cx);
     }
@@ -530,6 +566,9 @@ impl Works {
                         return None;
                     }
                     let job = this.job_for(&macros, cx);
+                    if macros.iter().any(tasks::is_report) {
+                        this.reports.starts();
+                    }
                     Some((macros, job, this.round))
                 });
                 let Ok(Some((macros, job, round))) = next else {
@@ -543,7 +582,9 @@ impl Works {
     }
 
     fn take(&mut self, macros: Vec<Macro>, done: AllDone, round: usize, cx: &mut Context<Self>) {
+        let has_report = macros.iter().any(tasks::is_report);
         if round != self.round {
+            self.reports.ends(!has_report);
             for one in self.all.iter_mut().filter(|it| macros.contains(&it.it)) {
                 one.is_stale = true;
             }
@@ -557,12 +598,13 @@ impl Works {
                 }
                 done
             }
-            Ok(None) => return,
+            Ok(None) => return self.reports.ends(false),
             Err(_) => {
                 let failed = |_: &Macro| Err(StoreError::Damaged);
                 macros.iter().map(failed).collect()
             }
         };
+        let mut waits = None;
         for (it, done) in macros.iter().zip(done) {
             let Some(one) = self.all.iter_mut().find(|one| one.it == *it) else {
                 continue;
@@ -575,6 +617,7 @@ impl Works {
                 Ok(Some(Answer {
                     out,
                     found,
+                    tasks,
                     kept,
                     is_unread,
                 })) => {
@@ -584,6 +627,10 @@ impl Works {
                             .map(|it| it.to_string().into())
                     };
                     let ready = match (out, found) {
+                        _ if let Some(mut table) = tasks => {
+                            waits = Some(std::mem::take(&mut table.waits));
+                            Ready::Tasks(Box::new(table))
+                        }
                         (_, Some(found)) => jira::Drawn::of(found),
                         (Out::Work(_), None) if is_unread && macros::is_work_list(&one.it) => {
                             Ready::Problem(UNREAD_JIRA.into())
@@ -620,6 +667,12 @@ impl Works {
                 Err(_) if one.ready.is_some() => {}
                 Err(_) => one.ready = Some(Rc::new(Ready::Problem(UNREAD.into()))),
             }
+        }
+        if has_report {
+            self.reports.ends(waits.is_some());
+        }
+        if let Some(waits) = waits {
+            self.reports.settle(waits);
         }
         self.ask_next(cx);
         cx.notify();
@@ -810,6 +863,7 @@ impl Works {
         for one in &mut self.all {
             (one.is_stale, one.is_near) = (true, false);
         }
+        self.renew_synced();
         self.resting = None;
         cx.notify();
     }
@@ -827,10 +881,15 @@ impl Works {
                 }
             }
         }
+        if matches!(event, WikiEvent::Edits | WikiEvent::Tasks) {
+            self.ticks_changed(cx);
+        }
         match event {
             // Nothing of it stays on the screen.
             WikiEvent::Gone(_) | WikiEvent::Unreadable { .. } => {
                 self.round += 1;
+                self.reports.forget();
+                self.synced.clear();
                 for one in &mut self.all {
                     one.result = None;
                     // Someone can be typing in a box, which shows nothing of the copy by itself.
@@ -854,7 +913,8 @@ impl Works {
             | WikiEvent::Spaces
             | WikiEvent::People
             | WikiEvent::ExtrasComplete => {
-                if self.resting.is_none() && !self.all.is_empty() {
+                let has_any = !self.all.is_empty() || !self.synced.is_empty();
+                if self.resting.is_none() && has_any {
                     self.resting = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(REST).await;
                         let _ = this.update(cx, |this, cx| this.renew(cx));
@@ -863,6 +923,7 @@ impl Works {
             }
             // The connection is back.
             WikiEvent::Problem(None) => {
+                self.reports.is_back();
                 self.cant_open.clear();
                 self.returns += 1;
                 self.labels_again(cx);
@@ -912,6 +973,9 @@ impl PageMacros {
             is_signed_out: shell.wiki.is_signed_out,
             returns: 0,
             labels: HashMap::new(),
+            reports: tasks::Reports::default(),
+            synced: HashMap::new(),
+            lookups: HashSet::new(),
             resting: None,
             shell: weak.clone(),
             area: area.clone(),
@@ -943,6 +1007,8 @@ impl PageMacros {
             self.works.update(cx, |works, _| {
                 works.round += 1;
                 works.all.clear();
+                works.reports.forget();
+                works.synced.clear();
             });
         }
         let doc = doc.cloned().map(Arc::new);
@@ -1295,6 +1361,7 @@ impl Render for MacroView {
                 }
                 Ready::List(pages) => self.draw_list(&ready, pages, window, cx),
                 Ready::Table(table) => self.draw_table(&ready, table, cx),
+                Ready::Tasks(it) => self.draw_tasks(&ready, it, cx),
                 Ready::People(it) => self.draw_people(it, cx),
                 Ready::Labels(it) => self.draw_labels(it, cx),
                 Ready::Reused(it, blocks) => self.draw_reused(it, blocks, cx),
@@ -1316,6 +1383,7 @@ impl Render for MacroView {
         let has_again = match self.last.as_deref() {
             Some(Ready::Problem(why)) => can_pass(why),
             Some(Ready::Ask) => true,
+            Some(Ready::Tasks(it)) => self.has_trouble(it, cx),
             _ => false,
         };
         if !has_again && self.again.is_focused(window) {

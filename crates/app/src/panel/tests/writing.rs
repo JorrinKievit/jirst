@@ -635,10 +635,9 @@ fn save_source(app: &mut TestApp, words: &str, seconds: i64) {
 /// The words of the source that the panel shows.
 fn in_the_copy(app: &mut TestApp) -> Option<String> {
     let panel = panel(app);
-    app.window(|_, _| {});
-    app.cx.read(|cx| {
+    app.window(|_, cx| {
         let around = panel.read(cx).open.as_ref()?.around.clone();
-        let source = (around.synced)("x/7/s")?;
+        let source = (around.synced)("x/7/s", cx).source()?;
         Some(format!("{}: {}", source.key, adf::plain(&source.document)))
     })
 }

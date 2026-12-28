@@ -125,16 +125,41 @@ pub type TickFn = dyn Fn(usize, &mut Window, &mut App);
 type PictureFn = dyn Fn(&Media, &App) -> Picture;
 type AboutFileFn = dyn Fn(&Media) -> Option<SharedString>;
 type AttachmentFn = dyn Fn(&str) -> Option<String>;
-type SyncedFn = dyn Fn(&str) -> Option<Rc<Source>>;
+type SyncedFn = dyn Fn(&str, &mut App) -> Synced;
 type TitleFn = dyn Fn(&str) -> Option<Title>;
 /// Gets what stands behind the `#` of the address of a heading.
 pub type HeadingFn = dyn Fn(&str, &mut Window, &mut App);
 
-/// The work item that has the content of a synced block.
+/// What a copy of a synced block shows.
+#[derive(Clone)]
+pub enum Synced {
+    There(Rc<Source>),
+    /// Another thread looks for it.
+    Waits,
+    /// Jirst doesn't have it, or this person can't see it.
+    Missing,
+}
+
+impl Synced {
+    pub fn source(self) -> Option<Rc<Source>> {
+        match self {
+            Synced::There(it) => Some(it),
+            Synced::Waits | Synced::Missing => None,
+        }
+    }
+}
+
+/// The work item or page that has the content of a synced block.
 pub struct Source {
+    /// Its key or title.
     pub key: SharedString,
     /// `None` while Jira doesn't have it.
     pub url: Option<SharedString>,
+    /// When it changed last, in words.
+    pub changed: Option<SharedString>,
+    /// Whether this person may change it there, as far as Jirst knows.
+    pub may_edit: bool,
+    /// To put in another text.
     pub document: Value,
     pub blocks: Rc<[Block]>,
 }
@@ -193,7 +218,7 @@ impl Default for Around {
             about_file: Box::new(|_| None),
             beside: None,
             attachment: Box::new(|_| None),
-            synced: Box::new(|_| None),
+            synced: Box::new(|_, _| Synced::Missing),
             title: Box::new(|_| None),
             is_missing: Box::new(|_| false),
             has_new_files: false,
@@ -208,7 +233,7 @@ impl Default for Around {
 }
 
 impl Around {
-    /// Where a synced block can be changed: the work item with its source, or this one.
+    /// Where a synced block can be changed: the work item or page with its source, or this one.
     pub fn page_of(&self, source: Option<&Source>) -> Option<Open> {
         match source {
             Some(source) => source.url.clone().map(|url| Open::Browser(Some(url))),
@@ -1488,15 +1513,17 @@ impl<'a> Draw<'a> {
         body
     }
 
-    /// A text that several work items share. It is changed in the browser, because only Jira passes
-    /// a change on to the copies.
+    /// A text that several work items and pages share. It is changed in the browser, because only
+    /// Atlassian passes a change on to the copies.
     fn synced(&mut self, id: &str, content: Option<&[Block]>, depth: usize) -> AnyElement {
         let index = self.next_of("synced");
         let around = self.around.clone();
-        let source = match content {
-            Some(_) => None,
-            None => (around.synced)(id),
+        let found = match content {
+            Some(_) => Synced::Missing,
+            None => (around.synced)(id, self.cx),
         };
+        let waits = matches!(found, Synced::Waits);
+        let source = found.source();
         let blocks = match (content, &source) {
             (Some(blocks), _) => Some(blocks),
             (None, Some(source)) if !self.in_copy => Some(&source.blocks[..]),
@@ -1514,6 +1541,7 @@ impl<'a> Draw<'a> {
                 // two lines that share a selection never stop drawing.
                 v_flex().child(div().id(("inside", index)).child(body))
             }
+            None if waits => h_flex().child(self.line(Words::plain("Looking for this text…"))),
             None => {
                 let words = self.line(Words::plain("This text lives in another place."));
                 // The editor has a menu for it, here and below.
@@ -1532,7 +1560,10 @@ impl<'a> Draw<'a> {
                 None => Words::plain(&words),
             })
         });
-        let change = to.filter(|_| has_content && !self.still);
+        let changed = source.as_ref().and_then(|it| it.changed.clone());
+        let changed = changed.map(|it| self.line(Words::plain(&it)));
+        let may_edit = source.as_ref().is_none_or(|it| it.may_edit);
+        let change = to.filter(|_| has_content && may_edit && !self.still);
         let change = change.map(|to| self.line(Words::link("Edit in browser", to, self.cx)));
         let roles = self.cx.roles();
         let icon = Icon::new(IconName::RefreshCw).size_3().flex_shrink_0();
@@ -1543,6 +1574,7 @@ impl<'a> Draw<'a> {
             .text_color(roles.text_muted)
             .child(h_flex().gap_1().child(icon).child("Synced"))
             .children(from)
+            .children(changed)
             .child(div().flex_1())
             .children(change);
         v_flex()

@@ -2165,3 +2165,4 @@ fn database_in_a_page() {
 
 mod elsewhere;
 mod files;
+mod reports;

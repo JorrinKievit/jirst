@@ -78,7 +78,7 @@ use jirst_core::{
     site::SiteUrl,
     store::{Store, StoreError, Viewed},
     sync::SyncEvent,
-    wiki::{self, Life},
+    wiki::{self, Life, macros::synced_source},
 };
 use serde_json::{Value, json};
 
@@ -110,7 +110,7 @@ use history::{Asked, History};
 use links::Linked;
 use pictures::{Pictures, Unnamed};
 use pins::{Dragged, Pins};
-use rich_text::{Around, RichText, Source, Title};
+use rich_text::{Around, RichText, Source, Synced, Title};
 use saving_all::SavingAll;
 use tables::{Over, Tables};
 use worklog::Entry;
@@ -304,20 +304,59 @@ impl Sources {
             return known.clone();
         }
         let find = || {
-            let store = self.copy.store.borrow();
-            let store = store.as_ref()?;
-            let (item, document) = store.synced_block(id).ok()??;
-            let key = store.key_of(item).ok()??;
-            Some(Rc::new(Source {
-                url: (!is_new(item)).then(|| browse_url(&self.site, &key)),
-                key: shown_key(&key),
-                blocks: adf::read(&document).into(),
-                document,
-            }))
+            let of_item = || {
+                let store = self.copy.store.borrow();
+                let item = ItemSource::read(id, store.as_ref()?, &self.site);
+                Some(Source::of_item(item.ok()??))
+            };
+            let of_page = || {
+                let read = |store: &wiki::Store| synced_source(id, store, &self.site, None);
+                Some(Source::of_page(self.wiki.read(read).ok()???))
+            };
+            Some(Rc::new(of_item().or_else(of_page)?))
         };
         let found = find();
         self.known.borrow_mut().insert(id.into(), found.clone());
         found
+    }
+}
+
+/// The work item that has the source of a synced block, as another thread can read it.
+pub(crate) struct ItemSource {
+    id: u64,
+    key: String,
+    url: SharedString,
+    document: Value,
+}
+
+impl ItemSource {
+    pub fn read(id: &str, store: &Store, site: &SiteUrl) -> Result<Option<Self>, StoreError> {
+        // Such a copy is never about a work item, also when the page is lost.
+        if wiki::page_in(id).is_some() {
+            return Ok(None);
+        }
+        let Some((item, document)) = store.synced_block(id)? else {
+            return Ok(None);
+        };
+        Ok(store.key_of(item)?.map(|key| ItemSource {
+            id: item,
+            url: browse_url(site, &key),
+            key,
+            document,
+        }))
+    }
+}
+
+impl Source {
+    pub fn of_item(it: ItemSource) -> Source {
+        Source {
+            url: (!is_new(it.id)).then_some(it.url),
+            key: shown_key(&it.key),
+            changed: None,
+            may_edit: true,
+            blocks: adf::read(&it.document).into(),
+            document: it.document,
+        }
     }
 }
 
@@ -624,6 +663,7 @@ impl Panel {
 
     /// The copy of Confluence has other pages, or other titles.
     pub fn forget_pages(&self, cx: &mut Context<Self>) {
+        self.sources.known.borrow_mut().clear();
         self.sources.content.borrow_mut().clear();
         self.sources.titles.borrow_mut().clear();
         cx.notify();
@@ -771,7 +811,7 @@ impl Panel {
                 let _ = panel.update(cx, |panel, cx| panel.follow(to, window, cx));
             }),
             attachment: Box::new(move |id| behind.borrow().attachment_of(id)),
-            synced: Box::new(move |id| sources.of(id)),
+            synced: Box::new(move |id, _| sources.of(id).map_or(Synced::Missing, Synced::There)),
             title: Box::new(move |url| titles.title(url)),
             has_page: Cell::new(false),
             ..Around::default()

@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Whose or where.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Of {
     /// Given to this account, and made by it. The copy has these too, see
     /// [`Store::tasks`](crate::wiki::Store::tasks).

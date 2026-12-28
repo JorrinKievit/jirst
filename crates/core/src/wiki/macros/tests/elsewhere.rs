@@ -44,7 +44,7 @@ fn side(all: &[(&str, &str)]) -> Value {
 }
 
 impl Copy {
-    fn add(&mut self, id: u64, title: &str, labels: &[&str], content: Value) {
+    pub(super) fn add(&mut self, id: u64, title: &str, labels: &[&str], content: Value) {
         self.put(&[labelled(page(id, title, Some(1)), labels)]);
         self.write(id, in_doc(content));
     }
@@ -261,7 +261,7 @@ fn column(table: &Table, name: &str) -> Vec<String> {
 }
 
 /// How many macros are left, at any depth.
-fn macros_in(blocks: &[Block]) -> usize {
+pub(super) fn macros_in(blocks: &[Block]) -> usize {
     let mut count = 0;
     adf::each_part(blocks, &mut |part| match part {
         adf::Part::Macro(_) => count += 1,

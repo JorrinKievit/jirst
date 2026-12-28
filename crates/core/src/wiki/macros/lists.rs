@@ -517,7 +517,8 @@ pub fn of_starred_spaces(it: &Macro) -> Option<Macro> {
     is_dashboard.then(|| with(it, "spaces", "@favorite"))
 }
 
-fn with(it: &Macro, name: &str, value: &str) -> Macro {
+/// The same macro with another choice.
+pub(super) fn with(it: &Macro, name: &str, value: &str) -> Macro {
     let mut it = it.clone();
     it.params.text.insert(name.into(), value.into());
     it

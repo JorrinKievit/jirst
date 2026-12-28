@@ -267,7 +267,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F226 | Open a link in a side panel | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/view-content-in-a-side-panel/) |
 | F227 | Details of a page | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/get-to-know-the-new-and-simplified-content-layout/) |
 | F228 | Read time and views | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/view-insights-on-pages/) |
-| F229 | Synced blocks in a page | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/reuse-content-with-synced-blocks/) |
+| F229 | Synced blocks in a page | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/reuse-content-with-synced-blocks/) |
 | F230 | Related pages | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/discover-relevant-content-with-related-pages/) |
 | F231 | Presenter mode | 8 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/present-your-page-with-presenter-mode/) |
 | F232 | Versions: read, compare, restore and delete | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
@@ -280,7 +280,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F234 | Lists of pages | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-macros-to-show-confluence-content-on-pages/) |
 | F235 | Excerpts, included pages and content properties | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-page-properties-report-macro/) |
 | F236 | People, labels and spaces | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-contributors-macro/) |
-| F237 | Task and decision reports | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-task-report-macro/) |
+| F237 | Task and decision reports | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-task-report-macro/) |
 | F238 | Files, video and web pages | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/use-macros-to-include-media-on-confluence-pages/) |
 | F239 | Charts | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/charts-and-connected-data/) |
 | F240 | Jira work items and charts in a page | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-the-jira-issues-macro/) |

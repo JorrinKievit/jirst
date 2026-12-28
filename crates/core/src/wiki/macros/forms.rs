@@ -5,8 +5,12 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    About, CORE, Group, Param, ParamKind as Is, conditions, files::WIDGET, known, param,
+    About, CORE, Group, Param, ParamKind as Is,
+    conditions::{self, CURRENT_SPACE},
+    files::WIDGET,
+    known, param,
     params::since,
+    tasks::{DECISIONS, TASKS, day},
 };
 use crate::adf::Macro;
 use crate::wiki::links::named;
@@ -78,6 +82,13 @@ const OFFERS: &[(&str, &str, &str, bool)] = &[
         "2",
         false,
     ),
+    (
+        TASKS,
+        "Action items of spaces and pages, to tick",
+        "1",
+        false,
+    ),
+    (DECISIONS, "The decisions on pages", "1", false),
     ("contributors", "Who worked on a page", "1", false),
     (
         "contributors-summary",
@@ -185,8 +196,10 @@ const MORE: &[About] = &[
 const BY_LABEL: &str = "contentbylabel";
 const REPORT: &str = "detailssummary";
 /// These find their content with CQL.
-const WITH_QUERY: [&str; 2] = [BY_LABEL, REPORT];
+const WITH_QUERY: [&str; 3] = [BY_LABEL, REPORT, DECISIONS];
 const JIRA_CHART: &str = "jirachart";
+/// The spaces and pages of a task report together, as `space:HR,page:12`.
+const PLACES: &str = "spaceAndPage";
 
 /// What Jirst knows about one of Confluence's own macros.
 pub fn about(key: &str) -> Option<&'static About> {
@@ -226,6 +239,20 @@ pub fn attrs(about: &About, chosen: &[(&str, &str)]) -> Value {
         // It names the site of Jira, and without a name it has no work items.
         params.insert("server".into(), json!({"value": "System Jira"}));
     }
+    // Without a choice, a task report is about the whole site.
+    if about.key == TASKS && !params.contains_key("pages") {
+        params
+            .entry("spaces")
+            .or_insert(json!({"value": CURRENT_SPACE}));
+    }
+    if about.key == DECISIONS {
+        let here = format!("space = {CURRENT_SPACE}");
+        params.entry("cql").or_insert(json!({"value": here}));
+    }
+    let mut params = Value::Object(params);
+    if about.key == TASKS {
+        name_places(&mut params);
+    }
     json!({
         "extensionType": CORE,
         "extensionKey": about.key,
@@ -238,6 +265,21 @@ pub fn attrs(about: &About, chosen: &[(&str, &str)]) -> Value {
             },
         },
     })
+}
+
+/// The form of Confluence reads the spaces and pages of a task report from one other choice.
+fn name_places(params: &mut Value) {
+    let mut all = Vec::new();
+    for (name, kind) in [("spaces", "space"), ("pages", "page")] {
+        let chosen = params[name]["value"].as_str().unwrap_or_default();
+        let chosen = chosen.split(',').map(str::trim);
+        let chosen = chosen.filter(|it| !it.is_empty());
+        all.extend(chosen.map(|it| format!("{kind}:{it}")));
+    }
+    match (all.is_empty(), params.as_object_mut()) {
+        (true, Some(params)) => _ = params.remove(PLACES),
+        _ => params[PLACES] = json!({"value": all.join(",")}),
+    }
 }
 
 /// What someone chose for one macro, to look at and to change. What the form doesn't know stays.
@@ -355,6 +397,9 @@ impl Settings {
         if self.about.key == JIRA_CHART {
             self.name_defaults();
         }
+        if self.about.key == TASKS && matches!(param.name, "spaces" | "pages") {
+            name_places(&mut self.parameters["macroParams"]);
+        }
     }
 
     /// Confluence draws no chart of Jira that leaves out what it is about, also when that is the
@@ -373,6 +418,8 @@ impl Settings {
         let mut all = self.about.params.iter();
         all.find(|it| match it.kind {
             Is::Cql => it.required && self.query().is_none_or(|it| it.is_empty()),
+            // One of the two is enough.
+            Is::SpaceKeys if self.stored("pages").is_some() => false,
             _ => it.required && self.value(it).is_empty(),
         })
     }
@@ -430,6 +477,7 @@ pub fn problem(param: &Param, value: &str) -> Option<String> {
             let is_time = since(value, chrono::Utc::now()).is_some();
             (!is_time).then(|| "Use a time like 3d or 2h 30m".into())
         }
+        Is::Day => (day(value).is_none()).then(|| "Use a day like 31-12-2026".into()),
         _ => None,
     }
 }
@@ -560,6 +608,7 @@ mod tests {
                 "change-history",
                 "contributors",
                 "contributors-summary",
+                "decisionreport",
                 "detailssummary",
                 "excerpt-include",
                 "include",
@@ -569,6 +618,7 @@ mod tests {
                 "profile",
                 "profile-picture",
                 "related-labels",
+                "tasks-report-macro",
                 "userlister",
             ]
         );
@@ -644,6 +694,9 @@ mod tests {
             Is::Page => "HR:Leave",
             Is::Space => "HR",
             Is::Spaces => "HR,@self",
+            Is::SpaceKeys => "HR,VAT",
+            Is::Pages => "12,13",
+            Is::Day => "31-12-2026",
             Is::People => "70121:kim",
             Is::Cql => "label = \"vat\"",
             Is::Period => "2h 30m",
@@ -659,7 +712,9 @@ mod tests {
             for param in about.params.iter().filter(is_open) {
                 // A chart of Jira names its defaults.
                 let is_named = about.key == JIRA_CHART && form.get(param) == param.default;
-                assert!(form.get(param).is_empty() || is_named);
+                let is_here = [TASKS, DECISIONS].contains(&about.key)
+                    && form.get(param).ends_with(CURRENT_SPACE);
+                assert!(form.get(param).is_empty() || is_named || is_here);
                 let value = sample(param);
                 assert_eq!(problem(param, value), None);
                 form.set(param, value);

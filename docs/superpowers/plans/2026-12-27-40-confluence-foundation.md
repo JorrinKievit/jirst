@@ -166,7 +166,7 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 - A screen gives `RichText::page` its title as `label`, and the keyboard with `focus_handle` of the `Reader`, such as after a press in a list of headings.
 - Open: a table or a layout is one block, so all of it is drawn as soon as a part is in view. The speed of a table with thousands of cells isn't measured.
 - Text next to a picture (`wrap-left`, `wrap-right`) isn't possible in GPUI: the picture stands at that side alone.
-- **With C20:** copying takes the body of a macro and not its result. **With C56:** the content of a synced block from another page is selected on its own, not together with the page.
+- **With C20:** copying takes the body of a macro and not its result. The content of a synced block from another page is selected on its own, not together with the page.
 
 **Help** (`insert-elements-into-a-page`, `create-and-manage-layouts`, `insert-links-and-anchors`, `automatic-performance-optimization`): fixed heading row, detected language, dates in the format of the site, overdue action items in red, link of a heading. Left out: performance mode, because nothing has to be turned off.
 

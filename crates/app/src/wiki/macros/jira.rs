@@ -60,6 +60,20 @@ impl Copy {
             reader: shell.copy.reader(),
         }
     }
+
+    /// Only the copy, without its index. `None` when there is none, or it is closed.
+    pub fn read<T>(
+        &self,
+        act: impl FnOnce(&Store) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
+        let read = || {
+            let is_there = self.path.exists();
+            is_there
+                .then(|| act(&Store::open(&self.path, &self.key)?))
+                .transpose()
+        };
+        self.reader.read(read).unwrap_or(Ok(None))
+    }
 }
 
 impl Away {

@@ -65,7 +65,9 @@ pub(super) const FILE: File = File {
 /// So many pages in each other. Deeper there is a link.
 const DEEPEST: usize = 5;
 /// So many blocks come from other pages for one macro.
-const MOST: usize = 2000;
+pub(super) const MOST: usize = 2000;
+/// So many blocks fit in all cells of a report together.
+pub(super) const BLOCKS: usize = 20_000;
 
 /// What a page shows of another one.
 pub struct Reused {
@@ -101,12 +103,14 @@ pub(super) enum Taken {
     Excerpt(u64, String),
     /// A cell for a report.
     Cell(u64),
+    /// A synced block, with its id.
+    Synced(u64, String),
 }
 
 impl Taken {
     pub fn page(&self) -> u64 {
         match self {
-            Taken::Page(id) | Taken::Excerpt(id, _) | Taken::Cell(id) => *id,
+            Taken::Page(id) | Taken::Excerpt(id, _) | Taken::Cell(id) | Taken::Synced(id, _) => *id,
         }
     }
 }

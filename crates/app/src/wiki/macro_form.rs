@@ -131,7 +131,7 @@ impl Focusable for MacroForm {
 fn is_from_copy(param: &Param) -> bool {
     matches!(
         param.kind,
-        Is::Labels | Is::Page | Is::Space | Is::Spaces | Is::Cql
+        Is::Labels | Is::Page | Is::Pages | Is::Space | Is::SpaceKeys | Is::Spaces | Is::Cql
     )
 }
 
@@ -148,6 +148,7 @@ fn word_for(param: &Param, value: &str) -> String {
         Is::Choice(all) | Is::Several(all) => all,
         Is::Page => PAGES,
         Is::Space | Is::Spaces => SPACES,
+        Is::SpaceKeys => HERE,
         _ => &[],
     };
     let one = |value: &str| {
@@ -177,6 +178,9 @@ const SPACES: &[(&str, &str)] = &[
     ("@personal", "Personal spaces"),
 ];
 
+/// A task report finds nothing for the words of [`SPACES`].
+const HERE: &[(&str, &str)] = &[(CURRENT_SPACE, "The space of this page")];
+
 /// What there is to choose from, by what goes in the page.
 fn options(param: &Param, known: Option<&Known>, own: &str) -> Vec<Named> {
     let words = |all: &[(&str, &str)]| -> Vec<Named> {
@@ -194,6 +198,23 @@ fn options(param: &Param, known: Option<&Known>, own: &str) -> Vec<Named> {
     match param.kind {
         Is::Choice(all) | Is::Several(all) => words(all),
         Is::Space => spaces(),
+        Is::SpaceKeys => words(HERE).into_iter().chain(spaces()).collect(),
+        Is::Pages => {
+            let all = known.into_iter().flat_map(|it| &it.content);
+            let all = all.filter(|it| matches!(it.kind, Kind::Page | Kind::Blog));
+            let mut all: Vec<_> = all
+                .filter_map(|it| {
+                    let space = known.and_then(|known| known.space(it.space))?;
+                    let name = match space.key == own {
+                        true => it.title.clone(),
+                        false => format!("{} ({})", it.title, space.name),
+                    };
+                    Some(named(&it.id.to_string(), name))
+                })
+                .collect();
+            all.sort_by_cached_key(|it| it.name.to_lowercase());
+            all
+        }
         Is::Spaces => {
             // The two spellings are one choice.
             let words = words(SPACES)
@@ -262,6 +283,9 @@ fn hint(param: &Param) -> String {
         Is::Labels if param.required => "Choose labels".into(),
         Is::Labels => "Any label".into(),
         Is::Space | Is::Spaces => "Every space".into(),
+        Is::SpaceKeys => "Choose spaces".into(),
+        Is::Pages => "Choose pages".into(),
+        Is::Day => "Such as 31-12-2026".into(),
         Is::Page if param.name == "page" => "This page".into(),
         Is::Several(_) => "Everything".into(),
         _ => String::new(),
@@ -517,8 +541,14 @@ impl MacroForm {
         }
         let options = options(param, known, &self.place.space);
         let one = |id: &str| {
-            let known = options.iter().find(|it| it.id.eq_ignore_ascii_case(id));
-            let name = known.map_or_else(|| word_for(param, id), |it| it.name.to_string());
+            let found = options.iter().find(|it| it.id.eq_ignore_ascii_case(id));
+            let name = match found {
+                Some(it) => it.name.to_string(),
+                None if param.kind == Is::Pages && known.is_some() => {
+                    format!("A page that isn't here ({id})")
+                }
+                None => word_for(param, id),
+            };
             json!({"id": id, "name": name})
         };
         let parts = || {
@@ -538,7 +568,7 @@ impl MacroForm {
                 };
                 (FieldKind::Choice(options.clone()), value)
             }
-            Is::Several(_) | Is::Spaces => {
+            Is::Several(_) | Is::Spaces | Is::SpaceKeys | Is::Pages => {
                 let value = parts().map(one).collect();
                 (FieldKind::Choices(options.clone()), Value::Array(value))
             }

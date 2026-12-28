@@ -8,16 +8,18 @@ use gpui_kit::{
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use jirst_core::wiki::{
-    Comment, Content, Extras, FileOf, WikiEvent,
+    Comment, Content, Extras, FileOf, Task as ActionItem, WikiEvent,
+    edits::{Why, WikiState},
     macros::{Reach, keep, kept},
 };
 use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    board::tests::{changed, has_label, is_on_screen, news, press, store, type_text},
+    board::tests::{TO_DO, changed, has_label, is_on_screen, item, news, press, store, type_text},
     testing::TestApp,
     wiki::{
+        action_tests::Made,
         links::{How, Link},
         media::AskFiles,
         media_tests::{Fake, file, png},
@@ -2013,4 +2015,257 @@ fn plain_results(cx: &mut TestAppContext) {
     });
     assert_eq!(count(results(&mut app, 3), "Before"), 6);
     assert_eq!(seen.lock().unwrap().len(), 12);
+}
+
+const ME: &str = "70121:sam";
+
+/// On page 2, for Kim.
+fn theirs(id: u64, words: &str, days: i64) -> ActionItem {
+    let due = Utc::now() + TimeDelta::days(days);
+    ActionItem {
+        id,
+        page: 2,
+        local: format!("t{id}"),
+        doc: json!({"type": "doc", "version": 1, "content": [line(words)]}),
+        done: false,
+        assigned: Some("kim".into()),
+        due: Some(due),
+        by: Some("kim".into()),
+        at: at(id as i64),
+        done_by: None,
+        done_at: None,
+    }
+}
+
+/// What Confluence says about action items. `None` without a connection.
+fn answers(app: &mut TestApp, tasks: Option<Vec<ActionItem>>) -> Arc<Made> {
+    let made = Arc::new(Made::default());
+    *made.tasks.lock().unwrap() = tasks;
+    let around = made.clone();
+    with(app, move |shell, _, _| shell.wiki.around = Some(around));
+    made
+}
+
+fn task_report() -> Value {
+    makro("tasks-report-macro", &[("spaces", "currentSpace()")])
+}
+
+fn rest(app: &mut TestApp) {
+    for _ in 0..3 {
+        app.wait(REST);
+        settle(app);
+    }
+}
+
+/// `None` when the row isn't there.
+fn is_ticked(app: &mut TestApp, id: u64) -> Option<bool> {
+    app.window(|window, _| {
+        let tick = window.try_find(ElementId::from(format!("report-tick-{id}")))?;
+        tick.checked()
+    })
+}
+
+fn edits(app: &mut TestApp) -> Vec<(i64, String, bool)> {
+    app.wait(Duration::from_millis(300));
+    settle(app);
+    let all = wiki(app, |store| store.edits().unwrap());
+    all.iter()
+        .map(|it| (it.id, it.about.clone(), it.is_on()))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn task_ticked_elsewhere(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let made = answers(
+        &mut app,
+        Some(vec![theirs(1, "Call Bob", -3), theirs(2, "Write", 3)]),
+    );
+    show(&mut app, vec![task_report()]);
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 1), Some(false));
+    assert!(has_label(&mut app, "Task report, 2 items"));
+    let day = crate::releases::date((Utc::now() - TimeDelta::days(3)).date_naive());
+    assert!(has_label(&mut app, &format!("{day}, overdue")));
+    // Someone else does one. After a minute it isn't there any more.
+    *made.tasks.lock().unwrap() = Some(vec![theirs(1, "Call Bob", -3)]);
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 2), Some(false));
+    app.wait(Duration::from_secs(61));
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 2), None);
+    assert_eq!(is_ticked(&mut app, 1), Some(false));
+}
+
+/// It goes to its own page, keeps its row, and another press takes it back.
+#[gpui_kit::test]
+fn tick_in_a_report(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let made = answers(&mut app, Some(vec![theirs(1, "Call Bob", 3)]));
+    show(&mut app, vec![task_report()]);
+    rest(&mut app);
+    tab_to(&mut app, "report-tick-1");
+    press(&mut app, "space");
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 1), Some(true));
+    let sent = edits(&mut app);
+    assert_eq!((&*sent[0].1, sent[0].2), ("t1", true));
+    // It arrives, and what Confluence said before that doesn't undo it.
+    *made.tasks.lock().unwrap() = None;
+    wiki(&mut app, |store| _ = store.drop_edit(sent[0].0).unwrap());
+    says(&mut app, WikiEvent::Edits);
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 1), Some(true));
+    // The keyboard is still on it.
+    press(&mut app, "space");
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 1), Some(false));
+}
+
+#[gpui_kit::test]
+fn refused_tick_in_a_report(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    answers(&mut app, Some(vec![theirs(1, "Call Bob", 3)]));
+    show(&mut app, vec![task_report()]);
+    rest(&mut app);
+    click_id(&mut app, "report-tick-1");
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 1), Some(true));
+    wiki(&mut app, |store| {
+        let refused = WikiState::Refused(Why::NoTask);
+        store.stand_in_answer(2, &refused, None).unwrap();
+    });
+    says(&mut app, WikiEvent::Edits);
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 1), Some(false));
+}
+
+/// Then there are those that the copy has, and it says so.
+#[gpui_kit::test]
+fn task_report_without_a_connection(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let made = answers(&mut app, None);
+    let mine = ActionItem {
+        assigned: Some(ME.into()),
+        ..theirs(1, "Mine", 3)
+    };
+    wiki(&mut app, |store| {
+        store.replace_tasks(std::slice::from_ref(&mine)).unwrap();
+    });
+    show(&mut app, vec![task_report()]);
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 1), Some(false));
+    let why = "Only tasks that you have or gave. Can't reach Confluence.";
+    assert!(has_label(&mut app, why));
+    *made.tasks.lock().unwrap() = Some(vec![mine, theirs(2, "Theirs", 3)]);
+    click_id(&mut app, "macro-again");
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 2), Some(false));
+    assert!(!has_label(&mut app, why));
+    // A page that this person lost takes its tasks along, also those that Confluence named.
+    *made.tasks.lock().unwrap() = None;
+    wiki(&mut app, |store| store.remove(&[2]).unwrap());
+    says(&mut app, WikiEvent::Gone(vec![2]));
+    rest(&mut app);
+    assert_eq!(is_ticked(&mut app, 1), None);
+    assert_eq!(is_ticked(&mut app, 2), None);
+}
+
+fn shared(words: &str) -> Value {
+    json!({"type": "bodiedSyncBlock", "attrs": {"resourceId": "abc", "localId": "s"},
+        "content": [line(words)]})
+}
+
+fn copy_of_it() -> Value {
+    json!({"type": "syncBlock", "attrs": {"resourceId": "confluence-page/50/abc", "localId": "c"}})
+}
+
+/// Page 50 with the source.
+fn synced_page(app: &mut TestApp, words: &str, number: u64) {
+    wiki(app, |store| {
+        let content = Content {
+            version: Some(version(number)),
+            ..content(50, "Terms")
+        };
+        store.put_content(&[content]).unwrap();
+        let text = text("Terms", vec![shared(words)], number);
+        store.put_text(50, &text).unwrap();
+    });
+}
+
+#[gpui_kit::test]
+fn synced_source_changes(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    synced_page(&mut app, "Thirty days", 1);
+    show(&mut app, vec![copy_of_it()]);
+    assert!(is_heard(&mut app, "Thirty days") && is_heard(&mut app, "From Terms"));
+    assert!(is_heard(&mut app, "Edit in browser"));
+    synced_page(&mut app, "Sixty days", 2);
+    tells(&mut app, WikiEvent::Changed(vec![50]));
+    assert!(is_heard(&mut app, "Sixty days"));
+    assert!(!is_heard(&mut app, "Thirty days"));
+}
+
+#[gpui_kit::test]
+fn synced_from_a_restricted_page(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    synced_page(&mut app, "Thirty days", 1);
+    show(&mut app, vec![copy_of_it()]);
+    assert!(is_heard(&mut app, "Thirty days"));
+    // Someone who may only look at the source can't change it there.
+    wiki(&mut app, |store| {
+        let content = Content {
+            operations: Some(vec!["read".into()]),
+            ..content(50, "Terms")
+        };
+        store.put_content(&[content]).unwrap();
+    });
+    tells(&mut app, WikiEvent::Changed(vec![50]));
+    assert!(is_heard(&mut app, "Thirty days"));
+    assert!(!is_heard(&mut app, "Edit in browser"));
+    // And of one that this person lost nothing stays, not even its title.
+    wiki(&mut app, |store| store.remove(&[50]).unwrap());
+    says(&mut app, WikiEvent::Gone(vec![50]));
+    settle(&mut app);
+    assert!(!is_heard(&mut app, "Thirty days") && !is_heard(&mut app, "From Terms"));
+    assert!(is_heard(&mut app, "This text lives in another place."));
+}
+
+/// A page shows a source in a work item, and a work item one on a page.
+#[gpui_kit::test]
+fn synced_between_jira_and_confluence(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    synced_page(&mut app, "Thirty days", 1);
+    let described = |id: u64, block: Value| {
+        let text = json!({"type": "doc", "version": 1, "content": [block]});
+        item(id, TO_DO, json!({"description": text}))
+    };
+    let source = json!({"type": "bodiedSyncBlock", "attrs": {"resourceId": "xyz", "localId": "s"},
+        "content": [line("Bring a ladder")]});
+    // A work item with the same source as the page, which the copies aren't about.
+    let mut items = [
+        described(1, source),
+        described(2, copy_of_it()),
+        described(3, shared("Of a work item")),
+    ];
+    for it in &mut items {
+        it.updated = Utc::now() + TimeDelta::seconds(5);
+    }
+    store(&mut app, |store| store.save_work_items(&items).unwrap());
+    news(&mut app, changed(&[1, 2, 3]));
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "xyz", "localId": "c"}});
+    show(&mut app, vec![copy, copy_of_it()]);
+    assert!(is_heard(&mut app, "Bring a ladder") && is_heard(&mut app, "From AB-1"));
+    let site = with(&mut app, |shell, _, _| {
+        shell.session().credentials.site.to_string()
+    });
+    follow(&mut app, &format!("{site}/browse/AB-2"), How::Side);
+    settle(&mut app);
+    assert!(is_heard(&mut app, "Thirty days") && is_heard(&mut app, "From Terms"));
+    wiki(&mut app, |store| store.remove(&[50]).unwrap());
+    says(&mut app, WikiEvent::Gone(vec![50]));
+    settle(&mut app);
+    assert!(!is_heard(&mut app, "Thirty days") && !is_heard(&mut app, "From Terms"));
+    assert!(!is_heard(&mut app, "Of a work item"));
+    assert!(is_heard(&mut app, "This text lives in another place."));
 }

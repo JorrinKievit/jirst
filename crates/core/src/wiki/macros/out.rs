@@ -8,7 +8,7 @@ pub(super) use super::preview::text;
 use super::{Chart, Contents, Gallery, LinkTo, Linked, Reused, SearchBox, Web, WorkAsked, written};
 use crate::{
     adf::{self, Block, Cell as BlockCell, Inline, Look, Marks},
-    wiki::{FilesOf, Kind, find::Filters},
+    wiki::{FilesOf, Kind, find::Filters, tasks::TaskRow},
 };
 
 /// What a macro shows.
@@ -247,6 +247,13 @@ pub enum Cell {
     Person(Option<Person>),
     When(Option<DateTime<Utc>>),
     Number(u64),
+    /// An action item with a box to tick it. `blocks` is what it says.
+    Task {
+        row: Arc<TaskRow>,
+        blocks: Vec<Block>,
+    },
+    /// The day that it is due.
+    Due(Arc<TaskRow>),
     /// Out of a table that someone wrote. `None` when that has no number there.
     Amount {
         value: Option<f64>,
@@ -287,6 +294,7 @@ pub fn compare(one: &Cell, other: &Cell, is_down: bool) -> Ordering {
     let said = |it: &Cell| match it {
         Cell::Title(text) => Some(text.to_lowercase()),
         Cell::Person(by) => by.as_ref()?.name.as_ref().map(|it| it.to_lowercase()),
+        Cell::Task { row, .. } => Some(row.words.to_lowercase()).filter(|it| !it.is_empty()),
         Cell::Text(blocks) => Some(words(blocks).to_lowercase()).filter(|it| !it.is_empty()),
         Cell::Value {
             key: Key::Words(words),
@@ -307,6 +315,7 @@ pub fn compare(one: &Cell, other: &Cell, is_down: bool) -> Ordering {
         Cell::Value {
             key: Key::Day(day), ..
         } => Some(*day),
+        Cell::Due(row) => row.day,
         _ => None,
     };
     let time = |it: &Cell| match it {
@@ -619,6 +628,14 @@ impl Table {
                     Cell::Amount { value, unit } => {
                         let text = value.map(|it| written(it, unit.as_deref()));
                         vec![paragraph(&text.unwrap_or_default())]
+                    }
+                    Cell::Task { row, .. } => {
+                        let sign = if row.task.done { "☑" } else { "☐" };
+                        vec![paragraph(&format!("{sign} {}", row.words))]
+                    }
+                    Cell::Due(row) => {
+                        let day = row.day.map(|it| it.format("%-d %b %Y").to_string());
+                        vec![paragraph(&day.unwrap_or_default())]
                     }
                     Cell::Text(blocks) | Cell::Value { blocks, .. } => blocks.clone(),
                 };

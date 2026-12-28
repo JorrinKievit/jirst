@@ -948,3 +948,20 @@ fn template_of_a_panel(cx: &mut TestAppContext) {
     let mine = own.iter().find(|it| it.name == "Mine").expect("it is kept");
     assert_eq!(mine.document["content"][0]["type"], "panel");
 }
+
+/// Spaces and pages of a task report, which Confluence wants as keys and ids.
+#[gpui_kit::test]
+fn places_of_a_task_report(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    form_of(&mut app, makro("tasks-report-macro", &[]));
+    presses(&mut app, "enter");
+    types(&mut app, "people");
+    presses(&mut app, "enter");
+    assert_eq!(macros(&mut app)[0].1["spaces"]["value"], "HR");
+    let places = &macros(&mut app)[0].1["spaceAndPage"]["value"];
+    assert_eq!(places, "space:HR");
+    form_of(&mut app, makro("tasks-report-macro", &[("pages", "2,999")]));
+    let gone = "A page that isn't here (999)";
+    assert!(has_label(&mut app, "Long page") && has_label(&mut app, gone));
+    assert_eq!(macros(&mut app)[0].1["pages"]["value"], "2,999");
+}

@@ -112,7 +112,7 @@ Tests: `never_opened_in_the_browser`, `fields_come_later`, `field_deleted_elsewh
 **Public:** `WikiScreen::{Tasks, SpaceTasks { space }, PageTasks { id }, PersonTasks { id }}`; `Shell::tick_task((page, local id), done, words)`, which gives the message with "Undo"; `Store::{task_rows, lay_ticks, ticks, knows_tasks}`; `Task::{day, words}`; `adf::task_at`.
 
 **Behaviour**
-- **Tasks:** what is assigned to you, what you made, and per space, page or person. To do or done, with date, page and who gave it. Late ones first in red, those without a date last. Ticking works here with undo, and in the page. **With C56:** in a report.
+- **Tasks:** what is assigned to you, what you made, and per space, page or person. To do or done, with date, page and who gave it. Late ones first in red, those without a date last. Ticking works here with undo, and in the page. It works in a report too (C56).
 - A list per space is in the menu of that space, one per page in "…" of the page, and "Of someone…" and "In a space…" are in the button at the top and in the palette. A profile has the button "Tasks", which goes there too.
 - Yours come from the tasks of C14, once a minute while the screen is open, and offline from the copy. Until sync asked once, the screen says that your tasks aren't here yet, because an empty table isn't "nothing to do". Those of a space, page or person are asked with `tasks(Of::…)`, also between two colleagues. Until there is an answer, and offline, that list has only yours and says so.
 - What was ticked stays in its place until the list opens again, so another press takes it back. What comes from sync while the pointer is on the rows waits for "Show what changed".

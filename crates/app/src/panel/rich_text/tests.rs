@@ -61,18 +61,22 @@ impl<'a> Page<'a> {
             },
             has_page: std::cell::Cell::new(true),
             // One with a copy of itself in it.
-            synced: Box::new(|id| {
+            synced: Box::new(|id, _| {
                 let content =
                     json!([line("Shared"), {"type": "syncBlock", "attrs": {"resourceId": id}}]);
                 let document = json!({"type": "doc", "version": 1, "content": content});
-                (id == "known").then(|| {
-                    Rc::new(Source {
+                match id {
+                    "known" => Synced::There(Rc::new(Source {
                         key: "ABC-90".into(),
                         url: Some("https://example.com/browse/ABC-90".into()),
+                        changed: None,
+                        may_edit: true,
                         blocks: read(&document).into(),
                         document,
-                    })
-                })
+                    })),
+                    "slow" => Synced::Waits,
+                    _ => Synced::Missing,
+                }
             }),
             title: Box::new(|url| {
                 (url == "https://example.com/7").then(|| Title {
@@ -718,6 +722,16 @@ fn copy_without_a_source(cx: &mut TestAppContext) {
     assert!(!words.contains("Edit in browser"));
     let open = press_words(&mut page, "Open in browser: synced block");
     assert!(open == Some(Open::Browser(None)));
+}
+
+#[gpui_kit::test]
+fn copy_that_is_looked_up(cx: &mut TestAppContext) {
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "slow"}});
+    let mut page = Page::new(cx, json!([copy]));
+    let words = page.copy_all();
+    // It isn't known yet that the text is elsewhere.
+    assert!(words.contains("Looking for this text"), "{words}");
+    assert!(!words.contains("lives in another place") && !words.contains("Open in browser"));
 }
 
 #[gpui_kit::test]

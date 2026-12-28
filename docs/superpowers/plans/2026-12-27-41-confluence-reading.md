@@ -763,15 +763,48 @@ Tests, in the core: `embed_of_a_restricted_page`, `embed_in_an_embed`, `title_fr
 
 ### Task 15: Task and decision reports, and synced blocks (C56)
 
-**Files:** Create `crates/core/src/wiki/macros/{tasks,synced}.rs`, `crates/app/src/wiki/macros/tasks.rs`.
+**Files:** Create `crates/core/src/wiki/macros/{tasks,synced}.rs`, `crates/core/src/wiki/store/parts.rs`, `crates/app/src/wiki/macros/{tasks,synced}.rs`.
 
 **Behaviour**
-- `tasks-report-macro` through `tasks(Of::…)` of C14, kept for a minute. Ticking goes through `Shell::tick_task` (C42). `decisionreport` from the texts in the copy.
-- **Synced blocks:** reading as for descriptions (`adf/synced.rs`), with sources in pages and work items. A copy in an included page has `blocks: None` until the app fills it in. Its macros have to be worked out for the page of the source, through `reuse::take`: worked out for the page that includes it, a source that includes that page draws without an end.
+- **Task report:** `tasks-report-macro` asks `tasks(Of::…)` of C14 for each space and page it names, one after the other, and keeps an answer for a minute while someone looks. Until the first answer, and offline, it has only the tasks of this person and says so. After a failed question the old rows stay, with "Not up to date" and "Try again".
+- A report about the whole site asks per person when it names people. Without people, and with a label that has a `:`, Confluence works it out.
+- **Ticking** goes through `Shell::tick_task` (C42). The row stays, so another press takes it back. An answer from before the tick arrived doesn't undo it. In an included page the report is a link to that page.
+- **Decision report:** `decisionreport` comes from the texts in the copy. The table `part` says which texts have a decision, so a report reads only those.
+- **Synced blocks:** the frame of descriptions, with "From" and the title of the page, when that page changed, and "Edit in browser" for who may edit it. The source can be on a page or in a work item, for a copy on a page and for one in a work item. Its macros are worked out for the page of the source, through `reuse::take`. In a work item macros stay as they are, because no text there works them out.
+- A source is found by the whole id in the copy, or by what comes after its last `/`. A copied page has the same source. An id like `confluence-page/{page}/{source}` counts only for that page, and never for a work item. For another id the oldest page counts.
+- When the page of a source is gone or hidden, its words and title leave the screen at once.
+- **Export:** Confluence works out the task report, because the copy has only the tasks of this person. A copy of a synced block is "Synced text" there.
 
-**Help** (`insert-the-task-report-macro`, `insert-the-decision-report-macro`, `reuse-content-with-synced-blocks`).
+**Public:** `macros::{task_report, TaskReport, TaskTable, TaskNews, synced_source, SyncedSource}`, `Cell::{Task, Due}`, `Store::synced_source`. `Around::synced` gives a `Synced`: there, still looked for, or missing. `PageMacros::synced` keeps them for a page.
 
-Tests: `task_ticked_elsewhere`, `report_over_two_spaces`, `synced_from_a_restricted_page`, `synced_source_changes`, `spoken`.
+**Measured** on 2026-12-28 in the space C56 of the test site, with `export_view`. The settings are in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md).
+
+**Different on purpose:** the whole decision report is there without waiting for Confluence's index, which was minutes behind.
+
+**Forms:** both can be inserted. A new one is about the space of the page. Spaces are kept as keys and pages as ids, and `spaceAndPage`, which only Confluence's own form reads, goes along.
+
+**Help**, read on 2026-12-28 through a summary of each page.
+
+| Page | Left out |
+|---|---|
+| `insert-the-task-report-macro` | The template "Task report" with its button |
+| `insert-the-decision-report-macro` | Nothing |
+| `use-macros-to-add-reporting-info-to-confluence-pages` | Nothing here: it is about content properties and lists of people (C50) |
+| `reuse-content-with-synced-blocks` | Making a source, "Synced locations", "Unsync everywhere" and asking for access: there is no API. Ticking a task inside a copy. A macro inside a source, which Confluence wraps when it saves: only a link to the page shows. The full title on hover: the title is never cut |
+
+| Test | Asserts |
+|---|---|
+| `report_over_two_spaces`, `before_the_answer` | several spaces and pages, each task once; what shows before Confluence answers |
+| `choices_of_a_task_report`, `what_a_task_report_cannot_say` | the measured order, filters and columns; what goes to Confluence |
+| `ticked_here`, `refused_tick` (core); `tick_in_a_report`, `refused_tick_in_a_report` (app) | a tick stays when it arrives and goes when it is refused; the keyboard stays on the box |
+| `task_ticked_elsewhere` | a task that someone else did is gone after a minute |
+| `task_report_without_a_connection` | the line below it, "Try again", and a lost page |
+| `decisions_as_confluence_does` | by title, undecided ones too, no empty ones, and the limit counts pages |
+| `source_of_a_synced_block`, `source_that_includes_its_copy` | the page that the id names, someone who may only look, a loop |
+| `synced_source_changes`, `synced_from_a_restricted_page`, `synced_between_jira_and_confluence` | new words come in, nothing stays of a lost page, both directions |
+| `places_of_a_task_report`, `places_of_a_new_task_report` | the form writes keys and ids, and `spaceAndPage` goes along |
+
+What a screen reader says is checked in those app tests, and not in a test `spoken` of its own.
 
 ## Five cases that must not go wrong
 

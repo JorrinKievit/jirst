@@ -11,7 +11,7 @@ use super::{
     lists::{COPYING, On, Order, sort},
     out::{compare, paragraph, words},
     param,
-    reuse::{Taken, bodies, take},
+    reuse::{BLOCKS, Taken, bodies, take},
 };
 use crate::{
     adf::{self, Block, Inline, Macro},
@@ -47,8 +47,6 @@ const COMMENTS: Param =
 
 /// The texts of more pages than this take too long.
 const PAGES: usize = 1000;
-/// So many blocks fit in all cells together.
-const BLOCKS: usize = 20_000;
 
 const CUT_CELLS: &str = "This is too much for one report, so the last pages have empty cells.";
 const FEW: &str = "Only the first 1,000 pages are in this report.";

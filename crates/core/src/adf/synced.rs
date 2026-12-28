@@ -28,7 +28,8 @@ fn add_ids<'a>(node: &'a Value, out: &mut Vec<&'a str>) {
     content(node).iter().for_each(|child| add_ids(child, out));
 }
 
-fn find<'a>(node: &'a Value, wanted: &str) -> Option<&'a Value> {
+/// The source with this id.
+pub(crate) fn find<'a>(node: &'a Value, wanted: &str) -> Option<&'a Value> {
     if id(node) == Some(wanted) {
         return Some(node);
     }

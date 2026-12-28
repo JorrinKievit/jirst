@@ -14,6 +14,7 @@ mod links;
 mod macros;
 mod new;
 pub(crate) mod notices;
+mod parts;
 mod people;
 mod progress;
 mod settings;
@@ -39,6 +40,7 @@ pub use self::{
     drafts::{Unpublished, Unsent},
     links::LeadsTo,
     new::NewFile,
+    parts::page_in,
     templates::KeptTemplates,
 };
 pub(crate) use self::{

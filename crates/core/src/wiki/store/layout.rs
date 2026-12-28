@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use rusqlite::{Connection, Transaction};
 
 use super::{
-    batch, comments, content, databases, drafts, edits, files, links, macros, new, notices, people,
-    progress, settings, spaces, tasks, templates, tree_edits,
+    batch, comments, content, databases, drafts, edits, files, links, macros, new, notices, parts,
+    people, progress, settings, spaces, tasks, templates, tree_edits,
 };
 use crate::store::{EVERY_COMMIT, StoreError, begin, keep_a_log};
 
@@ -40,6 +40,7 @@ pub(super) const FEATURES: &[Feature] = &[
     drafts::FEATURE,
     progress::FEATURE,
     links::FEATURE,
+    parts::FEATURE,
     tasks::FEATURE,
     macros::FEATURE,
     databases::FEATURE,

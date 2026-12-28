@@ -105,6 +105,8 @@ impl Plain {
                 index: index.clone(),
             }),
             lost_at: None,
+            // Confluence has the whole report about action items.
+            news: macros::TaskNews::default(),
         };
         // A copy that can't be read gives nothing, and then each macro is named as left out.
         let Ok(Some((answers, ..))) = job.run(all) else {

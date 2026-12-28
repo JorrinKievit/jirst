@@ -573,7 +573,7 @@ Tests: `drop_is_what_the_line_showed`, `opens_under_the_pointer`, `sync_during_a
 - Fields: text, number, switch, choice, page, space, label, person, date, query with conditions as in the help, columns. Required ones first, with the default of Confluence in grey.
 - What the form writes is what Confluence writes for the same choices: this block records each macro from the browser and compares.
 - An existing macro opens the same form. Parameters that the form doesn't know stay. For a macro of an app: its body can be edited, its settings in the browser.
-- `attachments`, `iframe` and `widget` can be inserted (C55). **With C56:** the forms of its macros, which are in `known()` once that lands.
+- `attachments`, `iframe` and `widget` can be inserted (C55), and both reports of C56.
 - Excerpt, content properties and expand go around what is selected, or make an empty one.
 - Paste an address of YouTube or another known one: it becomes a widget macro after asking. The choice is remembered.
 - Copy, delete, take out of its frame.

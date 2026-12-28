@@ -87,7 +87,7 @@ pub enum Block {
     /// A table drawn as a chart.
     Chart(Macro),
     Rule,
-    /// A text that several work items share.
+    /// A text that several work items and pages share.
     Synced {
         id: String,
         /// `None` for a copy, whose content is elsewhere.
@@ -777,6 +777,15 @@ pub fn kind(node: &Value) -> &str {
 
 pub fn content(node: &Value) -> &[Value] {
     node["content"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Every decision in it that has words, from top to bottom.
+pub(crate) fn decisions(node: &Value) -> Vec<&Value> {
+    match kind(node) {
+        "decisionItem" if content(node).is_empty() => Vec::new(),
+        "decisionItem" => vec![node],
+        _ => content(node).iter().flat_map(decisions).collect(),
+    }
 }
 
 /// Text that isn't empty.

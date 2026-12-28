@@ -260,6 +260,7 @@ impl Shell {
                 | WikiEvent::Spaces
                 | WikiEvent::People
                 | WikiEvent::Made { .. }
+                | WikiEvent::Unreadable { .. }
         );
         if has_other_pages {
             self.panel.update(cx, |panel, cx| panel.forget_pages(cx));

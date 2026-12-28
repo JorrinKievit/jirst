@@ -330,7 +330,8 @@ impl RichText {
         let source = match self.leaf(head.text) {
             Some(Node::Whole(it)) if is_copy => {
                 let id = it.raw["attrs"]["resourceId"].as_str().unwrap_or_default();
-                (self.about.pictures.synced)(id)
+                let synced = self.about.pictures.clone();
+                (synced.synced)(id, cx).source()
             }
             _ => None,
         };
@@ -624,7 +625,7 @@ impl RichText {
                 is_copy,
                 at,
             } => {
-                let label = match *is_copy && source.is_none() {
+                let label = match *is_copy && source.as_ref().is_none_or(|it| !it.may_edit) {
                     true => "Open in browser",
                     false => "Edit in browser",
                 };

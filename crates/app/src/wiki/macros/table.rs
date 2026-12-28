@@ -313,6 +313,8 @@ impl MacroView {
                 .text_right()
                 .children(value.map(|it| written(it, unit.as_deref())))
                 .into_any_element(),
+            Cell::Task { row, blocks } => self.task_cell(id, row, blocks, cx),
+            Cell::Due(row) => self.due_cell(row, cx),
             Cell::Text(blocks) | Cell::Value { blocks, .. } => self
                 .text(("cell", id), blocks.clone().into())
                 .into_any_element(),

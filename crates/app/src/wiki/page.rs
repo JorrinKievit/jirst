@@ -466,8 +466,15 @@ impl PageView {
                     &weak, place, &site, &copy, jira, &titles, &files, &media, cx,
                 )
             };
-            let around_still = Rc::new(around(cx));
+            let synced = |macros: &Rc<PageMacros>| {
+                let macros = macros.clone();
+                Box::new(move |id: &str, cx: &mut App| macros.synced(id, cx))
+            };
+            let mut around_still = around(cx);
+            around_still.synced = synced(&macros);
+            let around_still = Rc::new(around_still);
             let mut around = around(cx);
+            around.synced = synced(&macros);
             around.macros = Some(macros.clone());
             let marks = talks.marks.clone();
             around.comments =

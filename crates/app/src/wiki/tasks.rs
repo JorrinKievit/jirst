@@ -42,8 +42,8 @@ use jirst_core::{
 };
 
 use super::{
-    actions::{no_change, plainly},
-    copy::WikiCopy,
+    actions::{AskAround, no_change, plainly},
+    copy::{Away, WikiCopy},
     drafts::untitled,
     links::{How, Link, with_shell},
     owner,
@@ -166,7 +166,7 @@ impl Read {
             Whose::Mine => None,
             Whose::Of(of) => {
                 if is_mine {
-                    rows.retain(|it| is_of(it, of));
+                    rows.retain(|it| it.is_of(of));
                 }
                 match of {
                     Of::Space(id) => store.space(*id)?.map(|it| it.name),
@@ -185,16 +185,35 @@ impl Read {
     }
 }
 
-fn is_of(row: &TaskRow, of: &Of) -> bool {
-    match of {
-        Of::Space(id) => row.on.as_ref().is_some_and(|it| it.space == *id),
-        Of::Page(id) => row.task.page == *id,
-        Of::Person(id) | Of::Me(id) => row.task.assigned.as_ref() == Some(id),
+/// Asks Confluence for these, and remembers the names of the people in them.
+pub(super) fn ask(
+    around: &dyn AskAround,
+    mut away: Away,
+    of: &Of,
+) -> Result<Vec<ActionItem>, Asked> {
+    let tasks = around.tasks(of)?;
+    let ids = tasks.iter();
+    let ids = ids.flat_map(|it| [&it.assigned, &it.by, &it.done_by]);
+    let mut ids: HashSet<String> = ids.flatten().cloned().collect();
+    ids.extend(match of {
+        Of::Person(id) => Some(id.clone()),
+        _ => None,
+    });
+    if let Ok(Some(known)) = away.read(Store::people) {
+        known.iter().for_each(|it| _ = ids.remove(&it.0));
     }
+    let ids: Vec<String> = ids.into_iter().collect();
+    // Without their names the list is still worth it.
+    if !ids.is_empty()
+        && let Ok(accounts) = around.accounts(&ids)
+    {
+        let _ = away.with(|store| store.put_accounts(&accounts));
+    }
+    Ok(tasks)
 }
 
 /// Why this person can't tick it.
-fn no_tick(row: &TaskRow) -> Option<&'static str> {
+pub(super) fn no_tick(row: &TaskRow) -> Option<&'static str> {
     match &row.on {
         None => Some("Jirst doesn't have the page of this one yet"),
         Some(_) if row.task.local.is_empty() => Some(NO_ID),
@@ -347,28 +366,8 @@ impl TasksPage {
             self.trouble = Some(Asked::Offline);
             return cx.notify();
         };
-        let mut away = self.copy.away();
-        let asking = cx.background_spawn(async move {
-            let tasks = around.tasks(&of)?;
-            let ids = tasks.iter();
-            let ids = ids.flat_map(|it| [&it.assigned, &it.by, &it.done_by]);
-            let mut ids: HashSet<String> = ids.flatten().cloned().collect();
-            ids.extend(match &of {
-                Of::Person(id) => Some(id.clone()),
-                _ => None,
-            });
-            if let Ok(Some(known)) = away.read(Store::people) {
-                known.iter().for_each(|it| _ = ids.remove(&it.0));
-            }
-            let ids: Vec<String> = ids.into_iter().collect();
-            // Without their names the list is still worth it.
-            if !ids.is_empty()
-                && let Ok(accounts) = around.accounts(&ids)
-            {
-                let _ = away.with(|store| store.put_accounts(&accounts));
-            }
-            Ok(tasks)
-        });
+        let away = self.copy.away();
+        let asking = cx.background_spawn(async move { ask(&*around, away, &of) });
         self.asking = Some(cx.spawn(async move |this, cx| {
             let answer = asking.await;
             let _ = this.update(cx, |this, cx| {

@@ -1127,6 +1127,8 @@ fn new_content_is_everywhere() {
         "made_entry",
         "file",
         "macro_result",
+        // Only of texts that Confluence has.
+        "part",
         "task",
         "text",
         "text_again",

@@ -23,6 +23,8 @@ pub(super) mod preview;
 mod report;
 mod reuse;
 mod site;
+mod synced;
+mod tasks;
 
 #[cfg(test)]
 mod tests;
@@ -52,6 +54,8 @@ pub use self::{
     },
     params::Params,
     reuse::{CUT, Reused},
+    synced::{SyncedSource, synced_source},
+    tasks::{TaskNews, TaskReport, TaskTable, task_report},
 };
 use self::{reuse::Taken, site::Site};
 use super::{Content, FilesOf, Store, Text, cql};
@@ -69,6 +73,7 @@ const FILES: &[File] = &[
     people::FILE,
     labels::FILE,
     files::FILE,
+    tasks::FILE,
 ];
 
 struct File {
@@ -131,8 +136,14 @@ pub enum ParamKind {
     Space,
     /// Keys and words such as `@self`, with commas.
     Spaces,
+    /// Keys and `currentSpace()`, with commas.
+    SpaceKeys,
+    /// Ids of pages and blog posts, with commas.
+    Pages,
     /// Account ids, with commas.
     People,
+    /// Such as `31-12-2026`.
+    Day,
     Cql,
     /// Such as `3d` or `2h 30m`.
     Period,
