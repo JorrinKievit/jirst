@@ -5,6 +5,8 @@ Whoever changes something that people notice adds a line under "Next". `scripts/
 
 ## Next
 
+## 0.3.0 (2026-12-28)
+
 ### New
 - **Tabs.** Ctrl+click (Cmd on a Mac) or middle click on a work item, board or page opens it in a tab behind the one you are in. With Shift you go there at once. Each tab keeps its place, its open panel and the comment you were writing, and your tabs are back after a restart
 - Keys for tabs as in a browser: Ctrl+T, Ctrl+W, Ctrl+Shift+T, Ctrl+Tab and Ctrl+1 to 9
