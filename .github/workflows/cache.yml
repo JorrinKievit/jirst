@@ -1,0 +1,40 @@
+# Keeps the compiled dependencies that a release starts with. A tag can only use caches made on main, and GitHub
+# deletes one after a week without use. Mostly this only looks at it, for a minute. It builds when they changed.
+name: Cache
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * 1,4"
+permissions:
+  contents: read
+# The same as in release.yml, because the cache is only found with the same settings.
+env:
+  CARGO_TERM_COLOR: always
+  JIRST_RELEASE: "1"
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+jobs:
+  dependencies:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            target: --target aarch64-apple-darwin
+          - os: windows-latest
+          - os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release
+      - if: runner.os == 'Linux' && steps.cache.outputs.cache-hit != 'true'
+        run: packaging/linux-needs.sh
+      - if: runner.os == 'macOS' && steps.cache.outputs.cache-hit != 'true'
+        run: rustup target add aarch64-apple-darwin
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo build --release --locked --package jirst ${{ matrix.target }}

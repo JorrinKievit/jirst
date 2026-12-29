@@ -1,13 +1,10 @@
 # A tag such as v0.2.0 publishes a release, see scripts/release.sh. Every installed Jirst then updates itself.
-# Started by hand or by the clock it is a rehearsal: everything but publishing. A tag can only use caches
-# made on main, and GitHub deletes those after a week without use, so the clock keeps them fresh.
+# Started by hand it is a rehearsal: everything but publishing.
 name: Release
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-  schedule:
-    - cron: "0 5 * * 1,4"
 permissions:
   contents: read
 concurrency:
@@ -81,8 +78,11 @@ jobs:
           persist-credentials: false
       - if: runner.os == 'Linux'
         run: packaging/linux-needs.sh
-      # The compiled dependencies. Jirst itself is always built again.
+      # The compiled dependencies, from cache.yml. Jirst itself is always built again.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: runner.os != 'macOS'
         run: cargo build --release --locked --package jirst
       - if: runner.os == 'macOS'

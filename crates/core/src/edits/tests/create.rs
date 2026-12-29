@@ -202,9 +202,10 @@ impl Setup {
             assert!(!is_new(edit.item) || !sent.contains(&edit.item.to_string()));
         }
         assert!(!sent.contains("new:"), "{sent}");
-        let digits = sent.split(|c: char| !c.is_ascii_digit());
-        let ids = digits.filter_map(|it| it.parse().ok());
-        assert_eq!(ids.filter(|id| is_new(*id)).count(), 0);
+        // Whole words, because 1 in 6,000 random markers has such a number in it.
+        let words = sent.split(|c: char| !c.is_ascii_alphanumeric());
+        let mut ids = words.filter_map(|it| it.parse().ok());
+        assert_eq!(ids.find(|id| is_new(*id)), None);
     }
 }
 
