@@ -618,6 +618,7 @@ impl Run {
                 Change::AddComment {
                     body,
                     to_customer: false,
+                    reply_to: None,
                 },
             ),
             step(self.id, add("one.png", PIXEL, Some(&marks[0]))?),
@@ -808,6 +809,7 @@ impl Run {
         let comment = Some(Change::AddComment {
             body: from_markdown("B16 with a move"),
             to_customer: false,
+            reply_to: None,
         });
         self.app.add_move(self.id, change, comment, Utc::now())?;
         self.send("a move with a comment", 0)?;
@@ -919,6 +921,7 @@ fn say(text: &str) -> Change {
     Change::AddComment {
         body: from_markdown(text),
         to_customer: false,
+        reply_to: None,
     }
 }
 

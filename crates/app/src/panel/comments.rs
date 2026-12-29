@@ -44,8 +44,8 @@ use crate::{
 };
 
 pub(super) const ORDER: &str = "app.comment_order";
-pub(super) const NO_THREADS: &str =
-    "Jira doesn't let other apps reply in a thread, so this will be a comment of its own.";
+pub(super) const NO_THREAD: &str =
+    "An internal note can't be in a thread, so this will be a comment of its own.";
 
 /// Something that has to come into view.
 #[derive(Clone, PartialEq)]
@@ -68,6 +68,9 @@ pub(super) struct Comment {
     only_for: Option<SharedString>,
     /// Whether a customer can see it. Only counts on a request.
     is_public: bool,
+    /// The one that this answers, as far as the local copy knows. Jira's word on it is in the
+    /// threads.
+    parent: Option<String>,
     /// As Jira has it. Reading hundreds of them at once would take too long.
     raw: Value,
     body: OnceCell<Rc<[Block]>>,
@@ -124,6 +127,7 @@ pub(super) fn read(all: Value) -> Vec<Comment> {
             edited: time_of(&comment["updated"]).filter(|updated| Some(*updated) != created),
             only_for: only_for.map(|who| who.to_string().into()),
             is_public: comment["jsdPublic"].as_bool().unwrap_or(true),
+            parent: comment["parentId"].as_str().map(Into::into),
             raw: comment.get_mut("body").map(Value::take).unwrap_or_default(),
             body: OnceCell::new(),
         })
@@ -145,6 +149,10 @@ pub(super) fn refused(edits: Vec<Edit>, item: u64, me: &Account) -> Vec<Comment>
             edited: None,
             only_for: None,
             is_public: !matches!(change, Change::AddNote { .. }),
+            parent: match &change {
+                Change::AddComment { reply_to, .. } => reply_to.clone(),
+                _ => None,
+            },
             raw: match change {
                 Change::AddNote { text } => service::as_document(&text),
                 Change::AddComment { body, .. } => body,
@@ -155,6 +163,23 @@ pub(super) fn refused(edits: Vec<Edit>, item: u64, me: &Account) -> Vec<Comment>
         _ => None,
     });
     all.collect()
+}
+
+/// A reply that was just sent stays in its thread until Jira tells where it is.
+pub(super) fn keep_threads(now: &mut [Comment], before: &[Comment]) {
+    let is_there = |id: &str| now.iter().any(|it| it.id == id);
+    let sent: Vec<&Comment> = before
+        .iter()
+        .filter(|it| is_pending(&it.id) && !is_there(&it.id))
+        .collect();
+    for comment in now.iter_mut().filter(|it| it.parent.is_none()) {
+        let same = before.iter().find(|it| it.id == comment.id);
+        let same = same.or_else(|| {
+            let mut sent = sent.iter().filter(|it| it.author_id == comment.author_id);
+            sent.find(|it| adf::same(&it.raw, &comment.raw)).copied()
+        });
+        comment.parent = same.and_then(|it| it.parent.clone());
+    }
 }
 
 /// Whether this comment waits to be sent. The local copy gives it an id of its own.
@@ -223,7 +248,10 @@ pub(super) fn shown(
         .map(|(at, comment)| (&*comment.id, at))
         .collect();
     let parent = |at: usize| {
-        let parent = threads?.get(&all[at].id)?.as_deref()?;
+        let parent = match threads.and_then(|it| it.get(&all[at].id)) {
+            Some(parent) => parent.as_deref()?,
+            None => all[at].parent.as_deref()?,
+        };
         // Deleting a comment keeps its replies.
         places.get(parent).copied().filter(|parent| *parent != at)
     };
@@ -338,19 +366,34 @@ impl Panel {
                 h_flex().child(link).into_any_element()
             }
         };
-        let replies_to = open.replies_to.as_ref().filter(|_| can_write);
-        let reply = replies_to.map(|id| {
-            let to = content.comments.iter().find(|it| it.id == *id);
-            let to = to.map(|it| line("replies-to", format!("Replying to {}", it.author), cx));
-            let link = Part::Comment(id.clone()).link(&self.url());
-            let link = web_link("reply-in-browser", "Reply in browser", link).xsmall();
-            h_flex()
-                .flex_wrap()
-                .gap_x_2()
-                .text_xs()
-                .children(to)
-                .child(div().min_w_0().child(line("reply-note", NO_THREADS, cx)))
-                .child(link)
+        let writing = open.new_comment.as_ref().filter(|_| can_write);
+        let reply = writing.and_then(|field| {
+            let (id, is_note) = (field.read(cx).reply_to()?, field.read(cx).is_note());
+            let to = content.comments.iter().find(|it| it.id == *id)?;
+            let is_apart = is_note || content.is_request == Some(true) && !to.is_public;
+            let row = h_flex().flex_wrap().gap_x_2().text_xs();
+            let row = row.child(line("replies-to", format!("Replying to {}", to.author), cx));
+            Some(match is_apart {
+                true => {
+                    let link = Part::Comment(to.id.clone()).link(&self.url());
+                    let link = web_link("reply-in-browser", "Reply in browser", link).xsmall();
+                    row.child(div().min_w_0().child(line("reply-note", NO_THREAD, cx)))
+                        .child(link)
+                }
+                false => {
+                    let field = field.clone();
+                    let apart = Button::new("reply-apart").ghost().xsmall();
+                    row.child(apart.label("Make it a separate comment").on_click(
+                        move |_, window, cx| {
+                            field.update(cx, |field, cx| {
+                                field.set_reply_to(None, cx);
+                                // This button is gone.
+                                field.focus(window, cx);
+                            });
+                        },
+                    ))
+                }
+            })
         });
         let field = v_flex()
             .pt_1()
@@ -756,7 +799,7 @@ impl Panel {
         self.reply(id.into(), to, window, cx);
     }
 
-    /// Starts a new comment that mentions the person. Jira's API can't put it in the thread.
+    /// Starts a new comment in the thread of this one, that mentions the person.
     fn reply(
         &mut self,
         id: String,
@@ -766,9 +809,11 @@ impl Panel {
     ) {
         self.write_comment(window, cx);
         let Some(open) = &mut self.open else { return };
-        open.replies_to = Some(id);
         if let Some(field) = open.new_comment.clone() {
-            field.update(cx, |field, cx| field.reply_inside(window, cx));
+            field.update(cx, |field, cx| {
+                field.reply_inside(window, cx);
+                field.set_reply_to(Some(id), cx);
+            });
         }
         if let Some((field, to)) = open.new_comment.clone().zip(to) {
             field.update(cx, |field, cx| field.mention(&to, window, cx));
@@ -900,9 +945,6 @@ impl Panel {
             return;
         }
         open.changing.retain(|it| it != field);
-        if is_new && field.read(cx).body(cx).is_none() {
-            open.replies_to = None;
-        }
         if is_new && *event == CommentEvent::Saved && self.order == Order::Oldest {
             // It is the last one, and stays in view when Jira has it.
             let count = open.content.as_ref().map_or(0, |it| it.comments.len());
@@ -967,6 +1009,28 @@ mod tests {
         // Unless a link goes there.
         let with_goal = shown(&all, Some(&threads), Order::Recent, 2, Some("2"));
         assert_eq!((with_goal.rows.len(), with_goal.left), (4, 1));
+    }
+
+    #[test]
+    fn a_sent_reply_stays_in_its_thread() {
+        let mut before = comments(3);
+        (before[2].id, before[2].parent) = ("edit-9".into(), Some("1".into()));
+        let mut now = comments(3);
+        keep_threads(&mut now, &before);
+        assert_eq!(
+            rows(&now, None, Order::Oldest, 20),
+            ["1", ">3", "2"],
+            "just sent"
+        );
+        // Also when it is read again, until Jira tells.
+        let mut later = comments(3);
+        keep_threads(&mut later, &now);
+        assert_eq!(rows(&later, None, Order::Oldest, 20), ["1", ">3", "2"]);
+        let told = HashMap::from([("3".to_string(), None)]);
+        assert_eq!(
+            rows(&later, Some(&told), Order::Oldest, 20),
+            ["1", "2", "3"]
+        );
     }
 
     #[test]

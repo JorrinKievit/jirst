@@ -3,8 +3,13 @@
 use std::path::Path;
 
 use gpui_kit::{App, AppContext, Task};
+use jirst_core::session::NAME;
 
-const ID: &str = "Jirst.Jirst";
+/// Windows puts windows with the same one together on the taskbar.
+const ID: &str = match option_env!("JIRST_RELEASE") {
+    Some(_) => "Jirst.Jirst",
+    None => "Jirst.Dev",
+};
 
 /// The button on a message.
 pub const READ: &str = "read";
@@ -14,7 +19,7 @@ pub const TEST: &str = "test";
 /// Says who the messages are from. `dir` gets the picture beside the name. Call it once, before
 /// the first message.
 pub fn init(dir: &Path, cx: &App) {
-    cx.set_app_identity(ID, "Jirst");
+    cx.set_app_identity(ID, NAME);
     #[cfg(windows)]
     windows::register(ID, dir);
     #[cfg(not(windows))]

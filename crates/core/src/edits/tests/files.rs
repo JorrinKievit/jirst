@@ -712,6 +712,7 @@ fn wakes_sync_when_it_is_there() {
             Change::AddComment {
                 body: doc(&[waits(&mark, "b.png")]),
                 to_customer: false,
+                reply_to: None,
             },
         ],
     );
@@ -746,6 +747,7 @@ fn text_waits_for_its_pictures() {
         Change::AddComment {
             body: text(2, 3),
             to_customer: false,
+            reply_to: None,
         },
         file(&mut s, 2),
         file(&mut s, 3),
@@ -782,6 +784,7 @@ fn text_waits_for_its_pictures() {
             Change::AddComment {
                 body,
                 to_customer: false,
+                reply_to: None,
             },
         ],
     );
@@ -865,6 +868,7 @@ fn refused_with_a_picture() {
             Change::AddComment {
                 body,
                 to_customer: false,
+                reply_to: None,
             },
         ],
     );
@@ -1023,6 +1027,7 @@ fn saved_after_the_file_arrived() {
         Change::AddComment {
             body: text("Comment"),
             to_customer: false,
+            reply_to: None,
         },
     );
     s.send_all();
@@ -1068,6 +1073,7 @@ fn two_pictures_one_refused() {
             Change::AddComment {
                 body: text("First"),
                 to_customer: false,
+                reply_to: None,
             },
         ],
     );
@@ -1141,6 +1147,7 @@ fn a_file_no_text_needs() {
             Change::AddComment {
                 body,
                 to_customer: false,
+                reply_to: None,
             },
             describe(Value::Null, doc(&[waits(&marks[0], "a.png")])),
         ],
@@ -1261,6 +1268,7 @@ fn a_mark_is_never_sent() {
         Change::AddComment {
             body: text("Comment"),
             to_customer: false,
+            reply_to: None,
         },
     );
     let change = Change::EditComment {
@@ -1298,6 +1306,7 @@ fn address_we_do_not_know() {
                 Change::AddComment {
                     body,
                     to_customer: false,
+                    reply_to: None,
                 },
             ],
         );
@@ -1321,6 +1330,7 @@ fn address_when_jira_is_busy() {
             Change::AddComment {
                 body,
                 to_customer: false,
+                reply_to: None,
             },
         ],
     );
@@ -1402,6 +1412,7 @@ fn new_file_goes_with_its_text() {
         Change::AddComment {
             body: body.clone(),
             to_customer: false,
+            reply_to: None,
         },
     );
     assert_eq!(s.shown_files(), ["a.png"]);
@@ -1411,6 +1422,7 @@ fn new_file_goes_with_its_text() {
         Change::AddComment {
             body,
             to_customer: false,
+            reply_to: None,
         },
     );
     assert_eq!(s.edits().len(), 4);
@@ -1566,6 +1578,7 @@ fn cut_and_paste(has_row: bool) {
         Change::AddComment {
             body: with,
             to_customer: false,
+            reply_to: None,
         },
     );
     assert_eq!(s.shown_files(), ["a.png"]);

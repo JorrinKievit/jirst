@@ -845,6 +845,7 @@ impl Shell {
             let note = note.as_ref().map(|note| Change::AddComment {
                 body: note::with_flag(on, note),
                 to_customer: false,
+                reply_to: None,
             });
             let note = note.and_then(|note| self.comment_for(&item, &note));
             steps.extend(note.map(|change| Step {

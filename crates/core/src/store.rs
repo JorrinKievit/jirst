@@ -2200,6 +2200,7 @@ mod tests {
         let comment = crate::edits::Change::AddComment {
             body,
             to_customer: false,
+            reply_to: None,
         };
         store.add_edit(1, comment, Utc::now()).unwrap();
         store.db.execute("DELETE FROM words", []).unwrap();

@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
+    development::PullRequestState,
     edits::{Change, StatusRef},
     fake_jira::{ACCOUNT_ID, ESTIMATE, FakeJira, item},
     forms::Purpose,
@@ -702,6 +703,46 @@ fn column_agents() {
     let error = json!({"data": {"jira_view": {"__typename": "QueryError"}}});
     fake.answer_homes_with(Some(error));
     assert_eq!(ask.column_agents("10").unwrap(), []);
+}
+
+#[test]
+fn pull_requests() {
+    let fake = FakeJira::start();
+    let ask = ask(&fake);
+    let one = |name: &str, url: &str, status: &str, at: &str| json!({"name": name, "entityUrl": url, "status": status, "lastUpdated": at});
+    let all = json!([
+        one(
+            "Old",
+            "https://example.com/pull/1",
+            "MERGED",
+            "2026-01-01T10:00:00Z"
+        ),
+        one("Bad", "javascript:alert(1)", "OPEN", "2026-01-02T10:00:00Z"),
+        one(
+            "",
+            "https://example.com/pull/3",
+            "DRAFT",
+            "2026-01-03T10:00:00Z"
+        ),
+    ]);
+    let item = json!({"issueById": {"linkedPullRequests": {"details": all}}});
+    fake.answer_homes_with(Some(json!({"data": {"jira": item}})));
+    let found = ask.pull_requests(1).unwrap();
+    let words = |it: &PullRequest| (it.name.clone(), it.state, it.is_draft);
+    assert_eq!(
+        found.iter().map(words).collect::<Vec<_>>(),
+        [
+            (
+                "https://example.com/pull/3".into(),
+                Some(PullRequestState::Open),
+                true
+            ),
+            ("Old".into(), Some(PullRequestState::Merged), false),
+        ]
+    );
+    // One that this person can't see.
+    fake.answer_homes_with(Some(json!({"data": {"jira": {"issueById": null}}})));
+    assert!(ask.pull_requests(1).is_err());
 }
 
 #[test]

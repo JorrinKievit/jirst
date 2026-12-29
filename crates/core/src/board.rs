@@ -22,6 +22,7 @@ use crate::{
     facts::{Basics, Fact, Facts, Index, Named, time},
     jql::{Bound, Names, NotLocal, WorkType, parse, write},
     query::{Basic, Control, FieldFilter, Test},
+    rows,
 };
 
 use face::Faces;
@@ -203,6 +204,9 @@ pub struct BoardView {
     /// For [`Swimlanes::Queries`].
     #[serde(deserialize_with = "or_default")]
     pub queries: Vec<NamedQuery>,
+    /// The id of any other field, for [`Swimlanes::Field`].
+    #[serde(deserialize_with = "or_default")]
+    pub group_field: String,
     #[serde(deserialize_with = "or_default")]
     pub colours: Colours,
     #[serde(deserialize_with = "or_default")]
@@ -247,6 +251,7 @@ impl Default for BoardView {
             swimlanes: Swimlanes::default(),
             unassigned_first: false,
             queries: Vec::new(),
+            group_field: String::new(),
             colours: Colours::default(),
             hide_done_after: HideDone::default(),
             subtasks: None,
@@ -308,6 +313,8 @@ pub enum Swimlanes {
     Priority,
     Queries,
     Space,
+    /// By [`BoardView::group_field`].
+    Field,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1365,7 +1372,8 @@ impl<'a> Reader<'a> {
         };
         seen.accepted = self.lets_through(&seen, holder);
         seen.lane = match self.swimlanes {
-            Swimlanes::None => None,
+            // Several values make one lane, so that waits until all cards are here.
+            Swimlanes::None | Swimlanes::Field => None,
             Swimlanes::Assignee => seen.assignee,
             Swimlanes::Epic => seen.epic,
             Swimlanes::Stories => parent.filter(|_| subtask),
@@ -1629,16 +1637,29 @@ fn lanes(
     names: &Names,
     faces: &Faces,
 ) -> Vec<Lane> {
+    let (by_field, lane_of_card) = match view.swimlanes {
+        Swimlanes::Field => {
+            let items = cards.iter().map(|it| it.card.item);
+            rows::lanes_by(&view.group_field, items, index, names)
+        }
+        _ => Default::default(),
+    };
     let mut lanes: HashMap<Option<&str>, (Option<Ref>, Lane)> = HashMap::new();
-    for Draft {
-        card,
-        column,
-        subtasks,
-    } in cards
-    {
+    for (at, draft) in cards.into_iter().enumerate() {
+        let Draft {
+            mut card,
+            column,
+            subtasks,
+        } = draft;
+        if let Some(Some(lane)) = lane_of_card.get(at) {
+            card.lane = Some(Ref::from(&by_field[*lane]));
+        }
         let id = card.lane.map(|about| about.id);
         let (_, lane) = lanes.entry(id).or_insert_with(|| {
-            let lane = lane(card.lane, view.swimlanes, settings.columns.len(), index);
+            let mut lane = lane(card.lane, view.swimlanes, settings.columns.len(), index);
+            if card.lane.is_none() && view.swimlanes == Swimlanes::Field {
+                lane.title = format!("No {}", names.field_name(&view.group_field));
+            }
             (card.lane, lane)
         });
         lane.count += 1;
@@ -1673,6 +1694,10 @@ fn lanes(
                 let place = view.queries.iter().position(|query| query.jql == id);
                 (place.unwrap_or_default(), String::new())
             }
+            Swimlanes::Field => {
+                let place = by_field.iter().position(|it| *it.id == *id);
+                (place.unwrap_or_default(), String::new())
+            }
             _ => (0, name.to_lowercase()),
         };
         (rest_first, number, text, id.to_string())
@@ -1693,6 +1718,7 @@ fn lane(about: Option<Ref>, by: Swimlanes, columns: usize, index: &Index) -> Lan
         (None, Swimlanes::Priority) => "No priority",
         (None, Swimlanes::Queries) => "Everything else",
         (None, Swimlanes::Space) => "No space",
+        (None, Swimlanes::Field) => "No value",
     };
     let item = about.filter(|_| is_item);
     Lane {

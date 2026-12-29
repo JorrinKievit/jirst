@@ -27,12 +27,13 @@ use jirst_core::{
         Backlog, BoardKind, BoardView, CardColour, CardField, ColourBy, ColourQuery, Colours,
         HideDone, MOST_FIELDS, NamedQuery, Note, Subtasks, Swimlanes,
     },
-    jql::{Query, parse},
+    jql::{Names, Query, parse},
     query::{Asked, PersonIn, people, suggest},
 };
 
 use super::{BoardArea, filters::Field, flip, lanes::key};
 use crate::{
+    filter_bar::{Adding, add_button},
     jql_editor::{JqlEditor, JqlEvent, Knows, help},
     settings::group,
     theme::ActiveRoles,
@@ -48,6 +49,7 @@ pub const GROUPS: &[(&str, Swimlanes)] = &[
     ("Priority", Swimlanes::Priority),
     ("Queries", Swimlanes::Queries),
     ("Space", Swimlanes::Space),
+    ("Another field…", Swimlanes::Field),
 ];
 const UNASSIGNED: &[(&str, bool)] = &[("Above the people", true), ("Below the people", false)];
 /// What a card shows until someone hides it. As on the rows of the backlog.
@@ -406,7 +408,59 @@ impl BoardArea {
         Some(self.open.as_ref()?.view.swimlanes)
     }
 
+    /// What the cards are grouped by, in words.
+    fn group_name(&self) -> String {
+        let Some(view) = self.open.as_ref().map(|open| &open.view) else {
+            return String::new();
+        };
+        let of_field = |names: &Names| names.field_name(&view.group_field).to_string();
+        match (view.swimlanes, &self.names) {
+            (Swimlanes::Field, Some(names)) => of_field(names),
+            (now, _) => {
+                let text = GROUPS.iter().find(|(_, by)| *by == now);
+                text.map_or("", |(text, _)| text).into()
+            }
+        }
+    }
+
+    /// Opens or closes the list of all fields to group by.
+    fn choose_lanes(&mut self, is_open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        self.grouping = None;
+        let Some(names) = self.names.as_ref().filter(|_| is_open) else {
+            return;
+        };
+        // Those are in the menu, and have more to them.
+        let without = ["assignee", "parent", "priority", "project"].map(String::from);
+        let fields = names.group_fields();
+        self.grouping = Some(Adding::of(
+            fields,
+            &without,
+            Self::group_by_field,
+            window,
+            cx,
+        ));
+    }
+
+    fn group_by_field(&mut self, field: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.grouping = None;
+        let change = |view: &mut BoardView| {
+            // Those of another field can have the same ids.
+            let by = key(Swimlanes::Field, "");
+            view.collapsed_lanes.retain(|it| !it.starts_with(&by));
+            (view.swimlanes, view.group_field) = (Swimlanes::Field, field);
+        };
+        self.change_view(change, cx);
+        self.opens_groups.focus(window, cx);
+    }
+
     pub(crate) fn group_by(&mut self, by: Swimlanes, window: &mut Window, cx: &mut Context<Self>) {
+        if by == Swimlanes::Field {
+            // The menu gives the keyboard back first.
+            return cx.defer_in(window, |this, window, cx| {
+                this.choose_lanes(true, window, cx);
+            });
+        }
         self.change_view(|view| view.swimlanes = by, cx);
         let Some(open) = &self.open else { return };
         let queries = &open.view.queries;
@@ -449,10 +503,9 @@ impl BoardArea {
     pub(super) fn group_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = self.grouping().filter(|_| !self.is_backlog)?;
         let is_on = now != Swimlanes::None;
-        let text = GROUPS.iter().find(|(_, by)| *by == now);
-        let label = match text.filter(|_| is_on) {
-            Some((text, _)) => format!("Group: {text}"),
-            None => "Group".into(),
+        let label = match is_on {
+            true => format!("Group: {}", self.group_name()),
+            false => "Group".into(),
         };
         let area = cx.weak_entity();
         let button = chosen(Button::new("group"), is_on, cx)
@@ -460,10 +513,18 @@ impl BoardArea {
             .track_focus(&self.opens_groups)
             .icon(IconName::ListTree)
             .label(label)
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, _| {
-                choices(menu, &area, now, GROUPS, BoardArea::group_by)
-            });
+            .dropdown_caret(true);
+        let button = match &self.grouping {
+            Some(_) => {
+                let list = self.grouping.as_ref();
+                add_button(button, list, BoardArea::choose_lanes, cx)
+            }
+            None => button
+                .dropdown_menu(move |menu, _, _| {
+                    choices(menu, &area, now, GROUPS, BoardArea::group_by)
+                })
+                .into_any_element(),
+        };
         let clear = is_on.then(|| {
             Button::new("no-group")
                 .ghost()
@@ -494,7 +555,10 @@ impl BoardArea {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text = all.iter().find(|(_, value)| *value == now);
-        let text = text.map_or("", |(text, _)| text);
+        let text: SharedString = match id {
+            GROUP_BY => self.group_name().into(),
+            _ => text.map_or("", |(text, _)| text).into(),
+        };
         let area = cx.weak_entity();
         let first = self.panel.as_ref().map(|panel| panel.first.clone());
         let button = Button::new(id)
@@ -503,7 +567,7 @@ impl BoardArea {
                 button.track_focus(&first)
             })
             .accessibility_label(format!("{label}: {text}"))
-            .child(div().flex_1().child(text))
+            .child(div().flex_1().min_w_0().truncate().child(text))
             .child(Icon::new(IconName::ChevronDown).xsmall())
             .dropdown_menu(move |menu, _, _| choices(menu, &area, now, all, choose));
         let field = v_flex().gap_1().child(section(label, cx)).child(button);

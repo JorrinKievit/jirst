@@ -78,6 +78,57 @@ fn a_line_per_session(cx: &mut TestAppContext) {
     assert!(!has(&mut app, "Show all 5"));
 }
 
+/// As in Jira: the agent works with whoever started it.
+#[gpui_kit::test]
+fn the_assignee_works_with_someone(cx: &mut TestAppContext) {
+    let robin = json!({"accountId": "robin", "displayName": "Robin"});
+    let sessions = json!([session("a", Some("kim"), "ISSUE_ASSIGNMENT", "WORKING", 0)]);
+    let mut app = opened_with(cx, sessions);
+    store(&mut app, |store| {
+        let mut all = store.references(RefKind::Field).unwrap();
+        all.retain(|it| it.id != "assignee");
+        let assignee = json!({"id": "assignee", "name": "Assignee",
+            "schema": {"type": "user", "system": "assignee"}});
+        all.push(Reference {
+            kind: RefKind::Field,
+            id: "assignee".into(),
+            name: "Assignee".into(),
+            json: assignee,
+        });
+        let sessions = json!({"id": FIELD, "name": "Sessions",
+            "schema": {"type": "array", "custom": "x:agent-sessions"}});
+        all.push(Reference {
+            kind: RefKind::Field,
+            id: FIELD.into(),
+            name: "Sessions".into(),
+            json: sessions,
+        });
+        store.replace_references(RefKind::Field, &all).unwrap();
+        let mut item = store.work_item("AB-1").unwrap().unwrap();
+        item.fields["assignee"] = robin;
+        store.save_work_items(&[item]).unwrap();
+    });
+    news(&mut app, SyncEvent::ReferencesChanged);
+    news(&mut app, changed(&[1]));
+    assert!(has(&mut app, "Assignee: Robin with Kim"));
+    // On its card, next to the status, in the field and in its own part.
+    let signs = labels_of(&mut app, "Robin: Working");
+    assert_eq!(signs, 4);
+    app.click("assign-to-me");
+    app.window(|_, _| {});
+    assert!(matches!(edits(&mut app).pop().unwrap().change,
+        Change::Assignee { to: Some(to), .. } if to.id == ME));
+    assert!(!is_on_screen(&mut app, "assign-to-me"));
+}
+
+/// How many things say this.
+fn labels_of(app: &mut TestApp, words: &str) -> usize {
+    app.window(|window, _| {
+        let all = window.elements().into_iter();
+        all.filter(|it| it.label() == Some(words)).count()
+    })
+}
+
 #[gpui_kit::test]
 fn it_changes_while_open(cx: &mut TestAppContext) {
     let mut app = opened_with(cx, json!([session("a", None, "", "WORKING", 0)]));

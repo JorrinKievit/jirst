@@ -228,6 +228,7 @@ fn fast_after_giving_work() {
     let say = |body: Value| Change::AddComment {
         body,
         to_customer: false,
+        reply_to: None,
     };
     let status = |id: &str| StatusRef::of(&json!({"id": id, "name": id})).unwrap();
     let go = Change::Status {

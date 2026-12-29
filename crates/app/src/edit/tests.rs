@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::{Among, FieldKind, FormField},
+    development::PullRequest,
     edits::{EditState, WebLink},
     facts::Named,
     model::{RefKind, Reference},
@@ -87,6 +88,8 @@ pub(crate) struct Fake {
     pub voters: Mutex<Option<Vec<Person>>>,
     /// The plans that Jira has. Without them, Jira is offline.
     pub plans: Mutex<Option<Vec<Named>>>,
+    /// Of every work item. Without them, Jira is offline.
+    pub pull_requests: Mutex<Option<Vec<PullRequest>>>,
     /// The pages in Confluence. Without them, it is offline.
     pub confluence: Mutex<Option<Vec<jirst_core::ask::Page>>>,
 }
@@ -98,6 +101,10 @@ impl Questions for Fake {
             .unwrap()
             .push(format!("agents of {board}"));
         self.agents.lock().unwrap().clone().ok_or(ApiError::Offline)
+    }
+    fn pull_requests(&self, _: u64) -> Answer<Vec<PullRequest>> {
+        let all = self.pull_requests.lock().unwrap();
+        all.clone().ok_or(ApiError::Offline)
     }
     fn transitions(&self, _: u64) -> Answer<Vec<Transition>> {
         self.moves.lock().unwrap().clone().ok_or(ApiError::Offline)
@@ -647,7 +654,7 @@ fn form_in_a_service_space(cx: &mut TestAppContext) {
     let all = edits(&mut app);
     assert!(matches!(
         &all[1].change,
-        Change::AddComment { to_customer: true, body } if jirst_core::adf::plain(body) == "Solved"
+        Change::AddComment { to_customer: true, body, .. } if jirst_core::adf::plain(body) == "Solved"
     ));
 }
 
@@ -1082,6 +1089,7 @@ fn keeps_failing() {
         Change::AddComment {
             body,
             to_customer: false,
+            reply_to: None,
         },
         EditState::Waiting,
     );

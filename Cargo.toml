@@ -11,6 +11,10 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# What was tried on 2026-12-29 and gained nothing, so nobody has to again. After an edit a build takes 22 s, of which
+# linking 1.6: mold can't help, and rust-lld on Windows took longer. No debug info: 1 s. Optimising Jirst itself:
+# 126 s instead of 22, for tests that use 13% less. The time goes with the size of the crate `jirst`, so only
+# a split of that crate would help. A third of it is `wiki`.
 # Debug info for hundreds of GPUI crates doubles the build time and the disk space.
 [profile.dev]
 debug = "line-tables-only"

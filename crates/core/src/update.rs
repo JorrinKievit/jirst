@@ -189,6 +189,11 @@ impl Updates {
     /// `None` in a Jirst that the release workflow didn't make. `dir` is the folder of Jirst.
     pub fn of_release(dir: &Path) -> Option<Updates> {
         option_env!("JIRST_RELEASE")?;
+        Updates::of_any(dir)
+    }
+
+    /// Also in a Jirst that someone built, to look for a newer version. That one can't install it.
+    pub fn of_any(dir: &Path) -> Option<Updates> {
         let key = BASE64_STANDARD.decode(KEY).ok()?;
         // To try an update before it is published. The signature has to fit there too.
         let releases = env::var("JIRST_RELEASES").unwrap_or_else(|_| RELEASES.into());

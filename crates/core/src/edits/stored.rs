@@ -1415,9 +1415,14 @@ fn change_unsent(saving: &Transaction, id: i64, change: Change) -> Result<Option
             Change::AddNote { .. } => Change::AddNote {
                 text: service::as_text(&to),
             },
-            Change::AddComment { to_customer, .. } => Change::AddComment {
+            Change::AddComment {
+                to_customer,
+                ref reply_to,
+                ..
+            } => Change::AddComment {
                 body: to,
                 to_customer: to_customer || is_reply,
+                reply_to: reply_to.clone(),
             },
             _ => return Err(StoreError::Damaged.into()),
         },

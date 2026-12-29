@@ -610,6 +610,7 @@ fn only_these_kinds() {
         Change::AddComment {
             body: text.clone(),
             to_customer: false,
+            reply_to: None,
         },
         Change::EditComment {
             id: "1".into(),

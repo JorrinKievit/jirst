@@ -102,6 +102,7 @@ fn say(body: &str) -> Change {
     Change::AddComment {
         body: text(body),
         to_customer: false,
+        reply_to: None,
     }
 }
 
@@ -557,6 +558,43 @@ fn comment_that_isnt_sent_yet() {
     s.syncer.store.release_edit(id).unwrap();
     s.add(1, delete_comment(&own, "Second"));
     assert_eq!((s.edits(), s.comments()), (vec![], vec!["Old".into()]));
+}
+
+fn answer(to: &str, body: &str) -> Change {
+    Change::AddComment {
+        body: text(body),
+        to_customer: false,
+        reply_to: Some(to.into()),
+    }
+}
+
+#[test]
+fn reply_in_a_thread() {
+    let mut s = setup();
+    let parents = |s: &Setup| -> Vec<Value> {
+        let item = s.fake.get_item(1);
+        let all = item["fields"]["comment"]["comments"].as_array().unwrap();
+        all.iter().map(|it| it["parentId"].clone()).collect()
+    };
+    s.add(1, answer("7", "One"));
+    let own = format!("edit-{}", s.edits()[0].id);
+    assert_eq!(s.shown(1).fields["comment"]["comments"][1]["parentId"], "7");
+    // It stays an answer when someone changes it before it goes.
+    s.add(1, edit_comment(&own, "One", "Two"));
+    s.send().unwrap();
+    assert_eq!(parents(&s), [Value::Null, json!(7)]);
+
+    // Jira has threads of one level.
+    let item = s.fake.get_item(1);
+    let reply = item["fields"]["comment"]["comments"][1]["id"].clone();
+    s.add(1, answer(reply.as_str().unwrap(), "Three"));
+    // The comment can be gone. The answer isn't.
+    s.add(1, answer("99", "Four"));
+    s.send().unwrap();
+    s.send_after(400).unwrap();
+    assert_eq!(s.edits(), []);
+    assert_eq!(parents(&s), [Value::Null, json!(7), json!(7), Value::Null]);
+    assert_eq!(s.comments_in_jira(), ["Old", "Two", "Three", "Four"]);
 }
 
 #[test]

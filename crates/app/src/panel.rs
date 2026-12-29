@@ -68,6 +68,7 @@ use jirst_core::{
     api::ApiError,
     ask::{Questions, Threads},
     details,
+    development::PullRequest,
     duration::WorkTime,
     edits::{Person, WebLink, is_new, open_sprint},
     facts, files,
@@ -422,6 +423,9 @@ struct Open {
     /// Someone chose to see everything that agents did.
     all_agents: bool,
     has_asked_web: bool,
+    has_asked_pull_requests: bool,
+    /// Until Jira tells them, only how many there are is here.
+    pull_requests: Vec<PullRequest>,
     /// The Confluence pages whose title was asked, by id.
     asked_pages: HashSet<String>,
     /// What Jira just answered, until sync stored it.
@@ -447,8 +451,6 @@ struct Open {
     since: DateTime<Utc>,
     /// The comment or entry of the link that someone opened.
     goal: Option<Part>,
-    /// The comment that someone replies to.
-    replies_to: Option<String>,
     history: Option<History>,
     asked_history: Asked,
     /// The long changes in the history that show all of their text.
@@ -864,6 +866,8 @@ impl Panel {
             reveal_file: Rc::default(),
             all_agents: false,
             has_asked_web: false,
+            has_asked_pull_requests: false,
+            pull_requests: Vec::new(),
             asked_pages: HashSet::new(),
             heard_web: None,
             has_asked_threads: false,
@@ -880,7 +884,6 @@ impl Panel {
             tab: None,
             keeps_room: false,
             since: Utc::now() - TimeDelta::minutes(1),
-            replies_to: None,
             history: None,
             asked_history: Asked::Not,
             unfolded: HashSet::new(),
@@ -898,11 +901,14 @@ impl Panel {
         open.is_unread = content.is_err();
         open.around.has_page.set(!is_new(id));
         // What is here stays.
-        let Ok(content) = content else {
+        let Ok(mut content) = content else {
             return cx.notify();
         };
         if let Some(content) = &content {
             open.key.clone_from(&content.item.key);
+        }
+        if let (Some(now), Some(before)) = (&mut content, &open.content) {
+            comments::keep_threads(&mut now.comments, &before.comments);
         }
         open.content = content;
         open.is_stale = true;
@@ -915,6 +921,7 @@ impl Panel {
         self.ask_form(cx);
         self.ask_estimate(cx);
         self.ask_web_links(cx);
+        self.ask_pull_requests(cx);
         self.ask_pages(cx);
         cx.notify();
     }
@@ -1002,16 +1009,19 @@ impl Panel {
             project_above,
         };
         let mut comments = comments::read(comments);
-        let me = &self.session.account.account_id;
+        let me = &self.session.account;
         let agents = agents::read(&item, &comments, me, board_area);
         let edits = store.edits()?;
+        let mut all_fields = fields::read(&item, site, rules);
+        let names = board_area.names();
+        agents::into_fields(&mut all_fields, &agents, &edits, id, me, names, cx);
         let mut entries = worklog::read(entries);
         entries.extend(worklog::refused(&edits, id, &self.session.account));
         comments.extend(comments::refused(edits, id, &self.session.account));
         Ok(Some(Content {
             form_at: form.as_ref().map(|form| form.at),
             description: adf::read(&item.fields["description"]).into(),
-            fields: pins.sort(fields::read(&item, site, rules)),
+            fields: pins.sort(all_fields),
             pins,
             estimate,
             lacks_estimate,
@@ -1087,6 +1097,7 @@ impl Panel {
                 self.ask_history(cx);
                 self.ask_form(cx);
                 self.ask_web_links(cx);
+                self.ask_pull_requests(cx);
             }
             _ => {}
         }
@@ -1367,7 +1378,13 @@ impl Panel {
             .gap_2()
             .children(closed.ok().flatten())
             .child(self.summary(open, content, cx))
-            .children(lozenge)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(lozenge)
+                    .children(agents::now(content, cx)),
+            )
             .children(may_add.then(|| add::render(self, content, cx)))
             .children(troubles.ok().flatten())
             .children(not_there.ok().flatten());

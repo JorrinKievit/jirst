@@ -18,6 +18,7 @@ use ureq::http::Method;
 use crate::{
     agents::sync::AgentsSlot,
     api::{ApiError, BATCH, Client, list, text, work_item_id},
+    development::PullRequest,
     editor::attachments,
     edits::{Person, StatusRef, Transition, WebLink, is_new},
     facts::Named,
@@ -142,6 +143,10 @@ pub trait Questions: Send + Sync {
     /// The agents that start on a work item that moves to a column of this board, by the name of
     /// the column.
     fn column_agents(&self, _board: &str) -> Result<Vec<(String, Vec<Person>)>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// The pull requests of a work item, the one that changed last first.
+    fn pull_requests(&self, _item: u64) -> Result<Vec<PullRequest>, ApiError> {
         Err(ApiError::Offline)
     }
     /// The classification levels of the site. None when it doesn't have any.
@@ -915,6 +920,10 @@ impl Questions for Ask {
 
     fn column_agents(&self, board: &str) -> Result<Vec<(String, Vec<Person>)>, ApiError> {
         self.client()?.column_agents(board)
+    }
+
+    fn pull_requests(&self, item: u64) -> Result<Vec<PullRequest>, ApiError> {
+        self.client()?.pull_requests(item)
     }
 
     fn shares_new_ones(&self) -> Result<bool, ApiError> {

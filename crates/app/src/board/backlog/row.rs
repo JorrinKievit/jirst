@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
     AnyElement, Bounds, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, MouseButton, Pixels, Role, SharedString, Subscription, Window,
+    IntoElement, MouseButton, Pixels, Point, Role, SharedString, Subscription, Window, anchored,
     assets::IconName,
     base::{ElementExt, TestSupportExt},
     component::{
@@ -55,6 +55,8 @@ const INPUT: Pixels = px(32.);
 pub struct Editing {
     pub item: u64,
     editor: Entity<FieldEditor>,
+    /// Of the value of a card, in the window.
+    at: Point<Pixels>,
     /// From the left of the page. How far down it is, follows from the row.
     pub(super) left: Pixels,
     /// The middle of the row, from the top of what is in view.
@@ -122,9 +124,13 @@ impl BoardArea {
         self.editing_row = Some(Editing {
             item,
             editor,
+            at: at.origin,
             left: left - view.left(),
             middle: Cell::new(f32::from(at.center().y - view.top())),
-            width: at.size.width.max(least).min(view.size.width - EDGE * 2.),
+            width: match self.is_backlog {
+                true => at.size.width.max(least).min(view.size.width - EDGE * 2.),
+                false => least,
+            },
             back,
             _listening: listening,
         });
@@ -133,6 +139,18 @@ impl BoardArea {
 
     pub(in crate::board) fn row_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (editing, open) = (self.editing_row.as_ref()?, self.open.as_ref()?);
+        let editor = div()
+            .id("row-editor")
+            .w(editing.width)
+            .occlude()
+            .rounded(cx.theme().radius)
+            .bg(cx.roles().raised)
+            .child(editing.editor.clone())
+            .test_support();
+        if !self.is_backlog {
+            let place = anchored().position(editing.at).snap_to_window();
+            return Some(deferred(place.child(editor)).into_any_element());
+        }
         let view = open.backlog.scroll.bounds();
         // Gone from the page or folded away, it stays where it was, because someone is typing in it.
         let shown = &open.backlog;
@@ -145,18 +163,7 @@ impl BoardArea {
             .left
             .min(view.size.width - EDGE - editing.width)
             .max(EDGE);
-        let editor = div()
-            .id("row-editor")
-            .absolute()
-            .left(left)
-            .top(top)
-            .w(editing.width)
-            .occlude()
-            .rounded(cx.theme().radius)
-            .bg(cx.roles().raised)
-            .child(editing.editor.clone())
-            .test_support();
-        Some(deferred(editor).into_any_element())
+        Some(deferred(editor.absolute().left(left).top(top)).into_any_element())
     }
 
     /// A value that opens its editor. It is a button, and Tab stops only at those of the selected

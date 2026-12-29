@@ -70,7 +70,7 @@ use jirst_core::{
 };
 
 use crate::{
-    filter_bar::{FilterBar, FilterChanged, FilterPanel},
+    filter_bar::{Adding, FilterBar, FilterChanged, FilterPanel},
     insights::Looked,
     shell::{LocalCopy, ago, thousands},
     shortcuts::CARDS,
@@ -143,7 +143,8 @@ pub enum BoardEvent {
     },
     /// Someone moved work items on the backlog. `to` is the name of the list.
     Planned { dropped: Dropped, to: String },
-    /// Someone wants to change a field in a row of the backlog, that is here in the window.
+    /// Someone wants to change a field on a card or in a row of the backlog, that is here in the
+    /// window.
     EditInRow {
         item: u64,
         field: String,
@@ -467,6 +468,8 @@ pub struct BoardArea {
     /// The focus of the button that opens it.
     opens_panel: FocusHandle,
     opens_groups: FocusHandle,
+    /// While someone chooses another field to group by.
+    grouping: Option<Adding>,
     /// While "Filter" is open. Only one of the two panels is.
     filter_panel: Option<(Entity<FilterPanel>, Subscription)>,
     /// How much of the bottom something else lies over. "Filter" and "View settings" keep that free.
@@ -634,6 +637,7 @@ impl BoardArea {
             panel: None,
             opens_panel: cx.focus_handle(),
             opens_groups: cx.focus_handle(),
+            grouping: None,
             filter_panel: None,
             covered: px(0.),
             opens_filters,
@@ -2125,10 +2129,22 @@ impl BoardArea {
                 format!("{}: {text}", card::shown_key(&it.key)).into()
             })
         });
+        let development = card.face.development;
+        let pull_requests = development.map_or(0, |it| it.pull_requests);
         let card = Card::new(content)
             .state(state)
             .mark(mark)
             .on_links(self.on_links(id, cx))
+            .on_development(cx.listener(move |this, (), _, cx| {
+                this.open_development(id, pull_requests, cx);
+            }))
+            .on_edit(cx.listener(move |_, (field, at): &card::Place, _, cx| {
+                cx.emit(BoardEvent::EditInRow {
+                    item: id,
+                    field: field.to_string(),
+                    at: *at,
+                });
+            }))
             // Every card is drawn again for each step of a drag, and then nobody opens a menu.
             .when(self.in_hand().is_none(), |card| {
                 card.on_menu(cx.listener(move |_, subtask: &Option<u64>, _, cx| {
@@ -2234,8 +2250,8 @@ impl Render for BoardArea {
         let mut drag_layer = self.drag_layer(window, cx);
         if is_backlog {
             drag_layer.extend(self.row_drag_layer(window, cx));
-            drag_layer.extend(self.row_editor(cx));
         }
+        drag_layer.extend(self.row_editor(cx));
         let drew_body = self.drew_body();
         let body = match nothing {
             Some(nothing) => Some(self.empty(nothing, cx)),

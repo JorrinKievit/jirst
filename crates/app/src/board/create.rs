@@ -27,7 +27,7 @@ use jirst_core::{
     edits::{self, Change, NewItem, Person, StatusRef, Step, Transition, new_id},
     facts::{Facts, Named},
     forms::{Form, Purpose},
-    jql::{self, Names},
+    jql::{self, Names, quote},
     model::RefKind,
     query::Test,
     store::{Store, StoreError},
@@ -989,12 +989,22 @@ impl BoardArea {
                     let item = lane.item.and_then(|it| index?.item(it));
                     fields.extend(item.map(|it| ("parent".to_string(), parent_json(it))));
                 }
-                Swimlanes::None | Swimlanes::Queries | Swimlanes::Space => {}
+                Swimlanes::None | Swimlanes::Queries | Swimlanes::Space | Swimlanes::Field => {}
             }
         }
-        // The id of such a lane is its query.
-        let query = lane.filter(|_| by == Swimlanes::Queries).map(|it| &it.id);
-        fill_in(query, settings, names, form, me, &mut fields);
+        let query = lane.and_then(|it| match by {
+            // The id of such a lane is its query.
+            Swimlanes::Queries => Some(it.id.clone()),
+            // And of this one the values in it.
+            Swimlanes::Field => {
+                let field = quote(&open.view.group_field);
+                let all = it.id.split('\n');
+                let all = all.map(|id| format!("{field} = {}", quote(id)));
+                Some(all.collect::<Vec<_>>().join(" AND "))
+            }
+            _ => None,
+        });
+        fill_in(query.as_ref(), settings, names, form, me, &mut fields);
         if let Some(list) = spot.list {
             self.start_in_list(list, space, &mut fields);
             return fields;

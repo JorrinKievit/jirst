@@ -111,7 +111,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F064 | Goals | 5 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
 | F204 | Atlassian project field | 5 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-the-atlassian-project-field-in-jira/) |
 | F065 | Synced blocks and block templates | 5 | Local | done | No block made by Jira itself was seen. [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-manage-synced-blocks/) |
-| F129 | Reply in a comment's thread | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F129 | Reply in a comment's thread | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F130 | Reactions on comments | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F131 | Download all attachments | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
 | F133 | Split a work item | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |

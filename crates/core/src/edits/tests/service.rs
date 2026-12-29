@@ -37,6 +37,7 @@ fn reply(body: &str) -> Change {
     Change::AddComment {
         body: text(body),
         to_customer: true,
+        reply_to: None,
     }
 }
 
@@ -93,6 +94,30 @@ fn only_on_purpose() {
     s.send().unwrap();
     assert_eq!(s.writes(), [COMMENTS]);
     assert_eq!(s.for_customer(), ["Old", "Hello"]);
+}
+
+/// An answer for the customer never goes below an internal note.
+#[test]
+fn reply_to_a_note() {
+    let mut s = setup();
+    let mut inside = comment("8", ACCOUNT_ID, text("Inside"));
+    inside["jsdPublic"] = json!(false);
+    let old = comment("7", ACCOUNT_ID, text("Old"));
+    let all = json!({"comments": [old, inside]});
+    s.fake.set_field(1, "comment", all);
+    for to in ["7", "8"] {
+        let mut change = reply("Hello");
+        if let Change::AddComment { reply_to, .. } = &mut change {
+            *reply_to = Some(to.into());
+        }
+        s.add(1, change);
+    }
+    s.send().unwrap();
+    s.send_after(400).unwrap();
+    let item = s.fake.get_item(1);
+    let all = item["fields"]["comment"]["comments"].as_array().unwrap();
+    let parents: Vec<_> = all[2..].iter().map(|it| it["parentId"].clone()).collect();
+    assert_eq!(parents, [json!(7), Value::Null]);
 }
 
 /// Without the field we can't tell, and then it could be a customer.

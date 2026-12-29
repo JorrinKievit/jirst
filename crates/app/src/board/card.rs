@@ -1,6 +1,6 @@
 //! A work item on a board: what a card shows, and how it looks.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, FontWeight, IntoElement,
@@ -9,7 +9,7 @@ use gpui_kit::{
     base::TestSupportExt,
     canvas,
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         link::Link,
@@ -205,6 +205,9 @@ pub enum CardState {
 
 pub type Act<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
+/// A field on a card, and where its value is in the window.
+pub type Place = (&'static str, Bounds<Pixels>);
+
 /// A work item on a board.
 #[derive(IntoElement)]
 pub struct Card {
@@ -224,6 +227,8 @@ pub struct Card {
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
     on_links: Option<OnLinks>,
+    on_development: Option<Act<()>>,
+    on_edit: Option<Act<Place>>,
     grip: Option<Grip>,
     is_held: bool,
     /// Before the others, such as the links of a program board.
@@ -317,6 +322,8 @@ impl Card {
             on_expand: None,
             on_subtask: None,
             on_links: None,
+            on_development: None,
+            on_edit: None,
             grip: None,
             is_held: false,
             sign: None,
@@ -403,6 +410,18 @@ impl Card {
     /// What happens in the list of linked work items.
     pub fn on_links(mut self, on_links: OnLinks) -> Card {
         self.on_links = Some(on_links);
+        self
+    }
+
+    /// What the pull requests, commits and branches open. Without it, that is the browser.
+    pub fn on_development(mut self, act: impl Fn(&(), &mut Window, &mut App) + 'static) -> Card {
+        self.on_development = Some(Rc::new(act));
+        self
+    }
+
+    /// Someone wants to change a field that the card shows.
+    pub fn on_edit(mut self, act: impl Fn(&Place, &mut Window, &mut App) + 'static) -> Card {
+        self.on_edit = Some(Rc::new(act));
         self
     }
 
@@ -601,6 +620,46 @@ fn mark(text: SharedString, cx: &App) -> impl IntoElement {
         .test_support()
 }
 
+/// A value on a card. With `act` it is a button that changes the field. Tab stops at those of the
+/// selected card.
+fn value(
+    field: &'static str,
+    label: String,
+    content: AnyElement,
+    is_current: bool,
+    act: Option<Act<Place>>,
+) -> AnyElement {
+    let id = match field {
+        "assignee" => "person",
+        field => field,
+    };
+    let Some(act) = act else {
+        return div()
+            .id(id)
+            .child(content)
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .test_support()
+            .into_any_element();
+    };
+    let place = Rc::new(Cell::new(Bounds::default()));
+    let drawn = place.clone();
+    let button = Button::new(id)
+        .ghost()
+        .xsmall()
+        .p_0()
+        .tab_stop(is_current)
+        .tooltip(label.clone())
+        .accessibility_label(label)
+        .child(content)
+        .on_click(move |_, window, cx| act(&(field, place.get()), window, cx));
+    div()
+        // The card would take this click too.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_prepaint(move |bounds, _, _| drawn.set(bounds))
+        .child(button)
+        .into_any_element()
+}
+
 /// As wide as the icon next to the key, so the text after it starts at the same place.
 fn small_icon(icon: Icon) -> impl IntoElement {
     h_flex()
@@ -687,7 +746,10 @@ impl RenderOnce for Card {
             &face,
             linked.is_some(),
             is_current,
-            href.clone(),
+            self.on_development.or_else(|| {
+                let href = href.clone()?;
+                Some(Rc::new(move |(), _, cx| cx.open_url(&href)))
+            }),
             self.on_links.as_ref().map(|on| on.toggle.clone()),
             cx,
         );
@@ -809,22 +871,15 @@ impl RenderOnce for Card {
                             .children(signs)
                             .children(self.mark.map(|text| mark(text, cx)))
                             .children(priority.map(|(priority, name)| {
-                                div()
-                                    .id("priority")
-                                    .child(priority.icon(cx))
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(format!("{name} priority")).build(window, cx)
-                                    })
-                                    .test_support()
+                                let icon = priority.icon(cx).into_any_element();
+                                let label = format!("Priority: {name}");
+                                value("priority", label, icon, is_current, self.on_edit.clone())
                             }))
                             .children(shows_person.then(|| {
-                                div()
-                                    .id("person")
-                                    .child(person(assignee, cx).of(assignee_id))
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(who.clone()).build(window, cx)
-                                    })
-                                    .test_support()
+                                let icon = person(assignee, cx).of(assignee_id);
+                                let label = format!("Assignee: {who}");
+                                let icon = icon.into_any_element();
+                                value("assignee", label, icon, is_current, self.on_edit.clone())
                             }))
                     }))
             }))
