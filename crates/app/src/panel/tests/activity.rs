@@ -496,20 +496,31 @@ fn reply(cx: &mut TestAppContext) {
     let (mut app, _) = open_on(cx, Tab::All, fields, None);
     app.click("reply-comment-1");
     app.window(|_, _| {});
-    assert!(has(&mut app, comments::NO_THREADS));
-    assert!(is_on_screen(&mut app, "reply-in-browser"));
+    assert!(has(&mut app, "Replying to Kim"));
+    assert!(!is_on_screen(&mut app, "reply-in-browser"));
     type_text(&mut app, "Yes");
     press(&mut app, "secondary-enter");
-    let Change::AddComment { body, .. } = change(&mut app) else {
+    let Change::AddComment { body, reply_to, .. } = change(&mut app) else {
         panic!()
     };
-    assert_eq!(adf::plain(&body), "@Kim Yes");
-    assert!(!is_on_screen(&mut app, "reply-note"));
+    assert_eq!(
+        (&*adf::plain(&body), reply_to.as_deref()),
+        ("@Kim Yes", Some("1"))
+    );
+    assert!(!is_on_screen(&mut app, "replies-to"));
     // Nobody mentions themselves.
     app.click("reply-comment-2");
     let panel = panel(&mut app);
     let text = app.cx.read(|cx| panel.read(cx).written(None, cx));
     assert_eq!(text.as_deref(), Some(""));
+    app.click("reply-apart");
+    type_text(&mut app, "No");
+    press(&mut app, "secondary-enter");
+    let last = edits(&mut app).pop().map(|it| it.change);
+    assert!(matches!(
+        last,
+        Some(Change::AddComment { reply_to: None, .. })
+    ));
 }
 
 #[gpui_kit::test]
@@ -537,7 +548,9 @@ fn reply_to_a_customer(cx: &mut TestAppContext) {
     };
     let written = text(&mut app);
     assert!(written.ends_with("Yes"), "{written}");
+    assert!(has(&mut app, comments::NO_THREAD));
     app.click("other-readers");
+    assert!(!has(&mut app, comments::NO_THREAD) && has(&mut app, &format!("Replying to {ME}")));
     // Each has its own text.
     assert_eq!(text(&mut app), "");
     app.click("other-readers");

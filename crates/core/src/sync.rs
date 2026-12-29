@@ -1542,6 +1542,7 @@ mod tests {
         let comment = |text: &str| crate::edits::Change::AddComment {
             body: crate::adf::from_markdown(text),
             to_customer: false,
+            reply_to: None,
         };
         let store = &mut s.syncer.store;
         store.add_edit(1, comment("One"), Utc::now()).unwrap();

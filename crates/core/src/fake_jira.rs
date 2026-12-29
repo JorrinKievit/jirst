@@ -851,11 +851,14 @@ fn updated(item: &Value) -> DateTime<Utc> {
 }
 
 /// Search and bulk fetch include only the 20 newest comments and the first 20 entries of the work
-/// log.
+/// log. They don't tell which comments are replies.
 fn with_newest_comments(item: &Value) -> Value {
     let mut item = item.clone();
-    if let Some(comments) = item["fields"]["comment"]["comments"].as_array().cloned() {
+    if let Some(mut comments) = item["fields"]["comment"]["comments"].as_array().cloned() {
         let start = comments.len().saturating_sub(20);
+        for comment in comments.iter_mut().filter_map(Value::as_object_mut) {
+            comment.remove("parentId");
+        }
         item["fields"]["comment"] = json!({
             "comments": comments[start..], "total": comments.len(),
             "startAt": start, "maxResults": 20,

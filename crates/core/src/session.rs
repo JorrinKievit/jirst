@@ -30,12 +30,20 @@ pub trait Secrets: Send + Sync {
 #[error("the keychain can't be used")]
 pub struct SecretsError;
 
+/// What this Jirst is called, for people and for the system. One that someone built has a name of
+/// its own, and with it a folder and a place in the keychain. So it never touches the data of the
+/// installed one.
+pub const NAME: &str = match option_env!("JIRST_RELEASE") {
+    Some(_) => "Jirst",
+    None => "Jirst Dev",
+};
+
 /// The keychain of the system: Credential Manager, Keychain or Secret Service.
 pub struct Keychain;
 
 impl Keychain {
     fn entry(name: &str) -> Result<keyring::Entry, SecretsError> {
-        keyring::Entry::new("Jirst", name).map_err(|_| SecretsError)
+        keyring::Entry::new(NAME, name).map_err(|_| SecretsError)
     }
 }
 
@@ -129,7 +137,7 @@ pub fn data_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("JIRST_DIR") {
         return Some(dir.into());
     }
-    Some(dirs::data_local_dir()?.join("Jirst"))
+    Some(dirs::data_local_dir()?.join(NAME))
 }
 
 /// Held while Jirst runs, so it can't run twice on the same folder.

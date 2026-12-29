@@ -574,9 +574,14 @@ impl Syncer {
                 let body = json!({"body": service::as_markup(text), "public": false});
                 Next::Send(Method::POST, path, Some(body))
             }
-            Change::AddComment { body, .. } => {
+            Change::AddComment { body, reply_to, .. } => {
                 let marker = json!([{"key": MARKER, "value": {"id": edit.marker}}]);
-                let body = json!({"body": body, "properties": marker});
+                let mut body = json!({"body": body, "properties": marker});
+                if let Some(id) = reply_to
+                    && let Some(thread) = self.thread_of(edit.item, id, is_request)?
+                {
+                    body["parentId"] = json!(thread);
+                }
                 Next::Send(Method::POST, format!("{path}/comment"), Some(body))
             }
             Change::EditComment {
@@ -853,6 +858,26 @@ impl Syncer {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// The comment that starts the thread of this one, because Jira refuses a reply to a reply.
+    /// `None` when there is no thread for the answer: the comment is gone, or it is an internal
+    /// note and the answer is for the customer.
+    fn thread_of(
+        &mut self,
+        item: u64,
+        comment: &str,
+        is_request: bool,
+    ) -> Result<Option<u64>, SyncError> {
+        let path = format!("/rest/api/3/issue/{item}/comment/{comment}");
+        let Some(comment) = self.part_in_jira(item, &path)? else {
+            return Ok(None);
+        };
+        if is_request && comment["jsdPublic"] == false {
+            return Ok(None);
+        }
+        let number = |id: &Value| id.as_u64().or_else(|| id.as_str()?.parse().ok());
+        Ok(number(&comment["parentId"]).or(number(&comment["id"])))
     }
 
     /// Looks for the logged time of an edit.

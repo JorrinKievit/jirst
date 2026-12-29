@@ -150,10 +150,12 @@ enum Act {
     Wallboard,
     SlideShow,
     WhatsNew,
+    CheckForUpdates,
+    About,
 }
 
 impl Act {
-    const ALL: [Act; 17] = [
+    const ALL: [Act; 19] = [
         Act::Create,
         Act::Star,
         Act::Sync,
@@ -171,6 +173,8 @@ impl Act {
         Act::Wallboard,
         Act::SlideShow,
         Act::WhatsNew,
+        Act::CheckForUpdates,
+        Act::About,
     ];
 
     fn icon(self) -> IconName {
@@ -181,6 +185,8 @@ impl Act {
             Act::Shortcuts => IconName::Info,
             Act::Settings => IconName::Settings,
             Act::WhatsNew => IconName::Newspaper,
+            Act::CheckForUpdates => IconName::RefreshCw,
+            Act::About => IconName::Info,
             Act::Sidebar => IconName::PanelLeft,
             Act::ArrangeSidebar => IconName::SlidersHorizontal,
             Act::StandUp => IconName::Play,
@@ -872,7 +878,9 @@ impl Palette {
         let Some(now) = self.places.grouping else {
             return Vec::new();
         };
-        let all = GROUPS.iter().filter(|(_, by)| *by != now);
+        // Of those there are more to choose from.
+        let all = GROUPS.iter();
+        let all = all.filter(|(_, by)| *by != now || *by == Swimlanes::Field);
         let lines = all.filter_map(|(name, by)| {
             let label = match by {
                 Swimlanes::None => "Stop grouping".into(),
@@ -946,6 +954,8 @@ impl Palette {
                 | Act::Shortcuts
                 | Act::Settings
                 | Act::WhatsNew
+                | Act::CheckForUpdates
+                | Act::About
                 | Act::Sidebar
                 | Act::ArrangeSidebar => true,
                 Act::StandUp => self.places.has_standup.is_some(),
@@ -967,6 +977,8 @@ impl Palette {
                 Act::Shortcuts => "Keyboard shortcuts",
                 Act::Settings => "Personal settings",
                 Act::WhatsNew => "What's new in Jirst",
+                Act::CheckForUpdates => "Check for updates",
+                Act::About => "About Jirst",
                 Act::Sidebar => "Show or hide the sidebar",
                 Act::ArrangeSidebar => "Customize sidebar",
                 Act::StandUp => standup_label(self.places.has_standup == Some(true)),
@@ -1574,6 +1586,10 @@ impl Palette {
             Act::Shortcuts => shell.show_shortcuts(window, cx),
             Act::Settings => shell.open_settings(window, cx),
             Act::WhatsNew => crate::updates::open(cx.weak_entity(), window, cx),
+            Act::CheckForUpdates | Act::About => {
+                let checks = matches!(act, Act::CheckForUpdates);
+                crate::updates::open_about(cx.weak_entity(), checks, window, cx);
+            }
             Act::Sidebar => shell.toggle_sidebar(window, cx),
             Act::ArrangeSidebar => shell.customize_sidebar(window, cx),
             Act::StandUp => {

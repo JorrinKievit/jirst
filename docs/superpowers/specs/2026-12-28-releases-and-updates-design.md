@@ -46,7 +46,7 @@ The key that signs is a secret of the GitHub environment `release`, which only `
 
 ## An update
 
-- Only a build made by the workflow looks for updates. A build of a developer never does.
+- Only a build made by the workflow looks for updates by itself and installs them. A build of a developer only looks when someone presses "Check for updates", and then links to the new version.
 - It looks at the start and then every six hours at `releases/latest/download/latest.json`. That needs no login and sends nothing about the user.
 - Jirst checks the signature of `latest.json` with the key that is built in, that the version is newer than its own, and then the SHA-256 of the download. If one is wrong, it deletes the file and keeps running as it was.
 - It downloads in the background. Then the sidebar says "Restart to update", with What's new behind it. No dialog opens by itself.

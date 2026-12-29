@@ -338,7 +338,20 @@ impl State {
                 (200, answer)
             }
             (Method::Post, ["comment"]) => {
-                let comment = self.new_comment(at, body["body"].clone());
+                let parent = &body["parentId"];
+                if !parent.is_null() {
+                    let id = parent.to_string();
+                    let is_first = |it: &Value| it["id"] == id && it["parentId"].is_null();
+                    if !self.comments(at).iter().any(is_first) {
+                        let gone = json!({"errorMessages": ["The parent comment isn't found"]});
+                        return Some((400, gone));
+                    }
+                }
+                let mut comment = self.new_comment(at, body["body"].clone());
+                if !parent.is_null() {
+                    comment["parentId"] = parent.clone();
+                    *self.comments(at).last_mut().unwrap() = comment.clone();
+                }
                 let id = comment["id"].as_str().unwrap().to_string();
                 self.properties.insert(id, body["properties"].clone());
                 (201, comment)

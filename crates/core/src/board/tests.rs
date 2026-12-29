@@ -926,6 +926,31 @@ fn swimlanes() {
 }
 
 #[test]
+fn swimlanes_by_any_field() {
+    let labels = |all: &[&str]| json!({"labels": all});
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, labels(&["b"])),
+        item(2, DOING, TASK, labels(&["b", "a"])),
+        item(3, TO_DO, TASK, json!({})),
+        // The order in which they were chosen says nothing.
+        item(4, DONE, TASK, labels(&["a", "b"])),
+        item(5, TO_DO, TASK, labels(&["a"])),
+        item(6, TO_DO, TASK, json!({"duedate": "2026-03-10"})),
+        item(7, TO_DO, TASK, json!({"duedate": "2026-03-09"})),
+    ]);
+    s.view.swimlanes = Swimlanes::Field;
+    s.view.group_field = "labels".into();
+    let name = s.names.field_name("labels").to_string();
+    let expected = format!("a: 5 |  |\na, b: | 2 | 4\nb: 1 |  |\nNo {name}: 3 6 7 |  |");
+    assert_eq!(s.cards(), expected);
+    s.view.group_field = "duedate".into();
+    let board = s.build();
+    let titles: Vec<&str> = board.lanes.iter().map(|it| &*it.title).collect();
+    assert_eq!(titles[..2], ["2026-03-09", "2026-03-10"]);
+    assert_eq!(board.lanes[2].count, 5);
+}
+
+#[test]
 fn damaged_view_gives_the_default() {
     let mut s = setup(vec![]);
     assert!(s.store.board_view("3").unwrap() == BoardView::default());

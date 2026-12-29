@@ -43,6 +43,8 @@ Look at a picture with Read, in light and dark. First try `ls` or `find`: it say
 
 Selectors: `id:` is the last part of the path, `label:` the whole name exactly, with quotes if it has a space. Add `role:`, `within=<id>` or `nth=0`, counted from zero.
 
+A Jirst that you build is "Jirst Dev": its own data folder, its own place in the keychain and its own name in Windows. Only the workflow `Release` makes one that shares those with the installed Jirst.
+
 ## When it goes wrong
 
 | What you see | Cause |

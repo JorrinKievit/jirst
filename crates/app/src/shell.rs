@@ -46,11 +46,12 @@ use jirst_core::{
     model::{RefKind, Reference},
     plan::Opened,
     search::Part,
-    session::Session,
+    session::{NAME, Session},
     site_changes::Unfinished,
     store::{Store, StoreError, Viewed},
     sync::{Command, SyncEvent, SyncHandle, changes_since, chosen_spaces},
     timeline::Zoom,
+    update::Version,
     wiki::WikiCommand,
 };
 
@@ -2782,6 +2783,7 @@ impl Shell {
             .hint(if_long(&name))
             .dropdown_menu(move |menu, _, _| {
                 let (this, that, news) = (shell.clone(), shell.clone(), shell.clone());
+                let about = shell.clone();
                 let profile = has_profile.then(|| shell.clone());
                 let (settings, arrange, shell) = (shell.clone(), shell.clone(), shell.clone());
                 let sync_now = PopupMenuItem::new("Sync now").disabled(!can_sync);
@@ -2812,6 +2814,11 @@ impl Shell {
                 .item(
                     PopupMenuItem::new("What's new")
                         .on_click(move |_, window, cx| updates::open(news.clone(), window, cx)),
+                )
+                .item(
+                    PopupMenuItem::new("About Jirst").on_click(move |_, window, cx| {
+                        updates::open_about(about.clone(), false, window, cx);
+                    }),
                 )
                 .separator()
                 .item(PopupMenuItem::new("Sign out").on_click(move |_, _, cx| {
@@ -3055,6 +3062,15 @@ impl Shell {
             .xsmall()
             .label("Try again")
             .on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)));
+        let about = cx.weak_entity();
+        let version = Button::new("about-version")
+            .link()
+            .xsmall()
+            .label(format!("{NAME} {}", Version::this()))
+            .tooltip("About Jirst, and updates")
+            .on_click(move |_, window, cx| {
+                updates::open_about(about.clone(), false, window, cx);
+            });
         let limited = self.chosen_spaces.as_ref().map(|ids| match ids.len() {
             1 => "Only 1 space is copied".to_string(),
             count => format!("Only {count} spaces are copied"),
@@ -3082,6 +3098,7 @@ impl Shell {
             })
             .when_some(self.pending_button(cx), |bar, pending| bar.right(pending))
             .when_some(limited, |bar, limited| bar.right(div().child(limited)))
+            .right(version)
     }
 }
 

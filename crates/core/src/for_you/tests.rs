@@ -111,6 +111,7 @@ fn answered_by_a_comment() {
             Change::AddComment {
                 body,
                 to_customer: false,
+                reply_to: None,
             },
             at(2, 12),
         )

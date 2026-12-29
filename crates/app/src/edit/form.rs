@@ -294,12 +294,14 @@ impl Shell {
             Change::AddComment {
                 body,
                 to_customer: false,
+                ..
             } if is_request => Change::AddNote {
                 text: service::as_text(body),
             },
             Change::AddNote { text } if !is_request => Change::AddComment {
                 body: service::as_document(text),
                 to_customer: false,
+                reply_to: None,
             },
             comment => comment.clone(),
         })

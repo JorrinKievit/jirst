@@ -151,7 +151,7 @@ fn offline(cx: &mut TestAppContext) {
     first_look(&mut app);
     assert_eq!(state(&mut app), State::Newest);
     open_settings(&mut app);
-    click_label(&mut app, "Look for updates");
+    click_label(&mut app, "Check for updates");
     app.settle();
     app.window(|_, _| {});
     assert!(has(&mut app, "Jirst can't reach GitHub."));
@@ -229,10 +229,30 @@ fn says_what_changed_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn about(cx: &mut TestAppContext) {
+    let (dir, fake) = (tempfile::tempdir().unwrap(), Arc::new(Fake::default()));
+    let mut app = open_with(cx, &fake, dir.path());
+    app.click("about-version");
+    app.settle();
+    app.window(|_, _| {});
+    click_label(&mut app, "Check for updates");
+    app.settle();
+    app.window(|_, _| {});
+    assert!(has(&mut app, "This is the newest version."));
+}
+
+#[test]
+fn a_built_one_only_says_what_is_out() {
+    let newer = in_a_built_one(Ok(Some(update(1))));
+    assert!(newer.starts_with("Jirst 9.1.0 is out."), "{newer}");
+    assert!(in_a_built_one(Ok(None)).starts_with("Nothing newer than"));
+}
+
+#[gpui_kit::test]
 fn a_jirst_that_nobody_installed(cx: &mut TestAppContext) {
     let mut app = TestApp::signed_in(cx, vec![]);
     open_settings(&mut app);
-    assert!(!has(&mut app, "Look for updates"));
+    assert!(!has(&mut app, "Check for updates"));
     click_label(&mut app, "What's new");
     app.settle();
     app.window(|_, _| {});

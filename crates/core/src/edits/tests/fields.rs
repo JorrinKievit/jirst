@@ -397,6 +397,7 @@ fn drafts_side_by_side() {
     let comment = || Change::AddComment {
         body: text("Done"),
         to_customer: false,
+        reply_to: None,
     };
     let gone = store.add_edit_of_draft(99, comment(), &["description"], Utc::now());
     assert!(gone.is_err());

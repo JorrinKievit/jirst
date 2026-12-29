@@ -398,6 +398,66 @@ impl Layout<'_> {
     }
 }
 
+/// The swimlanes of a board by any field, in order, and which of them each work item is in.
+/// `None` is the one for an empty field. A work item is in one lane, so several values are one
+/// together, such as "Android, iOS".
+pub(crate) fn lanes_by<'a>(
+    field: &str,
+    items: impl Iterator<Item = &'a Facts>,
+    index: &Index,
+    names: &Names,
+) -> (Vec<Named>, Vec<Option<usize>>) {
+    let values = Values {
+        index,
+        names,
+        sprints: SprintOrder::new(names),
+    };
+    let kind = names.kind_of(field);
+    let (list, is_cascade) = (values.list(kind), values.is_cascade(field));
+    let mut lanes: Vec<(Vec<Place>, Named)> = Vec::new();
+    let mut known: HashMap<Arc<str>, usize> = HashMap::new();
+    let lane_of = |item: &Facts| {
+        let all = values.values(field, (kind, is_cascade), item.get(field));
+        let all = all.into_iter().map(|it| values.placed(kind, &list, it));
+        let mut all: Vec<(Named, Place)> = all.collect();
+        all.sort_by(|(a, a_place), (b, b_place)| {
+            a_place.compare(b_place).then_with(|| a.id.cmp(&b.id))
+        });
+        all.dedup_by(|(a, _), (b, _)| a.id == b.id);
+        if all.is_empty() {
+            return None;
+        }
+        let join = |part: fn(&Named) -> &str, by: &str| {
+            let all: Vec<&str> = all.iter().map(|(it, _)| part(it)).collect();
+            Arc::<str>::from(all.join(by))
+        };
+        // No id has a line end in it.
+        let (id, name) = (join(|it| &it.id, "\n"), join(|it| &it.name, ", "));
+        let at = *known.entry(id.clone()).or_insert(lanes.len());
+        if at == lanes.len() {
+            let places = all.into_iter().map(|(_, place)| place).collect();
+            lanes.push((places, Named { id, name }));
+        }
+        Some(at)
+    };
+    let of_items: Vec<Option<usize>> = items.map(lane_of).collect();
+    let mut order: Vec<usize> = (0..lanes.len()).collect();
+    order.sort_by(|a, b| {
+        let ((a_places, a), (b_places, b)) = (&lanes[*a], &lanes[*b]);
+        let pairs = a_places.iter().zip(b_places);
+        let by_place = pairs.map(|(a, b)| a.compare(b)).find(|it| it.is_ne());
+        let by_place = by_place.unwrap_or(a_places.len().cmp(&b_places.len()));
+        by_place.then_with(|| a.id.cmp(&b.id))
+    });
+    let mut place = vec![0; lanes.len()];
+    for (now, was) in order.iter().enumerate() {
+        place[*was] = now;
+    }
+    let of_items = of_items.into_iter().map(|it| it.map(|at| place[at]));
+    let ordered = order.iter().map(|at| lanes[*at].1.clone());
+    (ordered.collect(), of_items.collect())
+}
+
 /// What a row is sorted by. Numbers come before texts.
 #[derive(Clone, PartialEq)]
 enum Place {
@@ -620,6 +680,23 @@ impl<'a> Values<'a> {
         })
     }
 
+    /// A value with the name that it has now, and its place among the others.
+    fn placed(
+        &self,
+        kind: Option<Kind>,
+        list: &List,
+        (mut value, place): (Named, Option<Place>),
+    ) -> (Named, Place) {
+        let listed = list.get(&*value.id);
+        let place = place.or(listed.map(|(place, _)| Place::Number(*place)));
+        let place = place.unwrap_or_else(|| by_name(kind, &value));
+        // Work items can still have an older name.
+        if let Some((_, name)) = listed {
+            value.name = (*name).into();
+        }
+        (value, place)
+    }
+
     /// The groups in order, each with its work items in the order they are in now.
     fn groups<'e>(
         &self,
@@ -648,21 +725,11 @@ impl<'a> Values<'a> {
                 let id = value.as_ref().map(|(value, _)| value.id.clone());
                 let at = *known.entry(id).or_insert(groups.len());
                 if at == groups.len() {
+                    let value = value.map(|it| self.placed(kind, &list, it));
                     let (value, place) = value.unzip();
                     groups.push(Group {
-                        place: value.as_ref().map(|value: &Named| {
-                            let listed = list.get(&*value.id);
-                            let listed = listed.map(|(place, _)| Place::Number(*place));
-                            let place = place.flatten().or(listed);
-                            place.unwrap_or_else(|| by_name(kind, value))
-                        }),
-                        value: value.map(|mut value| {
-                            // Work items can still have an older name.
-                            if let Some((_, name)) = list.get(&*value.id) {
-                                value.name = (*name).into();
-                            }
-                            value
-                        }),
+                        place,
+                        value,
                         members: Vec::new(),
                     });
                 }

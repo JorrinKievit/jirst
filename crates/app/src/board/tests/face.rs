@@ -2,6 +2,7 @@
 
 use jirst_core::{
     board::{Cover, MOST_FIELDS},
+    development::PullRequest,
     files::Files,
 };
 
@@ -389,11 +390,39 @@ fn development_on_a_card(cx: &mut TestAppContext) {
         all.count()
     });
     assert_eq!(icons, 1);
-    let label = "2 pull requests, merged. Open in browser";
+    let label = "2 pull requests, merged. Show them";
     assert_eq!(find(&mut app, "development").label(), Some(label));
     app.click("development");
+    // The panel has each of them.
+    let selected = area(&mut app).read_with(app.cx, |it, _| it.current());
+    assert_eq!(selected, Some(1));
+}
+
+#[gpui_kit::test]
+fn one_pull_request_on_a_card(cx: &mut TestAppContext) {
+    let one = json!({"customfield_4":
+        "{pullrequest={dataType=pullrequest, state=OPEN, stateCount=1}, json={}}"});
+    let mut app = begin(cx, vec![item(1, TO_DO, one)]);
+    // Without a connection, Jira is the way to it.
+    app.click("development");
+    app.settle();
     let url = app.cx.opened_url().unwrap();
     assert!(url.ends_with("/browse/AB-1"), "{url}");
+    let request = PullRequest {
+        name: "Add the preview".into(),
+        url: "https://example.com/pull/4".into(),
+        state: None,
+        is_draft: false,
+    };
+    let fake = Fake {
+        pull_requests: std::sync::Mutex::new(Some(vec![request])),
+        ..Fake::default()
+    };
+    let fake: Arc<dyn Questions> = Arc::new(fake);
+    area(&mut app).update(app.cx, |area, _| area.set_questions(Some(fake)));
+    app.click("development");
+    app.settle();
+    assert_eq!(app.cx.opened_url().unwrap(), "https://example.com/pull/4");
     // The card didn't take that click.
     let selected = area(&mut app).read_with(app.cx, |it, _| it.current());
     assert_eq!(selected, None);
@@ -544,4 +573,49 @@ fn site_without_agents_gets_no_question(cx: &mut TestAppContext) {
     let fake = agents_of_columns(&mut app, None);
     news(&mut app, changed(&[1]));
     assert_eq!(fake.asked.lock().unwrap().len(), 0);
+}
+
+/// Any field that has values to group by, found by its name.
+#[gpui_kit::test]
+fn group_by_another_field(cx: &mut TestAppContext) {
+    let labels = |id, all: &[&str]| item(id, TO_DO, json!({"labels": all}));
+    let items = vec![
+        labels(1, &["web"]),
+        labels(2, &["web", "app"]),
+        labels(3, &[]),
+    ];
+    let mut app = begin(cx, items);
+    app.click("group");
+    click_in_menu(&mut app, "Another field…");
+    app.wait(Duration::from_millis(300));
+    type_text(&mut app, "lab");
+    app.window(|_, _| {});
+    press(&mut app, "enter");
+    let view = view(&mut app);
+    assert_eq!(
+        (view.swimlanes, &*view.group_field),
+        (Swimlanes::Field, "labels")
+    );
+    for lane in ["app, web, 1 work item", "web, 1 work item"] {
+        assert!(has_label(&mut app, lane), "{lane}");
+    }
+    assert!(has_label(&mut app, "No Labels, 1 work item"));
+    assert!(has_label(&mut app, "Stop grouping"));
+}
+
+/// As on a card in Jira, without opening it.
+#[gpui_kit::test]
+fn change_the_assignee_on_a_card(cx: &mut TestAppContext) {
+    let mut app = begin(cx, vec![full()]);
+    click_label(&mut app, "Assignee: Ann");
+    app.settle();
+    let is_open = app.window(|window, _| {
+        let all = window.elements().into_iter();
+        let mut all = all.filter_map(|it| it.label().map(ToString::to_string));
+        all.any(|it| it.starts_with("Unassigned"))
+    });
+    assert!(is_open);
+    // The card didn't take that click.
+    let selected = area(&mut app).read_with(app.cx, |it, _| it.current());
+    assert_eq!(selected, None);
 }

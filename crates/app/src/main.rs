@@ -884,7 +884,7 @@ fn main() {
                 ))),
                 window_min_size: locked.is_ok().then_some(size(px(720.), px(480.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Jirst".into()),
+                    title: Some(session::NAME.into()),
                     ..TitleBar::title_bar_options()
                 }),
                 // Elsewhere the system does this. Some desktops of Linux draw a bar of their own
@@ -1099,6 +1099,7 @@ mod tests {
             let change = Change::AddComment {
                 body,
                 to_customer: false,
+                reply_to: None,
             };
             store.add_edit(id, change, Utc::now()).unwrap();
         }

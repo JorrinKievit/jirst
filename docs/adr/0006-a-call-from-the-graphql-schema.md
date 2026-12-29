@@ -6,5 +6,7 @@ Jirst may use such a call when its description in the public schema allows a pub
 
 ## Consequences
 
-- `jira_view` for the agents of columns is the only one. It allows `read:jira-work`. Another call needs its own line here.
-- Atlassian can change it without notice. Jirst then shows no agents above the columns, and everything else goes on.
+- `jira_view` for the agents of columns. It allows `read:jira-work`.
+- `linkedPullRequests` of a work item, for the name, state and address of each pull request. It allows `read:jira-work`. REST only has how many there are. Branches and commits have experimental calls only, so those still open in Jira.
+- Another call needs its own line here.
+- Atlassian can change it without notice. Jirst then shows no agents above the columns, pull requests open in Jira again, and everything else goes on.

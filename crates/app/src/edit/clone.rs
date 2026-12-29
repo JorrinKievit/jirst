@@ -912,6 +912,7 @@ impl CloneDialog {
             add(Change::AddComment {
                 body: with_author(comment, &body),
                 to_customer: false,
+                reply_to: None,
             });
         }
         Ok(())

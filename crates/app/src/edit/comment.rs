@@ -114,7 +114,7 @@ impl Readers {
         found.unwrap_or_default()
     }
 
-    fn comment(self, body: Value) -> Change {
+    fn comment(self, body: Value, reply_to: Option<String>) -> Change {
         match self {
             Readers::Us => Change::AddNote {
                 text: service::as_text(&body),
@@ -122,6 +122,7 @@ impl Readers {
             _ => Change::AddComment {
                 body,
                 to_customer: self == Readers::Customer,
+                reply_to,
             },
         }
     }
@@ -196,6 +197,8 @@ pub struct CommentEditor {
     is_request: bool,
     /// Of a new comment. `None` until someone chose.
     readers: Option<Readers>,
+    /// The comment that a new one answers.
+    reply_to: Option<String>,
     /// The first of the two buttons to choose with.
     choice: FocusHandle,
     /// The document before someone changed it. `None` when it was empty.
@@ -412,6 +415,13 @@ impl CommentEditor {
             Purpose::Move { .. } => None,
             Purpose::Description { .. } => draft_at(DESCRIPTION),
         };
+        let reply_to = matches!(purpose, Purpose::New).then(|| {
+            let places = [place_of(None), REPLY.into(), NOTE.into()];
+            let mut all = places
+                .iter()
+                .filter_map(|it| was_at(&about.copy, about.item, it));
+            all.find_map(|it| Some(it["reply_to"].as_str()?.to_string()))
+        });
         let has_text = draft.is_some() || matches!(purpose, Purpose::Move { body: Some(_) });
         let is_surprise = readers.is_none() && has_text;
         let is_new = matches!(purpose, Purpose::New);
@@ -478,6 +488,7 @@ impl CommentEditor {
             is_surprise,
             is_request,
             readers,
+            reply_to: reply_to.flatten(),
             choice: cx.focus_handle().tab_stop(true),
             start,
             has_news: false,
@@ -659,7 +670,24 @@ impl CommentEditor {
     /// The new comment, for who should read it. `None` when there is nothing to say.
     pub fn comment(&self, cx: &App) -> Option<Change> {
         let body = self.body(cx)?;
-        Some(self.readers()?.comment(body))
+        Some(self.readers()?.comment(body, self.reply_to.clone()))
+    }
+
+    /// The comment that this one answers.
+    pub fn reply_to(&self) -> Option<&str> {
+        self.reply_to.as_deref()
+    }
+
+    pub fn set_reply_to(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.reply_to = id;
+        self.has_news = true;
+        self.save_draft(cx);
+        cx.notify();
+    }
+
+    /// Whether this is an internal note without formatting.
+    pub fn is_note(&self) -> bool {
+        self.note.is_some()
     }
 
     fn place(&self) -> Option<String> {
@@ -913,13 +941,12 @@ impl CommentEditor {
                 "others": before.others,
             })),
             Purpose::Description { was, .. } => Some(json!({"body": was})),
-            Purpose::New | Purpose::Move { .. } => None,
+            Purpose::New => self.reply_to.as_ref().map(|id| json!({"reply_to": id})),
+            Purpose::Move { .. } => None,
         };
         // Without it, the text is still in the field.
-        if let Some(was) = was {
-            let was = document.is_some().then_some(Draft::Document(was));
-            let _ = store.set_draft(item, &format!("{place}{WAS}"), was.as_ref());
-        }
+        let was = was.filter(|_| document.is_some()).map(Draft::Document);
+        let _ = store.set_draft(item, &format!("{place}{WAS}"), was.as_ref());
         let draft = document.map(Draft::Document);
         let _ = store.set_draft(item, place, draft.as_ref());
         // One text, whose place changes with who reads it.
@@ -929,6 +956,7 @@ impl CommentEditor {
             _ => return,
         };
         let _ = store.set_draft(item, &other, None);
+        let _ = store.set_draft(item, &format!("{other}{WAS}"), None);
     }
 
     /// Without waiting until someone stops typing.
@@ -1102,6 +1130,7 @@ impl CommentEditor {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.reply_to = None;
         self.set_open(false, cx);
         if self.is_request {
             // The next one can be for someone else.

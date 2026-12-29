@@ -5,6 +5,19 @@ Whoever changes something that people notice adds a line under "Next". `scripts/
 
 ## Next
 
+### New
+- **Change a card without opening it.** Click the assignee or the priority on a card to pick another. In a work item, "Assign to me" is next to the assignee
+- **Group a board by any field**, also your own fields: "Another field…" in the "Group" menu. A new card in a swimlane gets the value of that swimlane
+- The version is at the bottom right. Click it to check for updates and to see what's new
+- The fields of a work item have its agent sessions, and what an agent is doing is next to the status
+
+### Better
+- An agent that is the assignee says who it works with, such as "Robin with Kim"
+
+### Fixed
+- A reply to a comment now goes in its thread
+- A pull request opens on GitHub, GitLab or wherever it is, and no longer in Jira
+
 ## 0.3.0 (2026-12-28)
 
 ### New

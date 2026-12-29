@@ -1084,6 +1084,7 @@ impl BoardArea {
             Swimlanes::Priority => "priority",
             Swimlanes::Queries => "",
             Swimlanes::Space => "space",
+            Swimlanes::Field => self.names.as_ref()?.field_name(&open.view.group_field),
         };
         let board = open.board.as_ref()?;
         // This runs for every frame, so it looks through one lane and not for each card.

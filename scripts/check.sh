@@ -8,6 +8,15 @@ cd "$(git rev-parse --show-toplevel)"
 export PATH="$HOME/.cargo/bin:$PATH"
 passed="$HOME/.cache/jirst/passed"
 code_of() { git ls-tree HEAD -- crates DESIGN.md Cargo.toml Cargo.lock rust-toolchain.toml | sha256sum | cut -d' ' -f1; }
+# Those of core mostly wait, so next to those of the app they cost no time: 8 minutes instead of 13.
+all_tests() {
+  scripts/quiet.sh test --workspace --no-run || return
+  LOG=core scripts/quiet.sh test --workspace --no-fail-fast --lib &
+  local core=$! code=0
+  LOG=app scripts/quiet.sh test --workspace --no-fail-fast --bins || code=1
+  wait "$core" || code=1
+  return "$code"
+}
 # Fast mode, off unless someone makes this file: every fourth block that lands runs all tests, once it is on main
 # and others can land. "due" says that they have to run. After a failure it names the worktree that
 # fixes it, so nobody else runs them on code that can't pass. The owner had it on for one night, 2026-12-28.
@@ -21,7 +30,7 @@ if [[ ${1-} == after ]]; then # land.sh, once the block is on main and others ca
   mv "$due" "$due.$$" 2>/dev/null || exit 0 # another block took it
   rm -f "$due.$$"
   echo "On main. Now all tests, for the last four blocks. Leave the files alone."
-  if scripts/quiet.sh test --workspace --no-fail-fast; then
+  if all_tests; then
     code_of >>"$passed"
     exit 0
   fi
@@ -45,6 +54,6 @@ if [[ -e $fast && ${1-} != full ]]; then
   echo "Fast mode: the tests were NOT run before landing."
   exit 0
 fi
-scripts/quiet.sh test --workspace --no-fail-fast
+all_tests
 echo "$code" >>"$passed"
 [[ ! -e $fast ]] || : >"$fast"

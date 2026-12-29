@@ -2,9 +2,13 @@
 //! shape of that field isn't documented, so everything here can be missing.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::search::fold;
+use crate::{
+    adf,
+    api::{ApiError, Client},
+    search::fold,
+};
 
 /// The type of the field, at the end of its full name.
 pub(crate) const FIELD_TYPE: &str = "devsummarycf";
@@ -25,6 +29,56 @@ pub struct Development {
     pub state: Option<PullRequestState>,
     /// `None` without builds.
     pub builds_failed: Option<bool>,
+}
+
+/// One pull request, on GitHub, GitLab or another site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    pub name: String,
+    pub url: String,
+    pub state: Option<PullRequestState>,
+    /// Still open, and not ready for others.
+    pub is_draft: bool,
+}
+
+impl PullRequest {
+    /// `None` without an address that is safe to open.
+    fn of(it: &Value) -> Option<PullRequest> {
+        let url = it["entityUrl"].as_str()?;
+        if !adf::is_safe_link(url) || url.starts_with("mailto:") {
+            return None;
+        }
+        let name = it["name"].as_str().filter(|it| !it.trim().is_empty());
+        let status = it["status"].as_str();
+        Some(PullRequest {
+            name: name.unwrap_or(url).into(),
+            url: url.into(),
+            state: match status {
+                Some("OPEN" | "DRAFT" | "QUEUED") => Some(PullRequestState::Open),
+                Some("MERGED") => Some(PullRequestState::Merged),
+                Some("DECLINED") => Some(PullRequestState::Declined),
+                _ => None,
+            },
+            is_draft: status == Some("DRAFT"),
+        })
+    }
+}
+
+const PULL_REQUESTS: &str = "query PullRequests($id: ID!) { jira { issueById(id: $id) { \
+    linkedPullRequests { details { name entityUrl status lastUpdated } } } } }";
+
+impl Client {
+    /// The pull requests of a work item, the one that changed last first. Jira gives at most 50.
+    pub(crate) fn pull_requests(&self, item: u64) -> Result<Vec<PullRequest>, ApiError> {
+        let id = format!("ari:cloud:jira:{}:issue/{item}", self.cloud()?);
+        let mut answer = self.graphql("PullRequests", PULL_REQUESTS, &json!({"id": id}))?;
+        let found = answer["jira"]["issueById"]["linkedPullRequests"]["details"].take();
+        let Value::Array(mut all) = found else {
+            return Err(ApiError::Unexpected("no pull requests".into()));
+        };
+        all.sort_by(|a, b| b["lastUpdated"].as_str().cmp(&a["lastUpdated"].as_str()));
+        Ok(all.iter().filter_map(PullRequest::of).collect())
+    }
 }
 
 impl Development {

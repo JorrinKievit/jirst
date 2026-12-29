@@ -248,6 +248,19 @@ fn agent_colours(state: State, cx: &App) -> (Hsla, Hsla) {
 
 /// What an agent does, along the bottom edge of a card with this padding: "Robin needs input".
 pub fn agent_row(session: &Session, padding: Pixels, cx: &App) -> Div {
+    let row = agent_line(session, cx).px(padding);
+    let row = row.rounded_b(cx.theme().radius);
+    let edge = div().mx(-padding).mb(-padding).mt_0p5();
+    edge.child(told("agent", agent_words(session, cx), row))
+}
+
+/// The same next to the status of a work item.
+pub fn agent_pill(session: &Session, cx: &App) -> AnyElement {
+    let pill = agent_line(session, cx).px_2().rounded(cx.theme().radius);
+    told("agent", agent_words(session, cx), pill)
+}
+
+fn agent_line(session: &Session, cx: &App) -> Div {
     let (colour, behind) = agent_colours(session.state, cx);
     let does = match session.state {
         State::Working => "is working",
@@ -256,19 +269,16 @@ pub fn agent_row(session: &Session, padding: Pixels, cx: &App) -> Div {
         State::Failed => "failed",
     };
     let agent = name_of(&session.agent, cx).unwrap_or(AGENT.into());
-    let row = h_flex()
-        .px(padding)
+    h_flex()
+        .min_w_0()
         .py_1()
         .gap_1()
-        .rounded_b(cx.theme().radius)
         .bg(behind)
         .text_xs()
         .text_color(colour)
         .child(Icon::new(IconName::Bot).size_3p5().flex_shrink_0())
         .child(div().min_w_0().truncate().child(agent))
-        .child(div().flex_shrink_0().child(does));
-    let edge = div().mx(-padding).mb(-padding).mt_0p5();
-    edge.child(told("agent", agent_words(session, cx), row))
+        .child(div().flex_shrink_0().child(does))
 }
 
 /// The state of an agent on a row or in the panel. It stands still, because something that
@@ -303,7 +313,7 @@ pub fn signs(
     face: &Face,
     is_open: bool,
     is_current: bool,
-    href: Option<SharedString>,
+    on_development: Option<Act<()>>,
     on_links: Option<Act<()>>,
     cx: &App,
 ) -> Vec<AnyElement> {
@@ -370,7 +380,12 @@ pub fn signs(
             true => (IconName::CircleX, roles.danger),
             false => (icon, roles.text_muted),
         };
-        let label = format!("{text}. Open in browser");
+        // One opens itself, and several are in the panel.
+        let what = match face.development.map_or(0, |it| it.pull_requests) {
+            2.. => "Show them",
+            _ => "Open in browser",
+        };
+        let label = format!("{text}. {what}");
         let button = Button::new("development")
             .ghost()
             .xsmall()
@@ -378,8 +393,8 @@ pub fn signs(
             .icon(Icon::new(icon).text_color(color))
             .accessibility_label(label.clone())
             .tooltip(label)
-            .when_some(href, |button, href| {
-                button.on_click(move |_, _, cx| cx.open_url(&href))
+            .when_some(on_development, |button, act| {
+                button.on_click(move |_, window, cx| act(&(), window, cx))
             });
         all.push(own_click(button).into_any_element());
     }
@@ -574,6 +589,38 @@ impl BoardArea {
             })),
             all: Rc::new(cx.listener(move |this, _, _, cx| this.select(Some(card), cx))),
         }
+    }
+}
+
+impl BoardArea {
+    /// Opens the pull request of a card, or the card when it has several. Jira itself has the
+    /// commits and branches, and is the way when it doesn't say where the pull request is.
+    pub(super) fn open_development(
+        &mut self,
+        card: u64,
+        pull_requests: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.index.as_ref().and_then(|it| it.item(card)) else {
+            return;
+        };
+        let url = browse_url(&self.site, &item.key);
+        match pull_requests {
+            0 => return cx.open_url(&url),
+            1 => {}
+            _ => return self.select(Some(card), cx),
+        }
+        let asking = crate::edit::ask(
+            self.questions.clone(),
+            move |jira| jira.pull_requests(card),
+            cx,
+        );
+        cx.spawn(async move |_, cx| {
+            let found = asking.await.unwrap_or_default();
+            let url = found.first().map_or(url, |it| it.url.clone().into());
+            cx.update(|cx| cx.open_url(&url));
+        })
+        .detach();
     }
 }
 

@@ -29,6 +29,7 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
+    session::NAME,
     update::{Place, Update, UpdateError, Updates, Version},
     whats_new::{self, Edition, Line, Notes},
 };
@@ -45,6 +46,8 @@ use crate::{
 };
 
 const PAGE: &str = "https://github.com/JorrinKievit/jirst/releases/latest";
+const PAGES: &str = "https://github.com/JorrinKievit/jirst/releases";
+const CHECKING: &str = "Checking for updates…";
 /// Starting comes first.
 const FIRST_LOOK: Duration = Duration::from_secs(10);
 const BETWEEN_LOOKS: Duration = Duration::from_secs(6 * 60 * 60);
@@ -300,7 +303,7 @@ impl Updater {
         match &self.state {
             State::Newest if self.has_looked => "This is the newest version.".into(),
             State::Newest => "".into(),
-            State::Looking => "Looking for an update…".into(),
+            State::Looking => CHECKING.into(),
             State::Found(it) => format!("Jirst {} is there.", it.version).into(),
             State::Downloading(it) => format!("Downloading Jirst {}…", it.version).into(),
             State::Ready(it) => {
@@ -378,6 +381,173 @@ pub fn open(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The one thing to do about an update. `None` without one.
+fn next_step(updater: Entity<Updater>, shell: WeakEntity<Shell>, cx: &App) -> Option<Button> {
+    let state = updater.read(cx).state.clone();
+    let update = state.update()?.clone();
+    Some(match state {
+        State::Ready(_) => Button::new("restart-now")
+            .primary()
+            .label("Restart now")
+            .on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                let _ = shell.update(cx, |_, cx| cx.emit(ShellEvent::RestartToUpdate));
+            }),
+        State::Failed(..) => Button::new("try-update-again")
+            .primary()
+            .label("Try again")
+            .on_click(move |_, _, cx| {
+                updater.update(cx, |it, cx| it.try_again(update.clone(), cx));
+            }),
+        State::Found(_) => Button::new("download-update")
+            .primary()
+            .label("Download")
+            .on_click(move |_, _, cx| {
+                updater.update(cx, |it, cx| it.download(update.clone(), cx));
+            }),
+        _ => Button::new("download-update")
+            .primary()
+            .label("Downloading…")
+            .disabled(true),
+    })
+}
+
+/// How it is going with updates, in words.
+fn state_line(words: SharedString, cx: &App) -> AnyElement {
+    div()
+        .id("update-state")
+        .role(Role::Status)
+        .aria_label(words.clone())
+        // Always there, so nothing moves when it says something.
+        .min_h_5()
+        .text_xs()
+        .text_color(cx.roles().text_muted)
+        .child(words)
+        .test_support()
+        .into_any_element()
+}
+
+/// Opens "About Jirst". With `checks` it looks for an update right away.
+pub fn open_about(shell: WeakEntity<Shell>, checks: bool, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| {
+        if let Some(updater) = of(cx) {
+            cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        }
+        let mut about = About {
+            shell,
+            found: BUILT.into(),
+            looking: None,
+        };
+        if checks {
+            about.look(cx);
+        }
+        about
+    });
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog
+            .bg(cx.roles().menu)
+            .title("About Jirst")
+            .entrance(DialogEntrance::None)
+            .w(px(400.))
+            .child(view.clone())
+    });
+}
+
+struct About {
+    shell: WeakEntity<Shell>,
+    /// In a Jirst that someone built: what there is to say, and the look for a newer version.
+    found: SharedString,
+    looking: Option<Task<()>>,
+}
+
+const BUILT: &str = "Someone built this one. It doesn't update itself, and keeps its files apart \
+    from the installed Jirst.";
+
+impl About {
+    fn look(&mut self, cx: &mut Context<Self>) {
+        if let Some(updater) = of(cx) {
+            return updater.update(cx, |it, cx| it.look(true, cx));
+        }
+        // It only looks, so it needs no folder.
+        let Some(updates) = Updates::of_any(Path::new("")) else {
+            return;
+        };
+        let found = cx.background_spawn(async move { updates.check() });
+        self.found = CHECKING.into();
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                this.found = in_a_built_one(found);
+                this.looking = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+fn in_a_built_one(found: Result<Option<Update>, UpdateError>) -> SharedString {
+    match found {
+        Ok(Some(it)) => format!("Jirst {} is out. \"All versions\" has it.", it.version).into(),
+        Ok(None) => format!("Nothing newer than {} is out.", Version::this()).into(),
+        Err(error) => error.to_string().into(),
+    }
+}
+
+impl Render for About {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let updater = of(cx);
+        let words = match &updater {
+            Some(it) => it.read(cx).words(),
+            None => self.found.clone(),
+        };
+        let is_busy = match &updater {
+            Some(it) => matches!(it.read(cx).state, State::Looking),
+            None => self.looking.is_some(),
+        };
+        let step = updater.and_then(|it| next_step(it, self.shell.clone(), cx));
+        let button = step.unwrap_or_else(|| {
+            Button::new("check-for-updates")
+                .label("Check for updates")
+                .disabled(is_busy)
+                .on_click(cx.listener(|this, _, _, cx| this.look(cx)))
+        });
+        let shell = self.shell.clone();
+        let news = Button::new("open-whats-new")
+            .link()
+            .small()
+            .label("What's new")
+            .on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                let shell = shell.clone();
+                window.defer(cx, move |window, cx| open(shell, window, cx));
+            });
+        v_flex()
+            .pt_2()
+            .gap_4()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(img(LOGO).size_12().flex_shrink_0())
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(title(div()).child(NAME))
+                            .child(format!("Version {}", Version::this())),
+                    ),
+            )
+            .child(state_line(words, cx))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(button)
+                    .child(news)
+                    .child(web_link("releases", "All versions", PAGES)),
+            )
+    }
+}
+
 struct WhatsNew {
     shell: WeakEntity<Shell>,
     /// Those of this Jirst, newest first.
@@ -417,39 +587,7 @@ impl WhatsNew {
             State::Ready(_) => "It goes in when you start Jirst again.".into(),
             _ => updater.read(cx).words(),
         };
-        let button = match &state {
-            State::Ready(_) => Button::new("restart-now")
-                .primary()
-                .label("Restart now")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    window.close_dialog(cx);
-                    let _ = this
-                        .shell
-                        .update(cx, |_, cx| cx.emit(ShellEvent::RestartToUpdate));
-                })),
-            State::Failed(..) => {
-                let update = update.clone();
-                Button::new("try-update-again")
-                    .primary()
-                    .label("Try again")
-                    .on_click(move |_, _, cx| {
-                        updater.update(cx, |it, cx| it.try_again(update.clone(), cx));
-                    })
-            }
-            State::Found(_) => {
-                let update = update.clone();
-                Button::new("download-update")
-                    .primary()
-                    .label("Download")
-                    .on_click(move |_, _, cx| {
-                        updater.update(cx, |it, cx| it.download(update.clone(), cx));
-                    })
-            }
-            _ => Button::new("download-update")
-                .primary()
-                .label("Downloading…")
-                .disabled(true),
-        };
+        let button = next_step(updater, self.shell.clone(), cx)?;
         let by_hand = matches!(state, State::Failed(..))
             .then(|| web_link("download-by-hand", "Download it from GitHub", PAGE));
         let roles = cx.roles();
@@ -619,28 +757,17 @@ pub fn settings(shell: WeakEntity<Shell>, cx: &App) -> AnyElement {
         .on_change(move |is_on: &bool, _, cx| {
             switched.update(cx, |it, cx| it.set_automatic(*is_on, cx));
         });
-    let look = Button::new("look-for-updates")
+    let look = Button::new("check-for-updates")
         .link()
         .small()
-        .label("Look for updates")
+        .label("Check for updates")
         .disabled(is_busy)
         .on_click(move |_, _, cx| looked.update(cx, |it, cx| it.look(true, cx)));
     let words = now.words();
     group("Updates", cx)
         .child(first)
         .child(h_flex().gap_3().child(automatic).child(look))
-        // Always there, so nothing moves when it says something.
-        .child(
-            div()
-                .id("update-state")
-                .role(Role::Status)
-                .aria_label(words.clone())
-                .min_h_5()
-                .text_xs()
-                .text_color(cx.roles().text_muted)
-                .child(words)
-                .test_support(),
-        )
+        .child(state_line(words, cx))
         .into_any_element()
 }
 

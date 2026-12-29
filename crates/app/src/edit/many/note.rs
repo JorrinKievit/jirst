@@ -184,6 +184,7 @@ impl Shell {
         let comment = Change::AddComment {
             body: body.clone(),
             to_customer: false,
+            reply_to: None,
         };
         let steps = self.items(items, cx).into_iter().filter_map(|item| {
             Some(Step {

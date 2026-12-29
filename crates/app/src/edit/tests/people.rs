@@ -1,6 +1,9 @@
 //! Watching, voting, sharing, and the development of a work item.
 
-use jirst_core::forms::May;
+use jirst_core::{
+    development::{PullRequest, PullRequestState},
+    forms::May,
+};
 
 use super::{
     link::{begin, wait},
@@ -461,6 +464,27 @@ fn development_section(cx: &mut TestAppContext) {
     develops(&mut app, known);
     assert!(!has_label(&mut app, "Development"));
     assert!(!menu(&mut app, 1).contains(&"Copy git command".to_string()));
+}
+
+#[gpui_kit::test]
+fn a_pull_request_opens_its_own_page(cx: &mut TestAppContext) {
+    let (mut app, fake) = opened(cx, json!({}));
+    let one = PullRequest {
+        name: "Add the preview".into(),
+        url: "https://example.com/pull/4".into(),
+        state: Some(PullRequestState::Open),
+        is_draft: false,
+    };
+    *fake.pull_requests.lock().unwrap() = Some(vec![one]);
+    let panel = app.shell().read_with(app.cx, |it, _| it.panel().clone());
+    let to_ask: Arc<dyn Questions> = fake.clone();
+    panel.update(app.cx, |panel, _| panel.questions = Some(to_ask));
+    let summary = "{pullrequest={dataType=pullrequest, state=OPEN, stateCount=1}}";
+    develops(&mut app, json!(summary));
+    let of_jira = "1 pull request, open, opens in the browser";
+    assert!(!has_label(&mut app, of_jira));
+    click_label(&mut app, "Add the preview, open, opens in the browser");
+    assert_eq!(app.cx.opened_url().unwrap(), "https://example.com/pull/4");
 }
 
 #[gpui_kit::test]

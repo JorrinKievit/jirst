@@ -148,6 +148,9 @@ pub enum Change {
         /// The person chose that the customer reads it. Without that, it never goes to a request.
         #[serde(default)]
         to_customer: bool,
+        /// The comment that this one answers. Jira puts it in the thread of that one.
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     /// An internal note on a request, which customers can't read. Jira takes only plain text.
     AddNote {
@@ -550,7 +553,9 @@ impl Change {
                 format!("Assignee: {} to {}", person(from), person(to))
             }
             Change::Rank { .. } => "New place in the order".into(),
-            Change::AddComment { body, to_customer } => {
+            Change::AddComment {
+                body, to_customer, ..
+            } => {
                 let kind = if *to_customer {
                     "New reply to customer"
                 } else {
@@ -1043,7 +1048,7 @@ fn apply(
                 }
             }
             Change::Rank { field, shown, .. } => item.fields[field.as_str()] = json!(shown),
-            Change::AddComment { body, .. } => change_comments(item, |comments| {
+            Change::AddComment { body, reply_to, .. } => change_comments(item, |comments| {
                 // It arrived, and we don't know that yet.
                 let is_here = comments.iter().any(|comment| {
                     edit.first_try.is_some()
@@ -1056,7 +1061,7 @@ fn apply(
                     comments.push(json!({
                         "id": format!("{OWN}{}", edit.id), "body": body,
                         "author": me.json(), "updateAuthor": me.json(),
-                        "created": made, "updated": made, "jsdPublic": true,
+                        "created": made, "updated": made, "jsdPublic": true, "parentId": reply_to,
                     }));
                 }
             }),

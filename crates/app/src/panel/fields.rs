@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::{self, Block, Inline, Marks},
+    agents::Session,
     ask::{FieldKind, FormField},
     details::{Shown, details},
     edits::Person,
@@ -38,8 +39,9 @@ use super::{
     time_text, with_icon,
 };
 use crate::{
+    agents::{AGENT, name_of},
     all_work::Search,
-    board::card::shown_key,
+    board::{card::shown_key, face::agent_sign},
     edit::comment::DESCRIPTION,
     fields::{
         FieldPlace, can_edit,
@@ -99,6 +101,8 @@ pub(super) enum Value {
     Homes(Vec<Home>),
     /// Pressing one opens the work items with it.
     Labels(Vec<SharedString>),
+    /// What each agent did last.
+    Agents(Vec<Session>),
     /// Jirst can't show it.
     Unknown,
 }
@@ -339,7 +343,7 @@ impl Field {
             Some(Value::WorkItem { key, summary }) => format!("{key} {summary}").into(),
             Some(Value::Homes(all)) => goals::words(all).into(),
             Some(Value::Labels(all)) => all.join(", ").into(),
-            Some(Value::Text(_) | Value::Unknown) => "".into(),
+            Some(Value::Text(_) | Value::Agents(_) | Value::Unknown) => "".into(),
         }
     }
 }
@@ -476,8 +480,34 @@ impl Panel {
                     });
                     let line = line.a11y_disabled(false);
                     let line = div()
+                        .flex_1()
+                        .min_w_0()
                         .on_prepaint(move |bounds, _, _| place.set(bounds))
                         .child(line);
+                    let me = &self.session.account.account_id;
+                    let is_mine = matches!(&field.value, Some(Value::People(all))
+                        if all.first().is_some_and(|it| it.id == *me));
+                    let button = button.cloned();
+                    let to_me = Button::new("assign-to-me")
+                        .link()
+                        .xsmall()
+                        .label("Assign to me")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // This one goes away.
+                            if let Some(button) = &button {
+                                button.focus(window, cx);
+                            }
+                            if let Some(item) = this.item() {
+                                let shell = this.shell.clone();
+                                // The shell reads this panel, which is busy with the click.
+                                cx.defer(move |cx| {
+                                    let _ = shell.update(cx, |it, cx| it.assign_to_me(item, cx));
+                                });
+                            }
+                        }));
+                    // On the same line, so nothing moves when it goes.
+                    let to_me = (!is_mine).then(|| div().flex_shrink_0().child(to_me));
+                    let line = h_flex().gap_3().child(line).children(to_me);
                     line.into_any_element()
                 }
                 How::Browser => {
@@ -594,6 +624,22 @@ impl Panel {
                     .gap_x_2()
                     .gap_y_1()
                     .children(all)
+                    .into_any_element()
+            }
+            Some(Value::Agents(all)) => {
+                let all = all.iter().enumerate().map(|(at, session)| {
+                    let id = SharedString::from(&*session.agent);
+                    let agent = name_of(&id, cx).unwrap_or(AGENT.into());
+                    let icon = person(Some(agent.clone()), cx).of(Some(id));
+                    h_flex()
+                        .id(at)
+                        .gap_2()
+                        .child(with_icon(icon, agent))
+                        .child(div().flex_shrink_0().child(agent_sign(session, cx)))
+                });
+                v_flex()
+                    .gap_1()
+                    .children(all.collect::<Vec<_>>())
                     .into_any_element()
             }
             Some(Value::Unknown) => {
