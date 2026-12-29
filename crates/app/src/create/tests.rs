@@ -582,7 +582,7 @@ fn put_away(cx: &mut TestAppContext) {
                 });
                 app.settle();
             }
-            _ => app.click("minimize"),
+            _ => app.click("put-away"),
         }
         assert!(!dialog(&mut app), "{way}");
         assert!(has_label(&mut app, "Continue with Not yet"), "{way}");

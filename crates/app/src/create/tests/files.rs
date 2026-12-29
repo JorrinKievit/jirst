@@ -60,7 +60,7 @@ fn files_of_a_new_one(cx: &mut TestAppContext) {
     assert_eq!(draft_files(&mut app).len(), 2);
     assert!(edits(&mut app).is_empty());
 
-    app.click("minimize");
+    app.click("put-away");
     app.restart();
     let large = gpui_kit::size(px(1200.), px(1400.));
     app.cx.simulate_window_resize(app.handle, large);

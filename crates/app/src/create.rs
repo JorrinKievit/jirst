@@ -2179,7 +2179,7 @@ impl Render for CreateForm {
                     let _ = shell.update(cx, |shell, cx| shell.ask_forget(window, cx));
                 });
             }));
-        let minimize = Button::new("minimize")
+        let minimize = Button::new("put-away")
             .label("Minimize")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.put_away(true, window, cx);
