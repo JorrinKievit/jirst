@@ -5,6 +5,8 @@ Whoever changes something that people notice adds a line under "Next". `scripts/
 
 ## Next
 
+## 0.4.0 (2026-12-29)
+
 ### New
 - **Change a card without opening it.** Click the assignee or the priority on a card to pick another. In a work item, "Assign to me" is next to the assignee
 - **Group a board by any field**, also your own fields: "Another field…" in the "Group" menu. A new card in a swimlane gets the value of that swimlane
