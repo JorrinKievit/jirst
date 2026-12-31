@@ -16,7 +16,8 @@ use jirst_core::{
     ask::{FieldKind, FormField},
     edits::{Change, is_new},
     forms::Purpose,
-    model::{RefKind, WorkItem},
+    item_layout::ItemLayout,
+    model::{RefKind, Reference, WorkItem},
     store::Store,
 };
 use serde_json::Value;
@@ -48,6 +49,39 @@ pub(super) struct Form {
 /// later.
 pub(super) type Forms = HashMap<(String, String), Form>;
 
+/// What Jira said about layouts since the start, by the setting that keeps them.
+pub(super) type Layouts = HashMap<String, Layout>;
+
+/// Which fields Jira shows on a work item.
+#[derive(Clone, Default)]
+pub(super) struct Layout {
+    /// The setting that keeps it. `None` when Jira left out what the work item is.
+    setting: Option<String>,
+    /// `None` when nobody knows. Then Jirst has an order of its own.
+    pub fields: Option<Rc<ItemLayout>>,
+    /// When Jira answered, also when it wouldn't say.
+    at: Option<DateTime<Utc>>,
+}
+
+impl Layout {
+    pub fn of(store: &Store, heard: &Layouts, item: &WorkItem, site: &[Reference]) -> Layout {
+        let Some(setting) = ItemLayout::setting(item, site) else {
+            return Layout::default();
+        };
+        if let Some(heard) = heard.get(&setting) {
+            return heard.clone();
+        }
+        let stored = store.setting(&setting).ok().flatten();
+        let stored = stored.and_then(|json| serde_json::from_str(&json).ok());
+        let (at, fields): (Option<DateTime<Utc>>, Option<ItemLayout>) = stored.unzip();
+        Layout {
+            setting: Some(setting),
+            fields: fields.map(Rc::new),
+            at,
+        }
+    }
+}
+
 /// The field that is being changed.
 pub(super) struct InPlace {
     pub field: String,
@@ -66,6 +100,7 @@ pub(super) struct Fields {
     /// Why nobody knows what can be changed.
     pub no_form: Option<SharedString>,
     has_asked: bool,
+    has_asked_layout: bool,
     /// The buttons that open them, for the keyboard. What can't be changed has one for its menu.
     pub buttons: HashMap<String, FocusHandle>,
     pub heights: HashMap<String, Rc<Cell<Pixels>>>,
@@ -290,6 +325,77 @@ impl Panel {
             let _ = this.update(cx, |this, cx| this.form_came(about, answer, cx));
         });
         open.loading.push(asking);
+    }
+
+    /// Asks Jira which fields it shows, unless that is here and fresh.
+    pub(super) fn ask_layout(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(content) = &open.content else { return };
+        let known = content.layout.clone();
+        let is_fresh = |at: DateTime<Utc>| (Utc::now() - at).abs() < KEEP;
+        if open.fields.has_asked_layout
+            || is_new(open.view.id)
+            || known.setting.is_none()
+            || known.at.is_some_and(is_fresh)
+            // As with the form, Jira tells about another space or work type while it moves.
+            || content.closed.is_some()
+        {
+            return;
+        }
+        open.fields.has_asked_layout = true;
+        let (id, questions) = (open.view.id, self.questions.clone());
+        let asking = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let asking = cx.background_spawn(async move {
+                let questions = questions.ok_or(ApiError::Offline)?;
+                questions.item_layout(id)
+            });
+            let answer = asking.await;
+            let _ = this.update(cx, |this, cx| this.layout_came(known, answer, cx));
+        });
+        open.loading.push(asking);
+    }
+
+    fn layout_came(
+        &mut self,
+        known: Layout,
+        answer: Result<ItemLayout, ApiError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &mut self.open else { return };
+        let Some(setting) = known.setting.clone() else {
+            return;
+        };
+        let now = Utc::now();
+        let mut heard = Layout {
+            at: Some(now),
+            ..known
+        };
+        match answer {
+            Ok(fields) => {
+                if heard.fields.as_deref() != Some(&fields) {
+                    // Every field gets its place again.
+                    open.fields.placed.clear();
+                    open.fields.below.clear();
+                }
+                // Without it, Jirst asks again after a restart.
+                if let Ok(json) = serde_json::to_string(&(now, &fields))
+                    && let Some(store) = self.copy.store.borrow_mut().as_mut()
+                {
+                    let _ = store.set_setting(&setting, &json);
+                }
+                heard.fields = Some(Rc::new(fields));
+            }
+            Err(error) if can_pass(&error) => {
+                open.fields.has_asked_layout = false;
+                open.is_incomplete = true;
+                return;
+            }
+            // An old one is better than none.
+            Err(_) => {}
+        }
+        self.layouts.insert(setting, heard);
+        self.read(cx);
     }
 
     /// Asks Jira for the estimate that the copy doesn't have. Jira leaves it out of some work

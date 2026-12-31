@@ -25,7 +25,7 @@ fn form() -> Vec<FormField> {
 }
 
 /// The fields that show, from top to bottom.
-fn rows(app: &mut TestApp) -> Vec<String> {
+pub(super) fn rows(app: &mut TestApp) -> Vec<String> {
     let mut rows = app.window(|window, _| {
         let all = window.elements().into_iter().filter_map(|it| {
             let id = it.path().last()?.to_string();
@@ -40,7 +40,7 @@ fn rows(app: &mut TestApp) -> Vec<String> {
 }
 
 /// Opens the menu of a field and chooses this.
-fn choose(app: &mut TestApp, field: &str, item: &str) {
+pub(super) fn choose(app: &mut TestApp, field: &str, item: &str) {
     app.click(format!("arrange-{field}"));
     app.window(|_, _| {});
     click_label(app, item);

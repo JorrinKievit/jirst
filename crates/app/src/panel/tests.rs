@@ -2,6 +2,7 @@ mod activity;
 mod agents;
 mod fields;
 pub(crate) mod files;
+mod layout;
 mod pins;
 mod writing;
 

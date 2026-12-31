@@ -49,7 +49,7 @@ After part 1 you can read everything, move cards, assign and comment. Everything
 - Fields Jirst can edit: text, long text, number, date, date with time, choice, several choices, a choice within a choice, person, people, group, labels, versions, components, sprint, parent, priority, team, original and remaining estimate, estimate, security level and classification.
 - A field of another kind shows its value, with "Edit in browser".
 - Labels, components, versions and other lists send what you added and removed. When someone else adds a label at the same time, both stay.
-- Empty fields are under "Show more fields". You can pin a field so it always shows, and put the pinned ones in your own order, per space and work type. Only you see that, as in Jira. Jira doesn't share the layout an admin made, so Jirst starts with an order of its own.
+- Empty fields are under "Show more fields". You can pin a field so it always shows, and put the pinned ones in your own order, per space and work type. Only you see that, as in Jira. Which fields show, and their order, comes from the layout an admin made in Jira ([ADR 0006](../../adr/0006-a-call-from-the-graphql-schema.md)). Until Jirst has that, it shows every field with a value, in an order of its own.
 
 ### Rich text editor
 

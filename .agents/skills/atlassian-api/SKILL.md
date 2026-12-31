@@ -32,6 +32,7 @@ Official APIs only ([ADR 0002](../../../docs/adr/0002-official-jira-apis-only.md
 - Compare documents with `adf::same`, never `==`: Jira adds ids and changes capitals. Unknown nodes keep their JSON.
 - **Threads:** a reply needs `parentId` in `POST …/comment`, undocumented, see [ADR 0007](../../../docs/adr/0007-a-reply-in-its-thread.md). It is the first comment of the thread: a reply to a reply, or to a comment that is gone, gives 400. Only `GET …/comment` gives `parentId` back, as a number. `bulkfetch` and search leave it out.
 - **Pull requests:** `linkedPullRequests` of an item in GraphQL, at most 50, see [ADR 0006](../../../docs/adr/0006-a-call-from-the-graphql-schema.md).
+- **Layout of a work item:** `issueContainersByType` in GraphQL, see [ADR 0006](../../../docs/adr/0006-a-call-from-the-graphql-schema.md). `PRIMARY` and `CONTEXT` (groups, in a service space) always show, `SECONDARY` only with a value, `CONTENT` is below the description, and a field in none of them is hidden. Each request type has its own. It has no pages: compare `totalCount`.
 - `renderedFields` leaves out everything inside a macro (`bodiedExtension`), also its pictures.
 - `POST /rest/api/3/issue/{id}/comment` on a service request is **visible to the customer**. An internal note goes only through `POST /rest/servicedeskapi/request/{key}/comment` with `public: false`.
 - GraphQL (`/gateway/api/graphql`) gives its errors with 200, as `errors` or as `success: false` in the data. Name every query. Ask one `__type` per request.
