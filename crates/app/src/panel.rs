@@ -107,6 +107,7 @@ use crate::{
 use attachments::{Attachment, Looks, Transfer};
 use children::Adding;
 use comments::{Comment, Goal, Order};
+use editing::Layout;
 use fields::Field;
 use history::{Asked, History};
 use links::Linked;
@@ -214,6 +215,8 @@ struct Content {
     above: Vec<String>,
     /// When Jira said what someone can change, if it did.
     form_at: Option<DateTime<Utc>>,
+    /// The fields that Jira shows, and when it said so.
+    layout: Layout,
 }
 
 /// Where the synced blocks in a text come from, each looked up once until something changes.
@@ -510,6 +513,7 @@ pub struct Panel {
     /// The fields of the site. `None` when they have to be read again.
     fields: Option<Vec<Reference>>,
     forms: editing::Forms,
+    layouts: editing::Layouts,
     /// The work items that show their empty fields too.
     unfolded: HashSet<u64>,
     /// Summaries of new child items that aren't made yet, per parent.
@@ -632,6 +636,7 @@ impl Panel {
             downloads: files::downloads(),
             fields: None,
             forms: HashMap::new(),
+            layouts: HashMap::new(),
             unfolded: HashSet::new(),
             half_typed: HashMap::new(),
             dragged: None,
@@ -919,6 +924,7 @@ impl Panel {
         self.load(cx);
         self.ask_history(cx);
         self.ask_form(cx);
+        self.ask_layout(cx);
         self.ask_estimate(cx);
         self.ask_web_links(cx);
         self.ask_pull_requests(cx);
@@ -993,8 +999,13 @@ impl Panel {
         if let (Some(field), Some(told)) = (missing, told) {
             item.fields[field] = json!(told);
         }
-        let pins = Pins::of(store, &item, || {
-            details::pinned_at_first(site, estimate.as_ref().map(|(_, field)| field.as_str()))
+        let layout = Layout::of(store, &self.layouts, &item, site);
+        let pins = Pins::of(store, &item, || match layout.fields {
+            // Jira pins nothing by itself.
+            Some(_) => Vec::new(),
+            None => {
+                details::pinned_at_first(site, estimate.as_ref().map(|(_, field)| field.as_str()))
+            }
         });
         let (above, project_above) = project_above(store, site, &item)?;
         let rules = fields::Rules {
@@ -1013,6 +1024,9 @@ impl Panel {
         let agents = agents::read(&item, &comments, me, board_area);
         let edits = store.edits()?;
         let mut all_fields = fields::read(&item, site, rules);
+        if let Some(layout) = &layout.fields {
+            all_fields = fields::arrange(all_fields, layout, site);
+        }
         let names = board_area.names();
         agents::into_fields(&mut all_fields, &agents, &edits, id, me, names, cx);
         let mut entries = worklog::read(entries);
@@ -1020,6 +1034,7 @@ impl Panel {
         comments.extend(comments::refused(edits, id, &self.session.account));
         Ok(Some(Content {
             form_at: form.as_ref().map(|form| form.at),
+            layout,
             description: adf::read(&item.fields["description"]).into(),
             fields: pins.sort(all_fields),
             pins,
@@ -1096,6 +1111,7 @@ impl Panel {
                 self.load(cx);
                 self.ask_history(cx);
                 self.ask_form(cx);
+                self.ask_layout(cx);
                 self.ask_web_links(cx);
                 self.ask_pull_requests(cx);
             }
@@ -1392,6 +1408,7 @@ impl Panel {
             .gap_6()
             .child(head)
             .child(self.description(open, content, cx))
+            .children(fields::texts(self, open, content, window, cx))
             .children(self.attachments(open, content, cx))
             .children(children::render(self, open, cx))
             .children(links::render(self, open, cx))

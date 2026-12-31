@@ -25,6 +25,7 @@ use crate::{
     forms::{Learned, LearnedSlot, Levels, May, Purpose, form_fields},
     goals::{Goal, HomeKind},
     history::{self, Event},
+    item_layout::ItemLayout,
     model::{Account, RefKind},
     plan::Taken,
     query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
@@ -147,6 +148,10 @@ pub trait Questions: Send + Sync {
     }
     /// The pull requests of a work item, the one that changed last first.
     fn pull_requests(&self, _item: u64) -> Result<Vec<PullRequest>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Which fields Jira shows on a work item, and where.
+    fn item_layout(&self, _item: u64) -> Result<ItemLayout, ApiError> {
         Err(ApiError::Offline)
     }
     /// The classification levels of the site. None when it doesn't have any.
@@ -924,6 +929,10 @@ impl Questions for Ask {
 
     fn pull_requests(&self, item: u64) -> Result<Vec<PullRequest>, ApiError> {
         self.client()?.pull_requests(item)
+    }
+
+    fn item_layout(&self, item: u64) -> Result<ItemLayout, ApiError> {
+        self.client_for(item)?.item_layout(item)
     }
 
     fn shares_new_ones(&self) -> Result<bool, ApiError> {

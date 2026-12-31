@@ -5,6 +5,10 @@ Whoever changes something that people notice adds a line under "Next". `scripts/
 
 ## Next
 
+### Fixed
+- A work item shows the same fields as in Jira, in the same order. "Show more fields" has only what Jira hides while it is empty
+- Fields are pinned only when you pin them, as in Jira. If you changed the pinned fields before, those that Jirst pinned are still there. "Reset pinned fields" in the menu of a field removes all pins
+
 ## 0.4.0 (2026-12-29)
 
 ### New

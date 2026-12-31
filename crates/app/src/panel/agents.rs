@@ -141,6 +141,7 @@ pub(super) fn into_fields(
         how: How::Plain,
         estimate_of: None,
         is_pinned: false,
+        part: None,
         inherited: None,
     };
     fields.insert(place.map_or(0, |it| it + 1), field);

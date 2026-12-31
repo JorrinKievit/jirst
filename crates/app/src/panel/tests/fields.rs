@@ -9,6 +9,7 @@ use jirst_core::{
     facts::Named,
     forms::May,
     goals::{Goal, HomeKind},
+    item_layout::{ItemLayout, Part},
     model::RefKind,
 };
 
@@ -24,6 +25,9 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Jira {
     form: Mutex<Option<Answer<Vec<FormField>>>>,
+    /// Offline without one, and refused with an empty one.
+    pub layout: Mutex<Option<Vec<(&'static str, Part)>>>,
+    pub layouts_asked: Mutex<usize>,
     asked: Mutex<Vec<u64>>,
 }
 
@@ -34,6 +38,16 @@ impl Questions for Jira {
             Some(Ok(form)) => Ok(form.clone()),
             Some(Err(ApiError::NotAllowed)) => Err(ApiError::NotAllowed),
             _ => Err(ApiError::Offline),
+        }
+    }
+    fn item_layout(&self, _: u64) -> Answer<ItemLayout> {
+        *self.layouts_asked.lock().unwrap() += 1;
+        match &*self.layout.lock().unwrap() {
+            Some(all) if all.is_empty() => Err(ApiError::NotAllowed),
+            Some(all) => Ok(ItemLayout::new(
+                all.iter().map(|(id, part)| (id.to_string(), *part)),
+            )),
+            None => Err(ApiError::Offline),
         }
     }
     fn estimate(&self, item: u64, _: &str) -> Answer<Option<f64>> {

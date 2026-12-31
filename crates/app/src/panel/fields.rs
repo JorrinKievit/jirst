@@ -23,10 +23,11 @@ use jirst_core::{
     adf::{self, Block, Inline, Marks},
     agents::Session,
     ask::{FieldKind, FormField},
-    details::{Shown, details},
+    details::{Shown, details, is_detail},
     edits::Person,
     forms::May,
     goals::HomeKind,
+    item_layout::{ItemLayout, Part},
     jql::{Names, quote},
     model::{Reference, WorkItem},
 };
@@ -67,6 +68,8 @@ pub(super) struct Field {
     /// The board that this is the estimate of.
     pub estimate_of: Option<String>,
     pub is_pinned: bool,
+    /// Where Jira shows it. `None` when Jirst doesn't know, or when Jira has it elsewhere.
+    pub part: Option<Part>,
     /// The key of the work item above it that the value comes from.
     pub inherited: Option<String>,
 }
@@ -200,6 +203,7 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
                 how,
                 estimate_of: board.map(|(board, _)| board.clone()),
                 is_pinned: false,
+                part: None,
                 inherited,
                 id,
             }
@@ -214,6 +218,7 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
         how: How::Edit(field.clone()),
         estimate_of: None,
         is_pinned: false,
+        part: None,
         inherited: None,
     }));
     // An empty one that nobody can fill in says nothing.
@@ -231,11 +236,69 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
             },
             estimate_of: None,
             is_pinned: false,
+            part: None,
             inherited: None,
         };
         fields.insert(0, assignee);
     }
     fields
+}
+
+/// What Jira has in a place of its own on the page, so a layout doesn't have it.
+const BESIDE_THE_LAYOUT: [&str; 5] = [
+    "created",
+    "updated",
+    "resolutiondate",
+    "issuerestriction",
+    "security",
+];
+
+/// Leaves only the fields that Jira shows, in its order.
+pub(super) fn arrange(fields: Vec<Field>, layout: &ItemLayout, site: &[Reference]) -> Vec<Field> {
+    let on_site = |id: &str| site.iter().find(|field| field.id == id);
+    let mut placed = Vec::new();
+    for mut field in fields {
+        let schema = on_site(&field.id).map_or(&serde_json::Value::Null, |it| &it.json["schema"]);
+        let at = match layout.place(&field.id, schema) {
+            _ if !field.is_in_list() => usize::MAX,
+            Some((part, at)) => {
+                field.part = Some(part);
+                at
+            }
+            None if BESIDE_THE_LAYOUT.contains(&&*field.id) || is_approval(schema) => usize::MAX,
+            None => continue,
+        };
+        placed.push((at, field));
+    }
+    // Jira shows these without a value too, also to someone who can't fill them in.
+    for id in layout.always() {
+        let Some(on_site) = on_site(id) else { continue };
+        let schema = &on_site.json["schema"];
+        if !is_detail(id, schema) || placed.iter().any(|(_, field)| field.id == id) {
+            continue;
+        }
+        let Some((part, at)) = layout.place(id, schema) else {
+            continue;
+        };
+        let field = Field {
+            id: id.into(),
+            name: on_site.name.clone().into(),
+            value: None,
+            how: How::Plain,
+            estimate_of: None,
+            is_pinned: false,
+            part: Some(part),
+            inherited: None,
+        };
+        placed.push((at, field));
+    }
+    placed.sort_by_key(|(at, _)| *at);
+    placed.into_iter().map(|(_, field)| field).collect()
+}
+
+fn is_approval(schema: &serde_json::Value) -> bool {
+    let custom = schema["custom"].as_str().unwrap_or_default();
+    custom.ends_with(":sd-approvals")
 }
 
 /// A value that someone can press to change it. The editor writes it in the same way.
@@ -327,8 +390,16 @@ impl Field {
 
     /// Whether it shows without a value too.
     pub(super) fn is_always_there(&self) -> bool {
+        if let Some(part) = self.part {
+            return part != Part::WhenFilled;
+        }
         let is_level = matches!(&self.how, How::Edit(it) if it.kind == FieldKind::Classification);
         self.id == "assignee" || self.estimate_of.is_some() || is_level
+    }
+
+    /// Whether it is below the description, as in Jira. Pinning brings it to the details.
+    fn is_text(&self) -> bool {
+        self.part == Some(Part::Text) && !self.is_pinned
     }
 
     /// The value for a screen reader.
@@ -348,6 +419,20 @@ impl Field {
     }
 }
 
+/// The fields that Jira has below the description. Nothing when there are none.
+pub(super) fn texts(
+    panel: &Panel,
+    open: &Open,
+    content: &Content,
+    window: &Window,
+    cx: &mut Context<Panel>,
+) -> Option<AnyElement> {
+    let fields = content.fields.iter();
+    let fields = fields.filter(|field| field.is_in_list() && field.is_text());
+    let all: Vec<_> = fields.map(|it| panel.field(open, it, window, cx)).collect();
+    (!all.is_empty()).then(|| v_flex().children(all).into_any_element())
+}
+
 /// The list of details with the pinned ones on top, and below them the empty fields.
 pub(super) fn render(
     panel: &Panel,
@@ -357,7 +442,8 @@ pub(super) fn render(
     cx: &mut Context<Panel>,
 ) -> AnyElement {
     let is_unfolded = panel.unfolded.contains(&open.view.id);
-    let fields = content.fields.iter().filter(|field| field.is_in_list());
+    let fields = content.fields.iter();
+    let fields = fields.filter(|field| field.is_in_list() && !field.is_text());
     let (below, above): (Vec<_>, Vec<_>) = fields.partition(|it| open.fields.is_below(it));
     let more = (!below.is_empty()).then(|| {
         let label = match (is_unfolded, below.len()) {

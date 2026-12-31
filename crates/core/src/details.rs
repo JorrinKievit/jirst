@@ -135,6 +135,11 @@ pub fn pinned_at_first(fields: &[Reference], estimate: Option<&str>) -> Vec<Stri
     all
 }
 
+/// Whether the panel shows a field as a detail, and not elsewhere or not at all.
+pub fn is_detail(id: &str, schema: &Value) -> bool {
+    !LEFT_OUT.contains(&id) && !LEFT_OUT_TYPES.contains(&type_of(schema))
+}
+
 /// Every field that the panel doesn't show elsewhere: those with a value, and those of `form`, what
 /// someone can fill in. `fields` are the site's.
 pub fn details(item: &WorkItem, fields: &[Reference], form: &[FormField]) -> Vec<Detail> {
@@ -148,10 +153,10 @@ pub fn details(item: &WorkItem, fields: &[Reference], form: &[FormField]) -> Vec
     for id in ids {
         let field = fields.iter().find(|field| field.id == *id);
         let schema = field.map_or(&Value::Null, |field| &field.json["schema"]);
-        let custom = type_of(schema);
-        if LEFT_OUT.contains(&id.as_str()) || LEFT_OUT_TYPES.contains(&custom) {
+        if !is_detail(id, schema) {
             continue;
         }
+        let custom = type_of(schema);
         let in_form = || form.iter().find(|field| field.id == *id);
         let name = field.map(|field| &field.name);
         let name = name.or_else(|| Some(&in_form()?.name)).unwrap_or(id);

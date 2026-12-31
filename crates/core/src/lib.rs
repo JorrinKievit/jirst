@@ -20,6 +20,7 @@ pub mod format;
 pub mod forms;
 pub mod goals;
 pub mod history;
+pub mod item_layout;
 pub mod jql;
 pub mod log;
 pub mod model;
